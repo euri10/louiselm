@@ -10,7 +10,7 @@ local M = {}
 ---@field identity_waiters? fun(owner: { pid: integer, boot?: string, namespace?: string })[]
 ---@field save fun(self: louiselm.session.QueueStore, id: string, expected: integer, snapshot: table, callback: fun(error_message?: string))
 ---@field load fun(self: louiselm.session.QueueStore, agent: string, acp_id: string, cwd: string, callback: fun(records: table[]?, error_message?: string))
----@field owner_dead fun(self: louiselm.session.QueueStore, owner: table?, callback: fun(dead: boolean), queue_id?: string, claimant?: table)
+---@field owner_dead fun(self: louiselm.session.QueueStore, owner: table?, callback: fun(dead: boolean, live?: boolean), queue_id?: string, claimant?: table)
 ---@field previous_boot fun(self: louiselm.session.QueueStore, boot: unknown): boolean
 ---@field next_phone_report fun(self: louiselm.session.QueueStore, after: integer, callback: fun(report: table?, error_message?: string))
 ---@field ack_phone_report fun(self: louiselm.session.QueueStore, id: integer, callback: fun(error_message?: string))
@@ -34,7 +34,13 @@ end
 
 local function held_here(path, queue_id, claimant)
   for queue, held_path in pairs(holders) do
-    if held_path == path and queue ~= claimant and queue.id == queue_id and not queue.stopped then
+    if
+      held_path == path
+      and queue ~= claimant
+      and queue.id == queue_id
+      and not queue.stopped
+      and (not queue.recovered or queue.fencing)
+    then
       local status = queue.session ~= nil and queue.session.state ~= nil and queue.session.state.status or nil
       -- An errored or disposed Session can no longer dispatch from its queue.
       if status ~= "error" and status ~= "disposed" then
@@ -243,7 +249,7 @@ end
 ---live queue here holds that id (louiselm-ya8jy).
 ---@param self louiselm.session.QueueStore
 ---@param old table?
----@param callback fun(dead: boolean)
+---@param callback fun(dead: boolean, live?: boolean) Missing evidence proves neither.
 ---@param queue_id? string Saved queue whose ownership is being proven.
 ---@param claimant? table The queue asking, excluded from live holders.
 function Store:owner_dead(old, callback, queue_id, claimant)
@@ -266,11 +272,12 @@ function Store:owner_dead(old, callback, queue_id, claimant)
       return
     end
     if old.pid == current.pid then
-      callback(type(queue_id) == "string" and not held_here(self.path, queue_id, claimant))
+      local held = type(queue_id) == "string" and held_here(self.path, queue_id, claimant)
+      callback(type(queue_id) == "string" and not held, held)
       return
     end
     local ok, _, code = nvim.uv.kill(old.pid, 0)
-    callback(ok == nil and code == "ESRCH")
+    callback(ok == nil and code == "ESRCH", ok ~= nil)
   end)
 end
 

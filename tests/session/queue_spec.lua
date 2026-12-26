@@ -419,7 +419,7 @@ T["a refused phone owner cannot mask another current owner"] = function()
   MiniTest.expect.equality(session:queue_inspect().entries[1].display_text, "reviewable phone text")
 end
 
-local function crash_editor(directory, settled, graceful, replacement_phase)
+local function crash_editor(directory, settled, graceful, replacement_phase, before_exit)
   local output = ""
   local process = nvim.system({
     "python3",
@@ -450,6 +450,10 @@ local function crash_editor(directory, settled, graceful, replacement_phase)
     "old editor did not prepare its queue"
   )
   local acp_id = nvim.fn.readfile(directory .. "/ready")[1]
+  if before_exit then
+    before_exit(acp_id)
+    assert(nvim.fn.writefile({}, directory .. "/quit") == 0)
+  end
   if not graceful then
     process:write("crash\n")
   end
@@ -1516,6 +1520,224 @@ T["an empty saved queue does not hold the first Send after resume"] = function()
   wait_for(function()
     return restored:inspect().current_turn == 1
   end)
+end
+
+T["background activity in an exited editor does not strand a settled empty queue"] = function()
+  local directory = nvim.fn.tempname()
+  local acp_id = crash_editor(directory, false, true, "background")
+  local _, restored = fixture(directory, acp_id, "echo")
+  local queue = restored:queue_inspect()
+  MiniTest.expect.equality(queue.stop.status, "acknowledged")
+  MiniTest.expect.equality({ queue.active, #queue.entries, queue.replacement }, { nil, 0, nil })
+  MiniTest.expect.equality(queue.reason, nil)
+  assert(admit(restored, "after exit"))
+  wait_for(function()
+    return restored:inspect().current_turn == 1
+  end)
+end
+
+T["an exited editor's background activity never excuses a missing turn outcome"] = function()
+  local directory = nvim.fn.tempname()
+  local acp_id = crash_editor(directory, false, true, "background")
+  local result = nvim
+    .system({
+      "sqlite3",
+      directory .. "/turns.sqlite3",
+      "DELETE FROM turn_events WHERE kind='outcome'; SELECT changes();",
+    }, { text = true })
+    :wait()
+  assert(result.code == 0 and result.stdout == "1\n", result.stderr)
+  local _, restored = fixture(directory, acp_id, "echo")
+  local started, reason = restored:enqueue("blocked", function() end)
+  MiniTest.expect.equality({ started, reason }, { false, "saved queue has unresolved turn outcomes" })
+  MiniTest.expect.equality(restored:inspect().current_turn, 0)
+end
+
+T["Send keeps the draft while the old editor is open and sends it once after exit"] = function()
+  local directory = nvim.fn.tempname()
+  local api, restored, chat, view
+  crash_editor(directory, false, true, "overlap", function(acp_id)
+    api, restored = fixture(directory, acp_id, "echo")
+    chat = assert(Chat.new(api, { markdown_highlighting = false, start_insert_on_switch = false }))
+    MiniTest.finally(function()
+      chat:dispose()
+    end)
+    assert(chat:attach(restored))
+    view = chat.views[restored:inspect().id]
+    assert(chat:submit("keep this draft"))
+    wait_for(function()
+      return not restored:queue_inspect().pending
+    end)
+    MiniTest.expect.equality(
+      restored:queue_inspect().reason,
+      "This Session is open in another Neovim. Close it and send again."
+    )
+    MiniTest.expect.equality(view.renderer:prompt_text(), "keep this draft")
+    MiniTest.expect.equality(restored:inspect().current_turn, 0)
+  end)
+  assert(chat:submit())
+  local duplicate, reason = chat:submit()
+  MiniTest.expect.equality({ duplicate, reason }, { nil, "Checking the saved queue. Wait for Send to finish." })
+  wait_for(function()
+    return restored:inspect().current_turn == 1
+      and restored:inspect().status == "ready"
+      and not restored:queue_inspect().pending
+  end)
+  MiniTest.expect.equality(view.renderer:prompt_text(), "")
+  MiniTest.expect.equality(restored:queue_inspect().entries, {})
+end
+
+local function resume(api, original)
+  local resumed = assert(api:load_session("mock", original:inspect().acp_session_id, { cwd = nvim.fn.getcwd() }))
+  wait_for(function()
+    return resumed:inspect().status == "ready"
+  end)
+  return resumed
+end
+
+local function drained_owner()
+  local api, original = fixture(nil, nil, "echo")
+  assert(admit(original, "before"))
+  wait_for(function()
+    return original:inspect().current_turn == 1
+      and original:inspect().status == "ready"
+      and original:queue_inspect().active == nil
+      and not original:queue_inspect().pending
+  end)
+  return api, original
+end
+
+T["Send reloads work added by the old owner after Resume and keeps it paused"] = function()
+  local api, original = drained_owner()
+  local resumed = resume(api, original)
+  local id, reason = admit(resumed, "while open")
+  MiniTest.expect.equality(
+    { id, reason },
+    { nil, "This Session is already open here. Send from the original Session." }
+  )
+  original.queue:pause("review")
+  assert(admit(original, "late entry"))
+  assert(original:abandon())
+  assert(admit(resumed, "new entry"))
+  local queue = resumed:queue_inspect()
+  MiniTest.expect.equality(
+    { queue.paused, queue.entries[1].display_text, queue.entries[2].display_text },
+    { true, "late entry", "new entry" }
+  )
+  MiniTest.expect.equality(resumed:inspect().current_turn, 0)
+end
+
+T["two waiting Sessions race to take one saved queue and only one dispatches"] = function()
+  local api, original = drained_owner()
+  local first, second = resume(api, original), resume(api, original)
+  assert(original:abandon())
+  local store = original.owner.queue_store
+  local owner_dead, claims = store.owner_dead, {}
+  MiniTest.finally(function()
+    store.owner_dead = owner_dead
+  end)
+  -- Both claimants see the same released revision before either can write.
+  store.owner_dead = function(self, owner, callback, id, claimant)
+    owner_dead(self, owner, function(dead, live)
+      assert(dead)
+      claims[#claims + 1] = function()
+        callback(dead, live)
+      end
+    end, id, claimant)
+  end
+  local accepted, refused = 0, 0
+  local function result(id, err)
+    if id then
+      accepted = accepted + 1
+    else
+      assert(err == "former queue ownership could not be fenced", err)
+      refused = refused + 1
+    end
+  end
+  assert(first:enqueue("first", result))
+  assert(second:enqueue("second", result))
+  wait_for(function()
+    return #claims == 2
+  end)
+  store.owner_dead = owner_dead
+  claims[1]()
+  claims[2]()
+  wait_for(function()
+    return accepted + refused == 2
+      and not first:queue_inspect().pending
+      and not second:queue_inspect().pending
+      and first:inspect().status == "ready"
+      and second:inspect().status == "ready"
+  end)
+  MiniTest.expect.equality(
+    { accepted, refused, first:inspect().current_turn + second:inspect().current_turn },
+    { 1, 1, 1 }
+  )
+end
+
+T["a new Resume cannot take an ownership write awaiting its acknowledgement"] = function()
+  local api, original = drained_owner()
+  local first = resume(api, original)
+  assert(original:abandon())
+  local store, save = original.owner.queue_store, original.owner.queue_store.save
+  local release, accepted
+  MiniTest.finally(function()
+    store.save = save
+  end)
+  store.save = function(self, id, revision, snapshot, callback)
+    store.save = save
+    save(self, id, revision, snapshot, function(err)
+      assert(err == nil, err)
+      release = callback
+    end)
+  end
+  assert(first:enqueue("first", function(id, err)
+    accepted = assert(id, err)
+  end))
+  wait_for(function()
+    return release ~= nil
+  end)
+  local second = resume(api, first)
+  MiniTest.expect.equality(second:queue_inspect().uncertain, true)
+  release()
+  wait_for(function()
+    return accepted ~= nil and first:inspect().current_turn == 1
+  end)
+  MiniTest.expect.equality(second:inspect().current_turn, 0)
+end
+
+T["Disposal cancels Send during the owner check and ignores a late reply"] = function()
+  local api, original = drained_owner()
+  local resumed = resume(api, original)
+  local revision = original:queue_inspect().revision
+  assert(original:abandon())
+  local store = original.owner.queue_store
+  local owner_dead, release = store.owner_dead, nil
+  MiniTest.finally(function()
+    store.owner_dead = owner_dead
+  end)
+  store.owner_dead = function(_, _, callback)
+    release = callback
+  end
+  local results = {}
+  assert(resumed:enqueue("never sent", function(id, err)
+    results[#results + 1] = id or err
+  end))
+  wait_for(function()
+    return release ~= nil
+  end)
+  local disposed
+  assert(resumed:dispose(nil, function(ok)
+    disposed = ok
+  end))
+  wait_for(function()
+    return disposed ~= nil
+  end)
+  assert(release)(true)
+  MiniTest.expect.equality(disposed, false)
+  MiniTest.expect.equality(results, { "Session Disposal stopped queue admission" })
+  MiniTest.expect.equality(resumed:inspect().current_turn, 0)
+  MiniTest.expect.equality(resumed:queue_inspect().revision, revision)
 end
 
 -- louiselm-ya8jy: a saved owner that is this very editor is proven gone by no

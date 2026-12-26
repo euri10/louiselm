@@ -137,7 +137,15 @@ the callback reports failure and may offer a `release_unfenced` function to
 release the local Session without claiming the saved queue was disposed. Chat
 uses it to close the local view and warns that queue disposal is unconfirmed;
 the fallback does not modify or retry the saved queue. Exiting the editor
-retains saved work for review. The headless `session:prompt` contract above
+retains saved work for review.
+
+If you resume before the old Neovim exits, close it and send again in the
+new editor. Send reloads the queue and checks who owns it. Only one editor
+can take over the saved revision. A refused Send leaves your draft in place.
+An exited editor's background activity alone does not block a settled empty
+queue. Missing turn results still block it.
+
+The headless `session:prompt` contract above
 remains immediate; owners that want queued admission use `session:enqueue` and
 its asynchronous callback.
 
