@@ -372,6 +372,7 @@ jobs:
             tests: >-
               phone_control::http::settings_tests::pinned_android_displays_acknowledged_session_settings
               phone_control::http::setting_write_tests::personal_android_changes_advertised_session_setting
+              phone_control::http::setting_write_tests::personal_android_closes_quiet_and_working_sessions
               phone_control::http::queue_tests::personal_android_changes_the_session_queue
               phone_control::http::permission_tests::pinned_android_reads_current_permission_until_desktop_resolution
               phone_control::http::interaction_tests::pinned_android_reads_current_interaction_until_desktop_resolution
