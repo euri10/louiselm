@@ -24,7 +24,9 @@ import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONException
 import org.json.JSONObject
 
-internal enum class PhoneVoiceIntent { UNDECIDED, REQUESTED, KEPT, ACCEPTED, READY, RETRY_PENDING, CANCEL_PENDING, CANCELLED }
+internal enum class PhoneVoiceIntent {
+    UNDECIDED, REQUESTED, KEPT, ACCEPTED, READY, RETRY_PENDING, CANCEL_PENDING, CANCELLED, FAILED, SESSION_GONE, REFUSED,
+}
 
 internal data class PhoneVoiceRecord(
     val id: String,
@@ -35,6 +37,7 @@ internal data class PhoneVoiceRecord(
     val audio: CaptureRecord?,
     val retryOperation: String? = null,
     val preview: String? = null,
+    val failure: String? = null,
 ) {
     val jobActive get() = intent in setOf(PhoneVoiceIntent.REQUESTED, PhoneVoiceIntent.ACCEPTED,
         PhoneVoiceIntent.RETRY_PENDING, PhoneVoiceIntent.CANCEL_PENDING)
@@ -214,6 +217,18 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
         if (record.intent == PhoneVoiceIntent.REQUESTED) record.copy(intent = PhoneVoiceIntent.ACCEPTED) else null
     }
 
+    /** A history read can race a draft discard or a new retry. Only settle the observed intent. */
+    fun stopWaiting(observed: PhoneVoiceRecord, outcome: PhoneVoiceIntent, failure: String? = null,
+        mayCommit: () -> Boolean): Boolean = change(observed.id, mayCommit) { record ->
+        if (record.intent != observed.intent || record.retryOperation != observed.retryOperation) return@change null
+        require(when (outcome) {
+            PhoneVoiceIntent.FAILED, PhoneVoiceIntent.CANCELLED -> record.jobActive
+            PhoneVoiceIntent.SESSION_GONE, PhoneVoiceIntent.REFUSED, PhoneVoiceIntent.KEPT -> record.intent == PhoneVoiceIntent.REQUESTED
+            else -> false
+        })
+        record.copy(intent = outcome, retryOperation = null, failure = failure)
+    }
+
     fun markReady(id: String, preview: String? = null, mayCommit: () -> Boolean): Boolean = change(id, mayCommit) { record ->
         if (record.intent == PhoneVoiceIntent.ACCEPTED) record.copy(intent = PhoneVoiceIntent.READY, preview = preview?.take(240)) else null
     }
@@ -223,7 +238,8 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
         phoneControlHex(operation, 16)
         require(operation != "00".repeat(16))
         return change(id, mayCommit) { record ->
-            if (record.intent == PhoneVoiceIntent.ACCEPTED) record.copy(intent = PhoneVoiceIntent.RETRY_PENDING, retryOperation = operation) else null
+            if (record.intent in setOf(PhoneVoiceIntent.ACCEPTED, PhoneVoiceIntent.FAILED))
+                record.copy(intent = PhoneVoiceIntent.RETRY_PENDING, retryOperation = operation, failure = null) else null
         }
     }
 
@@ -316,7 +332,7 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
             .put("controller", source.target.controllerId).put("subject", source.target.subjectId)
             .put("name", source.name).put("agent", source.agent).put("project", source.project)
             .put("draft", record.draftId).put("revision", record.draftRevision).put("intent", record.intent.name)
-            .put("preview", record.preview)
+            .put("preview", record.preview).put("failure", record.failure)
             .put("retry", record.retryOperation ?: JSONObject.NULL)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         // AndroidKeyStore requires the provider to choose the IV on encryption.
@@ -348,7 +364,10 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
             phoneControlHex(retry, 16)
             require(retry != "00".repeat(16))
         }
-        return PhoneVoiceRecord(id, source, draftId, revision, intent, null, retry, json.optString("preview").takeIf { it.isNotBlank() })
+        val failure = if (json.has("failure")) json.get("failure") as? String ?: throw JSONException("invalid failure") else null
+        require(failure == null || intent == PhoneVoiceIntent.FAILED && failure.toByteArray().size <= 1024)
+        return PhoneVoiceRecord(id, source, draftId, revision, intent, null, retry,
+            json.optString("preview").takeIf { it.isNotBlank() }, failure)
     }
 
     private fun <T> locked(block: () -> T): T {

@@ -217,8 +217,9 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
             time?.takeIf { it > 0 }?.let { DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it)) }, extra)
 
     private fun lock(draft: PhoneDraft): Int? {
-        val pending = page?.pending ?: return R.string.saved_unavailable
         val submitted = store.submittedReference(draft)
+        if (submitted != null && draft.editor == null && page?.pending?.contains(submitted) != true) return R.string.saved_untracked
+        val pending = page?.pending ?: return R.string.saved_unavailable
         if (submitted != null) return if (submitted in pending) R.string.saved_submitted else R.string.saved_unavailable
         val id = store.recordId(draft)
         val revision = page?.drafts?.revisions?.get(id) ?: return R.string.saved_unavailable
@@ -308,12 +309,15 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
                         PhoneVoiceIntent.KEPT, PhoneVoiceIntent.UNDECIDED -> R.string.saved_voice_local
                         PhoneVoiceIntent.REQUESTED -> R.string.phone_voice_unavailable
                         PhoneVoiceIntent.READY -> R.string.saved_voice_ready
-                        PhoneVoiceIntent.CANCELLED -> R.string.saved_voice_stopped
+                        PhoneVoiceIntent.CANCELLED -> R.string.phone_voice_job_cancelled
+                        PhoneVoiceIntent.FAILED -> R.string.phone_voice_state_failed
+                        PhoneVoiceIntent.REFUSED -> R.string.phone_voice_refused
+                        PhoneVoiceIntent.SESSION_GONE -> R.string.phone_voice_session_gone
                         else -> R.string.saved_voice_pending
                     }
                     val reason = when {
-                        audio == null -> R.string.saved_voice_recovery
                         record.jobActive -> R.string.saved_voice_busy
+                        audio == null -> R.string.saved_voice_recovery
                         else -> null
                     }
                     val duration = audio?.let { DateUtils.formatElapsedTime(it.durationMs / 1000) }
@@ -541,7 +545,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
     private fun recording(record: PhoneVoiceRecord) {
         panel.removeAllViews()
         panel.addView(voice.voiceRow(record))
-        if (record.audio != null && !record.jobActive) {
+        if (!record.jobActive) {
             panel.addView(Button(activity).apply {
                 setText(R.string.saved_delete)
                 menuRow(R.drawable.ic_saved_delete, destructive = true)

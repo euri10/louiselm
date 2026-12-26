@@ -58,6 +58,7 @@ internal data class PhoneDraftListing(
     val drafts: List<PhoneDraft>, val damaged: List<String>, val revisions: Map<String, String> = emptyMap(),
     val submissions: Map<PhoneSubmittedDraft, PhoneDraft> = emptyMap(),
     val modified: Map<String, Long> = emptyMap(),
+    val blockedSends: Set<String> = emptySet(),
 )
 internal enum class PhoneDraftSave { SAVED, BYTE_LIMIT, COUNT_LIMIT, DAMAGED, CANCELLED, INVALID, CONFLICT }
 internal enum class PhoneDraftSettlement { CONSUMED, SUBMISSION_CONSUMED, MISSING, DIFFERENT, CANCELLED }
@@ -162,6 +163,7 @@ internal class PhoneDraftStore(private val root: File) {
         val id = id(draft.source, draft.editor)
         require(draft.editor == null || expected?.id == id)
         if (!mayCommit() || !keyMatches(key, false)) return@locked null
+        if (draft.editor == null && !Files.notExists(File(root, "$id.send-block").toPath(), LinkOption.NOFOLLOW_LINKS)) return@locked null
         val editor = File(root, "$id.draft")
         if (!editor.exists() || read(editor, key) != draft) return@locked null
         val revision = ciphertextRevision(readCiphertext(editor))
@@ -210,8 +212,19 @@ internal class PhoneDraftStore(private val root: File) {
     }
 
     /** Explicit disposal of the local submitted copy, not of its action evidence. */
-    fun discardSubmission(reference: PhoneSubmittedDraft, key: SecretKey, mayCommit: () -> Boolean): Boolean = locked {
-        if (readSubmission(reference, key) == null || !mayCommit()) return@locked false
+    fun discardSubmission(reference: PhoneSubmittedDraft, key: SecretKey, keepSendBlock: Boolean = false,
+        mayCommit: () -> Boolean): Boolean = locked {
+        val retained = readSubmission(reference, key) ?: return@locked false
+        if (!mayCommit()) return@locked false
+        if (keepSendBlock) {
+            // A crash between publishing the copy and reserving the action is indistinguishable
+            // from lost evidence. Persist just the receiver/controller/subject digest first.
+            if (retained.editor != null) return@locked false
+            val marker = File(root, "${reference.id}.send-block")
+            if (!marker.createNewFile() && !Files.isRegularFile(marker.toPath(), LinkOption.NOFOLLOW_LINKS)) return@locked false
+            syncPendingDirectory(root)
+            if (!mayCommit()) return@locked false
+        }
         removeEditorCopy(reference)
         removeRecord(submissionId(reference))
         true
@@ -379,8 +392,11 @@ internal class PhoneDraftStore(private val root: File) {
         val drafts = mutableListOf<PhoneDraft>()
         val submissions = linkedMapOf<PhoneSubmittedDraft, PhoneDraft>()
         val damaged = mutableListOf<String>()
-        val files = records()
-        if (files.isNotEmpty() && !keyMatches(key, false)) return@locked PhoneDraftListing(emptyList(), files.map { it.name })
+        val entries = root.listFiles() ?: throw IOException("draft directory unavailable")
+        val files = entries.filter { it.name.endsWith(".draft") }
+        val blocked = entries.filter { it.name.endsWith(".send-block") }.mapTo(mutableSetOf()) { it.name.removeSuffix(".send-block") }
+        if (files.isNotEmpty() && !keyMatches(key, false))
+            return@locked PhoneDraftListing(emptyList(), files.map { it.name }, blockedSends = blocked)
         for (file in files) {
             try {
                 val draft = read(file, key)
@@ -409,7 +425,7 @@ internal class PhoneDraftStore(private val root: File) {
             }
         }
         PhoneDraftListing(drafts, damaged, authenticatedRevisions.mapValues { it.value.second }, submissions,
-            (drafts + submissions.values).associate { recordId(it) to File(root, "${recordId(it)}.draft").lastModified() })
+            (drafts + submissions.values).associate { recordId(it) to File(root, "${recordId(it)}.draft").lastModified() }, blocked)
     }
 
     /** Only explicit discard removes a readable draft; pending actions and recordings live elsewhere. */

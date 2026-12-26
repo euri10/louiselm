@@ -56,6 +56,154 @@ impl Transcriber for LargeSyntheticVoice {
     }
 }
 
+struct HeldVoice {
+    started: std::sync::mpsc::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
+impl HeldVoice {
+    fn start(
+        worker_root: std::path::PathBuf,
+    ) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<usize>) {
+        let (started, ready) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let voice = VoiceArchive::new(worker_root).unwrap();
+            let provider = HeldVoice {
+                started,
+                release: wait,
+            };
+            VoiceTranscriptionWorker::new(&voice, &provider)
+                .process_ready(1_000)
+                .unwrap()
+        });
+        ready
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+
+        (release, worker)
+    }
+}
+
+impl Transcriber for HeldVoice {
+    fn name(&self) -> &'static str {
+        "fixture"
+    }
+    fn model(&self) -> &'static str {
+        "fixture"
+    }
+    fn transcribe(&self, _: TranscriptRequest<'_>) -> Result<String, TranscriptionError> {
+        self.started.send(()).unwrap();
+        self.release
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        Err(TranscriptionError::permanent(
+            "OpenAI returned an empty transcript",
+        ))
+    }
+}
+
+#[tokio::test]
+async fn only_history_distinguishes_running_cancelled_and_empty_transcript() {
+    let root = tempfile::tempdir().unwrap();
+    let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
+    let receiver = "01".repeat(32);
+    let offer = pairing
+        .issue("https://127.0.0.1:7391", &receiver, 1_000, 10_000)
+        .unwrap();
+    let phone = pairing.consume(&offer.token, "fixture", 1_001).unwrap();
+    let service = Service::open(&root.path().join("phone/grants"), &receiver, pairing)
+        .unwrap()
+        .with_voice_root(root.path().join("voice"));
+    let app = service.router();
+    let archive = VoiceArchive::new(root.path().join("voice")).unwrap();
+    let project = std::fs::canonicalize(root.path())
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let association = VoiceAssociation {
+        receiver,
+        controller: "11".repeat(16),
+        subject: "22".repeat(16),
+        project,
+        agent: "codex".into(),
+        draft: "33".repeat(32),
+        revision: "44".repeat(32),
+    };
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../android/app/src/test/resources/phone-control-v1.json"
+    ))
+    .unwrap();
+    let (grant, period) = history_grant(
+        &service,
+        &app,
+        &phone,
+        &fixture,
+        root.path(),
+        vec!["read".into()],
+    )
+    .await;
+    let id = uuid::Uuid::new_v4().to_string();
+    admit(&archive, &id, &association);
+    let mut worker = Some(HeldVoice::start(root.path().join("voice")));
+    let mut cursor = [0_u8; 18];
+    cursor[17] = 20;
+    for (index, state) in ["running", "failed", "cancelled"].into_iter().enumerate() {
+        let op = index as u128 * 2 + 1;
+        let result = signed_result(&fixture, &grant, &period, &association, &id, 0, op);
+        let (_, reply) = post(
+            app.clone(),
+            "/v1/phone-control/request",
+            &phone.credential,
+            &result.to_string(),
+        )
+        .await;
+        assert_eq!(reply["code"], "unavailable");
+        let request = signed_owner_request(
+            &fixture,
+            &grant,
+            &period,
+            81,
+            &"00".repeat(16),
+            &cursor,
+            0,
+            op + 1,
+        );
+        let (_, history) = post(
+            app.clone(),
+            "/v1/phone-control/request",
+            &phone.credential,
+            &request.to_string(),
+        )
+        .await;
+        let row = &history["records"][0];
+        assert_eq!(row["id"], id);
+        assert_eq!(row["state"], state);
+        assert_eq!(row["has_result"], false);
+        assert_eq!(
+            row["failure"],
+            if state == "failed" {
+                "OpenAI returned an empty transcript"
+            } else {
+                ""
+            }
+        );
+        if index == 0 {
+            let (release, thread) = worker.take().unwrap();
+            release.send(()).unwrap();
+            assert_eq!(thread.join().unwrap(), 1);
+        } else if index == 1 {
+            archive.cancel(&id).unwrap();
+        }
+    }
+    assert_eq!(
+        std::fs::read(archive.capture(&id).unwrap().audio_path).unwrap(),
+        b"synthetic audio"
+    );
+}
+
 struct MaxFailure;
 impl Transcriber for MaxFailure {
     fn name(&self) -> &'static str {

@@ -59,6 +59,9 @@ private object VoiceScreenFixture {
     var archive: PhoneVoiceTranscript? = null
     var nextArchivePage: PhoneVoicePage? = null
     var archivePageFailure: PhoneControlOutcome? = null
+    var historyFailure: PhoneControlOutcome? = null
+    var refusal = PhoneControlOutcome.UNAVAILABLE
+    var history = emptyList<PhoneVoiceRow>()
     var voiceAccepted = false
     var voiceSubmissions = 0
     var voiceCancellations = 0
@@ -74,7 +77,7 @@ class VoiceScreenJobClient {
         VoiceScreenFixture.voiceSubmissions++
         if (record.source.receiver != period.grant.receiverIdentity) return PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
         return if (VoiceScreenFixture.voiceAccepted && maySend()) PhoneControlResult.Value("pending")
-            else PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+            else PhoneControlResult.Failure(VoiceScreenFixture.refusal)
     }
 
     @Implementation(methodName = "cancel")
@@ -88,7 +91,7 @@ class VoiceScreenJobClient {
     internal fun retry(period: PhoneControlPeriod, record: PhoneVoiceRecord, maySend: () -> Boolean): PhoneControlResult<String> {
         VoiceScreenFixture.voiceRetries++
         return if (VoiceScreenFixture.voiceAccepted && maySend()) PhoneControlResult.Value("pending")
-            else PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+            else PhoneControlResult.Failure(VoiceScreenFixture.refusal)
     }
 }
 
@@ -98,7 +101,11 @@ class VoiceScreenClient {
     internal fun voiceHistory(period: PhoneControlPeriod, now: Long, after: String?, interaction: Boolean,
         maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.VoiceHistory> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        return PhoneControlResult.Value(PhoneControlReply.VoiceHistory("99".repeat(16), listOfNotNull(VoiceScreenFixture.archive?.row), ""))
+        VoiceScreenFixture.historyFailure?.let { return PhoneControlResult.Failure(it) }
+        val rows = VoiceScreenFixture.history + listOfNotNull(VoiceScreenFixture.archive?.row)
+        val page = rows.filter { after == null || it.id > after }.sortedBy { it.id }
+        return PhoneControlResult.Value(PhoneControlReply.VoiceHistory("99".repeat(16), page.take(20),
+            if (page.size > 20) page[19].id else ""))
     }
 
     @Implementation(methodName = "voiceResult")
@@ -226,6 +233,9 @@ class PhoneVoiceActivityTest {
         val app = RuntimeEnvironment.getApplication()
         VoiceScreenFixture.sends = 0
         VoiceScreenFixture.authentications = 0
+        VoiceScreenFixture.refusal = PhoneControlOutcome.UNAVAILABLE
+        VoiceScreenFixture.history = emptyList()
+        VoiceScreenFixture.historyFailure = null
         VoiceScreenFixture.voiceAccepted = false
         VoiceScreenFixture.voiceSubmissions = 0
         VoiceScreenFixture.voiceCancellations = 0
@@ -321,7 +331,7 @@ class PhoneVoiceActivityTest {
         assertEquals(VoiceScreenFixture.target, record.source.target)
         assertEquals(PhoneVoiceIntent.REQUESTED, record.intent)
         assertEquals(listOf<Byte>(1, 2, 3, 4), requireNotNull(record.audio).audio.readBytes().toList())
-        assertTrue(views().filterIsInstance<TextView>().any { it.text.toString().contains("not available") })
+        assertTrue(views().filterIsInstance<TextView>().any { it.text.toString() == activity.getString(R.string.phone_voice_saved) })
         assertEquals(0, VoiceScreenFixture.sends)
     }
 
@@ -367,6 +377,98 @@ class PhoneVoiceActivityTest {
         assertEquals(1, VoiceScreenFixture.voiceSubmissions)
         assertTrue(ReflectionHelpers.getField<PhoneControlPeriod?>(activity.authority, "period")?.isActive(android.os.SystemClock.elapsedRealtime()) == true)
         assertEquals(0, VoiceScreenFixture.sends)
+    }
+
+    @Test fun oldJobsRecoverOnReopenAndOnlyFailedJobsCanRetry() {
+        val store = activity.voiceStore
+        val source = PhoneOfflineSource(VoiceScreenFixture.grant.receiverIdentity, VoiceScreenFixture.target, "old", "agent", "/project")
+        fun job(state: String, accepted: Boolean = true): String {
+            val id = retainedVoice(source, 1000, requested = true).id
+            if (accepted) assertTrue(store.markSubmitted(id) { true })
+            VoiceScreenFixture.history += PhoneVoiceRow(id, source.target, source.project, source.agent, false,
+                state, if (state == "failed") "OpenAI returned an empty transcript" else "")
+            return id
+        }
+        val failed = job("failed")
+        val cancelled = job("cancelled")
+        val running = job("running", accepted = false) // Lost upload reply before the Session ended.
+        val mismatch = job("failed")
+        VoiceScreenFixture.history = VoiceScreenFixture.history.map { if (it.id == mismatch) it.copy(agent = "other") else it } +
+            (1..20).map { VoiceScreenFixture.history.first().copy(id = "00000000-0000-0000-0000-%012d".format(it)) }
+        screen.close()
+        drain()
+        VoiceScreenFixture.refusal = PhoneControlOutcome.STALE_SUBJECT
+        create()
+        drain()
+        assertFalse(recordings().single { it.id == failed }.jobActive)
+        assertFalse(recordings().single { it.id == cancelled }.jobActive)
+        assertFalse(store.deleteSaved(listOf(running)) { true })
+        assertFalse(store.deleteSaved(listOf(mismatch)) { true })
+        assertEquals(0, VoiceScreenFixture.voiceRetries)
+        button("Saved").performClick()
+        drain()
+        assertTrue(views(voiceRow(cancelled)).filterIsInstance<TextView>().any { it.text.contains("cancelled") })
+        views(voiceRow(cancelled).parent as ViewGroup).filterIsInstance<Button>().single { it.text == "Delete" }.performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        drain()
+        assertTrue(recordings().none { it.id == cancelled })
+        assertTrue(views(voiceRow(failed)).filterIsInstance<TextView>().any { it.text.contains("empty transcript") })
+        VoiceScreenFixture.voiceAccepted = true
+        voiceRowButton(failed, "Try again").performClick()
+        drain()
+        assertEquals(1, VoiceScreenFixture.voiceRetries)
+        assertFalse(store.deleteSaved(listOf(failed)) { true })
+        assertEquals(0, VoiceScreenFixture.voiceCancellations)
+        assertEquals(0, VoiceScreenFixture.sends)
+    }
+
+    @Test fun refusedUploadsStopWaitingButAConnectionFailureDoesNotUnlockDelete() {
+        val source = PhoneOfflineSource(VoiceScreenFixture.grant.receiverIdentity, VoiceScreenFixture.target, "old", "agent", "/project")
+        for (outcome in listOf(PhoneControlOutcome.STALE_SUBJECT, PhoneControlOutcome.UNSUPPORTED,
+                PhoneControlOutcome.OUT_OF_SCOPE, PhoneControlOutcome.UNAVAILABLE)) {
+            VoiceScreenFixture.refusal = outcome
+            val record = retainedVoice(source, 1000, requested = true)
+            activity.voice.resumeVoiceJobs()
+            drain()
+            assertEquals(outcome.name, outcome != PhoneControlOutcome.UNAVAILABLE, activity.voiceStore.deleteSaved(listOf(record.id)) { true })
+        }
+        assertEquals(0, VoiceScreenFixture.voiceCancellations)
+    }
+
+    @Test fun disabledTranscriptionCannotStrandANewUploadOrExplicitRetry() {
+        val store = activity.voiceStore
+        val source = PhoneOfflineSource(VoiceScreenFixture.grant.receiverIdentity, VoiceScreenFixture.target, "old", "agent", "/project")
+        val id = retainedVoice(source, 1000, requested = true).id
+        assertTrue(store.markSubmitted(id) { true })
+        assertTrue(store.requestRetry(id, "77".repeat(16)) { true })
+        VoiceScreenFixture.history = listOf(PhoneVoiceRow(id, source.target, source.project, source.agent, false, "failed", "No text"))
+        VoiceScreenFixture.refusal = PhoneControlOutcome.UNSUPPORTED
+        activity.voice.resumeVoiceJobs()
+        drain()
+        assertTrue(store.deleteSaved(listOf(id)) { true })
+        VoiceScreenFixture.historyFailure = PhoneControlOutcome.UNSUPPORTED
+        val fresh = retainedVoice(source, 1000, requested = true)
+        val accepted = retainedVoice(source, 1000, requested = true)
+        assertTrue(store.markSubmitted(accepted.id) { true })
+        activity.voice.resumeVoiceJobs()
+        drain()
+        assertTrue(store.deleteSaved(listOf(fresh.id)) { true })
+        assertFalse(store.deleteSaved(listOf(accepted.id)) { true })
+    }
+
+    @Test fun interruptedAudioCanBeRemovedOnlyAfterTheRecorderReleasesIt() {
+        val source = PhoneOfflineSource(VoiceScreenFixture.grant.receiverIdentity, VoiceScreenFixture.target, "old", "agent", "/project")
+        val pending = activity.voiceStore.begin(source, activity.draftStore.id(source), "33".repeat(32))
+        val id = pending.recording.id
+        assertFalse(activity.voiceStore.deleteSaved(listOf(id)) { true })
+        pending.lease.close()
+        button("Saved").performClick()
+        drain()
+        assertTrue(views(voiceRow(id)).filterIsInstance<TextView>().any { it.text.contains("sound may be lost") })
+        button("Delete").performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        drain()
+        assertTrue(recordings().isEmpty())
     }
 
     @Test fun failedJobNeedsAnExplicitRetryFromProtectedHistory() {
@@ -486,7 +588,7 @@ class PhoneVoiceActivityTest {
         voiceRowButton(recordings().single().id, "Request transcription when available").performClick()
         drain()
         assertEquals(PhoneVoiceIntent.REQUESTED, recordings().single().intent)
-        assertTrue(views().filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains("no job was submitted") })
+        assertTrue(views().filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains("Waiting for the laptop") })
         assertEquals(0, VoiceScreenFixture.sends)
     }
 
@@ -689,7 +791,7 @@ class PhoneVoiceActivityTest {
         val record = recordings().single { it.id == id }
         assertEquals(PhoneVoiceIntent.REQUESTED, record.intent)
         assertEquals(listOf<Byte>(1, 2, 3, 4), requireNotNull(record.audio).audio.readBytes().toList())
-        assertTrue(views().filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains("no job was submitted") })
+        assertTrue(views().filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains("Original saved locally") })
         assertEquals(0, VoiceScreenFixture.sends)
     }
 

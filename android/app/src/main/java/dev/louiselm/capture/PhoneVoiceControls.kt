@@ -271,6 +271,72 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
         }
     }
 
+    /** Keep at most one local page of matches. Missing history never settles an accepted job. */
+    private fun history(online: PhoneControlPeriod, records: List<PhoneVoiceRecord>,
+        permitted: () -> Boolean): PhoneControlResult<Map<String, PhoneVoiceRow>> {
+        val wanted = records.filter { it.intent != PhoneVoiceIntent.CANCEL_PENDING }.mapTo(mutableSetOf()) { it.id }
+        val matches = mutableMapOf<String, PhoneVoiceRow>()
+        var cursor: String? = null
+        while (wanted.isNotEmpty()) {
+            val page = activity.client.voiceHistory(online, SystemClock.elapsedRealtime(), cursor, interaction = false, maySend = permitted)
+            val history = when (page) {
+                is PhoneControlResult.Value -> page.value
+                is PhoneControlResult.Failure -> {
+                    // Only the upload itself can establish a refusal. A missing row
+                    // leaves an already accepted job protected.
+                    if (page.outcome == PhoneControlOutcome.UNSUPPORTED || page.outcome == PhoneControlOutcome.OUT_OF_SCOPE) break
+                    return page
+                }
+            }
+            for (row in history.records) if (wanted.remove(row.id)) matches[row.id] = row
+            cursor = history.nextAfter.takeIf { it.isNotEmpty() } ?: break
+            wanted.removeAll { it <= cursor }
+        }
+        return PhoneControlResult.Value(matches)
+    }
+
+    /** Advance a durable upload, cancellation or retry. True means polling can stop. */
+    private fun advanceJob(online: PhoneControlPeriod, record: PhoneVoiceRecord, row: PhoneVoiceRow?,
+        permitted: () -> Boolean): PhoneControlResult<Boolean> {
+        val store = activity.voiceStore
+        val operation = when (record.intent) {
+            PhoneVoiceIntent.REQUESTED -> {
+                // A lost upload reply can outlive the original Session.
+                if (row != null) {
+                    store.markSubmitted(record.id, permitted)
+                    return PhoneControlResult.Value(false)
+                }
+                if (record.audio == null || record.audio.bytes > 20L * 1024 * 1024) {
+                    return PhoneControlResult.Value(store.stopWaiting(record, PhoneVoiceIntent.KEPT, mayCommit = permitted))
+                }
+                activity.voiceJobs.submit(online, record, permitted)
+            }
+            PhoneVoiceIntent.CANCEL_PENDING -> activity.voiceJobs.cancel(online, record, permitted)
+            PhoneVoiceIntent.RETRY_PENDING -> activity.voiceJobs.retry(online, record, permitted)
+            else -> return PhoneControlResult.Value(false)
+        }
+        if (operation is PhoneControlResult.Failure) {
+            val refusal = when (operation.outcome) {
+                PhoneControlOutcome.STALE_SUBJECT -> PhoneVoiceIntent.SESSION_GONE
+                PhoneControlOutcome.OUT_OF_SCOPE, PhoneControlOutcome.UNSUPPORTED -> PhoneVoiceIntent.REFUSED
+                else -> return operation
+            }
+            val stopped = when {
+                record.intent == PhoneVoiceIntent.REQUESTED -> store.stopWaiting(record, refusal, mayCommit = permitted)
+                record.intent == PhoneVoiceIntent.RETRY_PENDING && row?.state == "failed" ->
+                    store.stopWaiting(record, PhoneVoiceIntent.FAILED, row.failure, permitted)
+                else -> false
+            }
+            return PhoneControlResult.Value(stopped)
+        }
+        when (record.intent) {
+            PhoneVoiceIntent.CANCEL_PENDING -> return PhoneControlResult.Value(store.markCancelled(record.id, permitted))
+            PhoneVoiceIntent.REQUESTED -> store.markSubmitted(record.id, permitted)
+            PhoneVoiceIntent.RETRY_PENDING -> store.markRetried(record.id, requireNotNull(record.retryOperation), permitted)
+        }
+        return PhoneControlResult.Value(false)
+    }
+
     /** Resume only durable job intents, under current workspace authority and device-local draft access. */
     fun resumeVoiceJobs() {
         activity.handler.removeCallbacks(voiceRetry)
@@ -302,12 +368,30 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
                 do {
                     if (!permitted()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
                     val page = activity.voiceStore.list(cursor)
-                    for (record in page.records) {
+                    val active = page.records.filter { it.jobActive && it.source.receiver == online.grant.receiverIdentity }
+                    val rows = when (val history = history(online, active, permitted)) {
+                        is PhoneControlResult.Failure -> return@offlineResult history
+                        is PhoneControlResult.Value -> history.value
+                    }
+                    for (record in active) {
                         if (!permitted()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-                        if (record.source.receiver != online.grant.receiverIdentity) continue
+                        val row = rows[record.id]
+                        if (row != null) {
+                            if (row.target != record.source.target || row.project != record.source.project || row.agent != record.source.agent) {
+                                pending = true
+                                continue
+                            }
+                            if (row.state == "cancelled") {
+                                if (!activity.voiceStore.stopWaiting(record, PhoneVoiceIntent.CANCELLED, mayCommit = permitted)) pending = true
+                                continue
+                            }
+                            if (row.state == "failed" && record.intent != PhoneVoiceIntent.RETRY_PENDING) {
+                                if (!activity.voiceStore.stopWaiting(record, PhoneVoiceIntent.FAILED, row.failure, permitted)) pending = true
+                                continue
+                            }
+                        }
                         if (record.intent == PhoneVoiceIntent.ACCEPTED) {
-                            if (!canReview) { pending = true; continue }
-                            val row = PhoneVoiceRow(record.id, record.source.target, record.source.project, record.source.agent, true, "completed", "")
+                            if (row?.state != "completed" || !row.hasResult || !canReview) { pending = true; continue }
                             when (val result = activity.client.voiceResult(online, row, SystemClock.elapsedRealtime(), interaction = false, maySend = permitted)) {
                                 is PhoneControlResult.Failure -> {
                                     if (result.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.EXPIRED,
@@ -334,28 +418,11 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
                             }
                             continue
                         }
-                        val operation = when (record.intent) {
-                            PhoneVoiceIntent.REQUESTED -> {
-                                if (record.audio == null || record.audio.bytes > 20L * 1024 * 1024) continue
-                                activity.voiceJobs.submit(online, record, permitted)
-                            }
-                            PhoneVoiceIntent.CANCEL_PENDING -> activity.voiceJobs.cancel(online, record, permitted)
-                            PhoneVoiceIntent.RETRY_PENDING -> activity.voiceJobs.retry(online, record, permitted)
-                            else -> continue
-                        }
-                        when (operation) {
-                            is PhoneControlResult.Value -> {
-                                val stored = when (record.intent) {
-                                    PhoneVoiceIntent.REQUESTED -> activity.voiceStore.markSubmitted(record.id, permitted)
-                                    PhoneVoiceIntent.CANCEL_PENDING -> activity.voiceStore.markCancelled(record.id, permitted)
-                                    PhoneVoiceIntent.RETRY_PENDING -> activity.voiceStore.markRetried(record.id, requireNotNull(record.retryOperation), permitted)
-                                }
-                                if (!stored) pending = true
-                                if (record.intent == PhoneVoiceIntent.REQUESTED || record.intent == PhoneVoiceIntent.RETRY_PENDING) pending = true
-                            }
+                        when (val progress = advanceJob(online, record, row, permitted)) {
+                            is PhoneControlResult.Value -> if (!progress.value) pending = true
                             is PhoneControlResult.Failure -> {
-                                if (operation.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.EXPIRED,
-                                        PhoneControlOutcome.UNAUTHENTICATED)) return@offlineResult operation
+                                if (progress.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.EXPIRED,
+                                        PhoneControlOutcome.UNAUTHENTICATED)) return@offlineResult progress
                                 pending = true
                             }
                         }
@@ -400,6 +467,9 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
             recording.intent == PhoneVoiceIntent.RETRY_PENDING -> R.string.phone_voice_job_retry_pending
             recording.intent == PhoneVoiceIntent.CANCEL_PENDING -> R.string.phone_voice_job_cancel_pending
             recording.intent == PhoneVoiceIntent.CANCELLED -> R.string.phone_voice_job_cancelled
+            recording.intent == PhoneVoiceIntent.FAILED -> R.string.phone_voice_state_failed
+            recording.intent == PhoneVoiceIntent.REFUSED -> R.string.phone_voice_refused
+            recording.intent == PhoneVoiceIntent.SESSION_GONE -> R.string.phone_voice_session_gone
             else -> R.string.phone_voice_unavailable
         }
         val spacing = (8 * activity.resources.displayMetrics.density).toInt()
@@ -426,6 +496,14 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
             pad(0, 12)
         })
 
+        if (audio == null && recording.jobActive) row.addView(TextView(activity).apply { setText(R.string.saved_voice_busy) })
+        recording.failure?.takeIf { it.isNotBlank() }?.let { failure ->
+            row.addView(TextView(activity).apply {
+                text = failure
+                label(16, ink = MUTED)
+            })
+        }
+
         fun action(label: Int, click: () -> Unit) = Button(activity).apply {
             isAllCaps = false
             pill(outline = true)
@@ -443,6 +521,11 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
             bar.addView(button, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = bar.dp(8) })
         }
         if (audio != null) addToBar(action(R.string.phone_voice_play) { playVoice(recording.id) })
+        if (recording.intent == PhoneVoiceIntent.FAILED && authority.period?.grant?.receiverIdentity == source.receiver) {
+            addToBar(action(R.string.phone_voice_try_again) {
+                activity.voiceArchive.retryVoice(recording.id, source.target, source.project, source.agent)
+            })
+        }
         addToBar(action(R.string.phone_voice_details) { showRecordingDetails(recording) })
         row.addView(bar)
         if (audio != null && recording.intent in setOf(PhoneVoiceIntent.UNDECIDED, PhoneVoiceIntent.KEPT)) {
