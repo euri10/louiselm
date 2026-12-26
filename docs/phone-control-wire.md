@@ -457,6 +457,32 @@ actions until reconciled; a new attempt requires owner proof of no effect and a
 fence followed by a fresh review. Access mode remains an Agent option, never a
 LouiseLM permission.
 
+Action `14`, `close_session`, requires both `read` and `operate_sessions`,
+a registered writer and an Act signature. Use exactly payload `01`,
+`interaction=1`, nonzero operation, controller and subject IDs and the
+nonzero revision of a fresh newest action-1 page. Reading for Close never
+sends action 89. The revision binds the exact work, requests and queue,
+including replacements. The owner remembers the reviewed turn and queue
+revision and checks them again at gate use. Refuse incomplete request
+facts, unsettled queue changes, stale reviews and a second Disposal.
+Confirm once for work, requests or queued instructions. Unread alone is quiet.
+
+Use native begin and the same one-use gate as Stop. Acceptance records the
+Disposal attempt after the callback. The acceptance digest is SHA-256 of
+the ASCII string `louiselm-phone-owner-accepted-v1:OPERATION:SUBJECT` with
+the two lowercase hex IDs substituted. On callback failure append `:queue`,
+`:shutdown` or `:both` before hashing to identify the unconfirmed parts.
+Keep that evidence with the subsequent unknown outcome. A missing callback
+or unrecognized digest cannot identify the failed part. Only `completed`
+after the Session callback proves both shutdown and saved queue disposition.
+Verify both digests against the exact operation and subject. Completion uses
+`louiselm-phone-owner-completed-v1:OPERATION:SUBJECT` without a failure suffix.
+A failure leaves the outcome unknown.
+Keep the operation through restart and check action 2 under read authority.
+Never resend. A missing row cannot prove success. Recheck the live roster
+separately. A fresh attempt requires a fence and another deliberate review.
+See the [shared Close vector](../android/app/src/test/resources/phone-control-close-v1.json).
+
 Action `48`, `list_controllers`, requires `read`. Its signed controller and
 subject IDs are all-zero 16-byte values: this receiver-wide discovery request
 has no Session target. The payload is `after_controller_id[16] | limit:u8`;
@@ -495,6 +521,13 @@ page and limit is 1–50. `expected_revision` is zero. The controller verifies
 the original phone proof and lists only live Sessions in the approved project
 and Agent scope, using its actual registries. Success is the closed object
 `{v:3,type:"session_list",controller_id:hex16,operation_id:hex16,list_revision:integer,unchecked:boolean,hidden_count:integer,sessions:[SessionSummary],next_after:hex16-or-empty-string}`.
+
+The local list above remains v3. HTTPS requires v4 with one additional
+field `operate_sessions:boolean`, checked as on a Session page for this
+controller. Compare it across pages. Hide Close without a positive result.
+Older apps reject v4 and newer apps reject v3. Pause phone use, update
+capture-service first, then the plugin and restart Neovim, then update
+Android before resuming. Roll back together. Older controllers refuse 14.
 
 `hidden_count` is required on every page. It counts all live Sessions in
 this controller excluded by the grant's Agent or project scope, once each.
@@ -819,7 +852,7 @@ reservation. Only a winning or already durable fence can be archived as no
 effect. A begun operation stays unresolved until the owner reports its result.
 If the archive write fails, a later check can import the original proof.
 
-This covers every write using native begin (3–11, 13 and 51). For 10 it
+This covers every write using native begin (3–11, 13, 14 and 51). For 10 it
 excludes reserving the replacement and requesting Stop. For 11 it excludes
 only the exact dispatch, without settling the linked Stop or releasing the
 replacement. Creation retains its separate project and Agent guard. Reads,
@@ -1185,7 +1218,7 @@ operations, repeat this exchange in batches before atomically rechecking
 every unresolved operation at reservation. A receiver must
 never infer independence just from changed IDs or a lost connection.
 
-After that reservation, the receiver forwards the signed `send_prompt` or
+After that reservation, the receiver forwards the signed `send_prompt`, `close_session` or
 `answer_question` frame
 with the same fields as `read_session`. The controller verifies the signatures,
 current Session and scope, and durably begins the exact owner operation. It
