@@ -321,7 +321,7 @@ local SECTIONS = {
     emit = function(lines, context)
       append_prose(
         lines,
-        'Set monthly_usage = "codex" in setup (replace codex with a configured Agent) to opt in. Starting 1 February 2027, one interactive editor offers the previous UTC month once. Ignore the line or run :LouiselmReport there and choose No or Yes. Yes refreshes louiselm-usage index --all in the background (ten minutes maximum), then starts an ordinary background Session in your home directory. Normal Agent costs and permissions apply. Use :LouiselmSessionSwitch to read Usage YYYY-MM or answer requests.',
+        'Set monthly_usage = "codex" in setup (replace codex with a configured Agent) to opt in. Starting 1 February 2027, one interactive editor offers the previous UTC month once. Run :LouiselmReport to choose No or Yes. During the same month you can reopen an unanswered offer with the same Agent, even after a restart. Running the command first replaces the reminder line. No skips the month in all editors. Yes refreshes louiselm-usage index --all in the background (ten minutes maximum), then starts an ordinary background Session in your home directory. Normal Agent costs and permissions apply. Use :LouiselmSessionSwitch to read Usage YYYY-MM or answer requests.',
         context
       )
       append_prose(

@@ -74,7 +74,10 @@ function M.new(agent, launch, options)
   end
   local ledger = Ledger.new(opts.directory or nvim.fs.joinpath(Paths.state(), "reports"), agent)
   local disposed, busy = false, false
-  local offered, checked, release, tool, timer
+  local choosing, checked, release, tool, timer
+  local echo = opts.echo or function(line)
+    nvim.api.nvim_echo({ { line } }, true, {})
+  end
   local reminder = {}
   local function warn(message)
     if not disposed then
@@ -83,6 +86,12 @@ function M.new(agent, launch, options)
       else
         nvim.notify(message, nvim.log.levels.WARN)
       end
+    end
+  end
+
+  local function saved(_, err)
+    if err then
+      warn(err)
     end
   end
 
@@ -97,11 +106,7 @@ function M.new(agent, launch, options)
       end
     end
     if #suggestions > 0 then
-      ledger.save(month, table.concat(suggestions, "\n"), function(_, err)
-        if err then
-          warn(err)
-        end
-      end)
+      ledger.finish(month, table.concat(suggestions, "\n"), saved)
     end
   end
 
@@ -147,6 +152,9 @@ function M.new(agent, launch, options)
             if phase == "completed" then
               save_actions(month, output)
             else
+              if resume then
+                ledger.finish(month, nil, saved)
+              end
               warn(label .. " did not finish. Check :LouiselmSessionSwitch")
             end
           end,
@@ -170,78 +178,108 @@ function M.new(agent, launch, options)
     end)
   end
 
-  local function check(month, yes)
+  local function confirm(month, answer)
+    local choose = opts.select or nvim.ui.select
+    local answered = false
+    choosing = true
+    choose({ "No", "Yes" }, { prompt = "Start " .. agent .. " for " .. previous(month) .. " usage?" }, function(choice)
+      if answered or disposed then
+        return
+      end
+      answered, choosing = true, false
+      if month == now() and interactive() and (choice == "Yes" or choice == "No") then
+        answer(month, choice)
+      end
+    end)
+  end
+
+  local function check(month, choice, manual)
     busy = true
-    ledger.check(month, yes, function(row, err)
+    ledger.check(month, choice, function(row, err)
       busy = false
       if disposed then
         return
       end
       if err then
-        if yes then
-          offered = month
-        end
-        if yes and err == "busy" then
-          warn("Usage report state is busy. Answer again with :LouiselmReport")
-        elseif err ~= "busy" then
+        if err ~= "busy" then
           warn(err)
+        elseif manual or choice then
+          warn("Another editor is checking or refreshing usage. Try :LouiselmReport again shortly.")
         end
         return
       end
-      if not interactive() then
+      if not interactive() or month ~= now() then
+        if manual then
+          echo("The editor or month changed. Try :LouiselmReport again.")
+        end
         return
       end
       checked = month
-      if not yes and row.changed == 1 and month == now() then
-        offered = month
-        local line = "Usage for " .. previous(month) .. "? :LouiselmReport"
-        if opts.echo then
-          opts.echo(line)
-        else
-          nvim.api.nvim_echo({ { line } }, true, {})
-        end
-      end
+      local label = previous(month)
       if row.pending then
-        busy = true
         if row.pending ~= month then
           checked = nil
         end
-        run(row.pending, row.actions)
+        if manual then
+          echo("Usage for " .. previous(row.pending) .. " was approved and is starting.")
+        end
+        if not choice or row.changed == 1 then
+          busy = true
+          run(row.pending, row.actions)
+        end
+      elseif row.state == "offered" then
+        if manual then
+          confirm(month, check)
+        elseif row.changed == 1 then
+          echo("Usage for " .. label .. "? :LouiselmReport")
+        end
+      elseif manual or (choice and row.changed == 0) then
+        if row.state == "declined" then
+          echo("You already chose No for " .. label .. ".")
+        elseif row.state == "started" then
+          echo("Usage for " .. label .. " already started. Check :LouiselmSessionSwitch.")
+        elseif row.state == "failed" then
+          echo("Usage for " .. label .. " did not finish. Check :LouiselmSessionSwitch.")
+        elseif row.state == "other" then
+          echo("This month's usage report belongs to a different Agent.")
+        else
+          warn("Invalid monthly usage state")
+        end
       end
     end)
   end
 
   function reminder.check()
-    if disposed or busy or not interactive() then
+    if disposed or busy or choosing or not interactive() then
       return
     end
     local month = now()
     if month < "2027-02" or month == checked or nvim.o.columns < 40 or nvim.api.nvim_get_mode().mode ~= "n" then
       return
     end
-    offered = nil
-    check(month, false)
+    check(month)
   end
 
   function reminder.choose()
-    if disposed or not offered or not interactive() or busy then
+    if disposed then
       return
     end
-    local month = offered
-    offered = nil
-    local answered = false
-    local choose = opts.select or nvim.ui.select
-    choose({ "No", "Yes" }, { prompt = "Start " .. agent .. " for " .. previous(month) .. " usage?" }, function(choice)
-      if answered or disposed or month ~= now() or not interactive() then
-        return
-      end
-      answered = true
-      if choice == "Yes" then
-        check(month, true)
-      elseif choice == nil then
-        offered = month
-      end
-    end)
+    local month = now()
+    if not interactive() then
+      echo("Monthly usage reports need an interactive editor.")
+    elseif month < "2027-02" then
+      echo("No usage report is due until 1 February 2027 UTC.")
+    elseif choosing then
+      echo("The usage report question is already open.")
+    elseif tool then
+      echo("The usage index is still refreshing.")
+    elseif release then
+      echo("The usage report is starting.")
+    elseif busy then
+      echo("Checking the monthly usage report. Try again shortly.")
+    else
+      check(month, nil, true)
+    end
   end
 
   function reminder.busy()

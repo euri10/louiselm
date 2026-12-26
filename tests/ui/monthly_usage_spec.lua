@@ -21,8 +21,17 @@ local function fixture()
     end
     nvim.fn.delete(root, "rf")
   end)
-  function f.open()
-    local editor = require("louiselm.ui.monthly_usage").new("mock", function(request, hooks)
+  f.messages = {}
+  function f.choose(editor)
+    f.answer = nil
+    editor.choose()
+    wait_for(function()
+      return f.answer ~= nil or not editor.busy()
+    end)
+    return assert(f.answer, "expected No/Yes confirmation")
+  end
+  function f.open(agent)
+    local editor = require("louiselm.ui.monthly_usage").new(agent or "mock", function(request, hooks)
       assert(not nvim.in_fast_event())
       f.launches[#f.launches + 1] = { request = request, hooks = hooks }
       if f.control then
@@ -41,9 +50,12 @@ local function fixture()
       timeout = f.timeout,
       echo = function(line)
         assert(not nvim.in_fast_event())
-        f.offers[#f.offers + 1] = line
+        local lines = line:find("? :LouiselmReport", 1, true) and f.offers or f.messages
+        lines[#lines + 1] = line
       end,
-      select = function(items, _, callback)
+      select = function(items, options, callback)
+        assert(not nvim.in_fast_event())
+        f.prompt = options.prompt
         eq(items, { "No", "Yes" })
         f.answer = callback
       end,
@@ -69,9 +81,7 @@ T["first month, concurrent offers, No, ignore and January rollover"] = function(
     return #f.offers == 1 and not a.busy() and not b.busy()
   end)
   eq(f.offers, { "Usage for 2027-01? :LouiselmReport" })
-  a.choose()
-  b.choose()
-  f.answer("No")
+  f.choose(a)("No")
   wait_for(function()
     return not a.busy() and not b.busy()
   end)
@@ -86,8 +96,7 @@ T["first month, concurrent offers, No, ignore and January rollover"] = function(
   wait_for(function()
     return #f.offers == 2
   end)
-  c.choose()
-  f.answer(nil)
+  f.choose(c)(nil)
   f.month = "2028-01"
   c.check()
   wait_for(function()
@@ -105,9 +114,154 @@ local function accept(f)
   wait_for(function()
     return #f.offers == 1
   end)
-  editor.choose()
-  f.answer("Yes")
+  f.choose(editor)("Yes")
   return editor
+end
+
+local function message(f, editor, expected)
+  local count = #f.messages
+  editor.choose()
+  wait_for(function()
+    return #f.messages > count or not editor.busy()
+  end)
+  eq(#f.messages, count + 1)
+  eq(f.messages[count + 1], expected)
+end
+
+T["missed line survives restart and dismissal but No closes the month across editors"] = function()
+  local f = fixture()
+  local a = f.open()
+  message(f, a, "No usage report is due until 1 February 2027 UTC.")
+  f.month = "2027-02"
+  a.check()
+  wait_for(function()
+    return #f.offers == 1
+  end)
+  a.dispose()
+  local b, c = f.open(), f.open()
+  f.choose(b)(nil)
+  local stale = f.choose(b)
+  eq(f.prompt, "Start mock for 2027-01 usage?")
+  message(f, b, "The usage report question is already open.")
+  f.choose(c)("No")
+  wait_for(function()
+    return not c.busy()
+  end)
+  stale("Yes")
+  wait_for(function()
+    return not b.busy()
+  end)
+  message(f, f.open(), "You already chose No for 2027-01.")
+  eq(#f.launches, 0)
+  eq(#f.offers, 1)
+end
+
+T["two editors confirming a missed offer can dispatch only once"] = function()
+  local f = fixture()
+  f.month = "2027-02"
+  local a = f.open()
+  a.check()
+  wait_for(function()
+    return #f.offers == 1
+  end)
+  a.dispose()
+  local b, c = f.open(), f.open()
+  local yes, also = f.choose(b), f.choose(c)
+  eq(#f.launches, 0)
+  yes("Yes")
+  also("Yes")
+  wait_for(function()
+    return #f.launches > 0
+  end)
+  local sent = 0
+  f.launches[1].hooks.ready(function(ok)
+    assert(ok)
+    sent = sent + 1
+  end)
+  wait_for(function()
+    return not b.busy() and not c.busy()
+  end)
+  eq({ sent, #f.launches, #f.offers }, { 1, 1, 1 })
+  message(f, f.open(), "Usage for 2027-01 already started. Check :LouiselmSessionSwitch.")
+end
+
+T["manual first, Agent change, stale month and running refresh"] = function()
+  local f = fixture()
+  f.month = "2027-02"
+  local a, b = f.open(), f.open()
+  local stale = f.choose(a)
+  b.check()
+  wait_for(function()
+    return not b.busy()
+  end)
+  message(f, f.open("other"), "This month's usage report belongs to a different Agent.")
+  f.month = "2027-03"
+  stale("Yes")
+  eq(#f.launches, 0)
+  nvim.fn.writefile({ "#!/bin/sh", 'touch "$0.running"', "exec sleep 1" }, f.tool)
+  f.choose(a)("Yes")
+  wait_for(function()
+    return nvim.uv.fs_stat(f.tool .. ".running") ~= nil
+  end)
+  message(f, a, "The usage index is still refreshing.")
+  eq(#f.offers, 0)
+  wait_for(function()
+    return #f.launches == 1
+  end)
+  message(f, a, "The usage report is starting.")
+  local hooks = f.launches[1].hooks
+  hooks.ready(function(ok)
+    assert(ok)
+    hooks.finish("failed", "")
+  end)
+  wait_for(function()
+    return #f.errors == 1 and not a.busy()
+  end)
+  wait_for(function()
+    return nvim
+      .system({
+        "sqlite3",
+        "-readonly",
+        "-init",
+        "/dev/null",
+        f.root .. "/monthly.sqlite3",
+        "select state from reports where month='2027-03';",
+      })
+      :wait().stdout == "failed\n"
+  end)
+  message(f, f.open(), "Usage for 2027-02 did not finish. Check :LouiselmSessionSwitch.")
+  eq(#f.launches, 1)
+end
+
+T["a command reports corrupt state once and never opens a selector"] = function()
+  local f = fixture()
+  f.month = "2027-02"
+  local db = f.root .. "/monthly.sqlite3"
+  nvim.fn.writefile({ "broken" }, db)
+  assert(nvim.fn.setfperm(db, "rw-------") == 1)
+  local a = f.open()
+  a.choose()
+  wait_for(function()
+    return not a.busy()
+  end)
+  eq(f.errors, { "Could not update monthly usage state" })
+  eq(f.answer, nil)
+  eq(#f.launches, 0)
+end
+
+T["a second command answers while checking and disposal retires the first"] = function()
+  local f = fixture()
+  f.month = "2027-02"
+  local a = f.open()
+  a.choose()
+  message(f, a, "Checking the monthly usage report. Try again shortly.")
+  a.dispose()
+  wait_for(function()
+    return not a.busy()
+  end)
+  eq(f.answer, nil)
+  eq(#f.launches, 0)
+  eq(#f.offers, 0)
 end
 
 T["Yes survives interrupted startup, only one recovery can submit"] = function()
@@ -184,6 +338,10 @@ T["unset, invalid Agent and headless setup"] = function()
     assert(plugin.setup({}))
   end)
   assert(plugin.setup({}))
+  local function command()
+    return nvim.api.nvim_exec2("LouiselmReport", { output = true }).output
+  end
+  eq(command(), "Monthly usage reports are off. Set monthly_usage to a configured Agent.")
   local ok, report = plugin.setup({ monthly_usage = "absent" })
   eq(ok, false)
   assert(report)
@@ -193,7 +351,7 @@ T["unset, invalid Agent and headless setup"] = function()
   local config = { monthly_usage = "mock", agents = { mock = { command = "unused", provider = "test" } } }
   assert(plugin.setup(config))
   assert(plugin.setup(config))
-  nvim.cmd("LouiselmReport")
+  eq(command(), "Monthly usage reports need an interactive editor.")
   eq(nvim.uv.fs_stat(require("louiselm.paths").state() .. "/reports"), nil)
 end
 
@@ -272,16 +430,18 @@ T["late and repeated answers cannot resurrect an offer"] = function()
   wait_for(function()
     return #f.offers == 1
   end)
-  a.choose()
-  f.answer("No")
-  f.answer("Yes")
-  eq(a.busy(), false)
+  local answer = f.choose(a)
+  answer("No")
+  answer("Yes")
+  wait_for(function()
+    return not a.busy()
+  end)
   f.month = "2027-03"
   a.check()
   wait_for(function()
     return #f.offers == 2
   end)
-  a.choose()
+  f.choose(a)
   a.dispose()
   f.answer("Yes")
   eq(a.busy(), false)
@@ -336,8 +496,7 @@ T["only bounded suggestions reach the following month"] = function()
   wait_for(function()
     return #f.offers == 2
   end)
-  a.choose()
-  f.answer("Yes")
+  f.choose(a)("Yes")
   wait_for(function()
     return #f.launches == 2
   end)

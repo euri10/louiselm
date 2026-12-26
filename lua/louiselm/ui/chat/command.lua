@@ -655,6 +655,8 @@ function M.register()
   nvim.api.nvim_create_user_command("LouiselmReport", function()
     if reminder then
       reminder.choose()
+    else
+      nvim.api.nvim_echo({ { "Monthly usage reports are off. Set monthly_usage to a configured Agent." } }, true, {})
     end
   end, { desc = "Answer this month's usage report offer", force = true })
 

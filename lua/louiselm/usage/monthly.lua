@@ -90,10 +90,11 @@ function M.new(directory, agent)
     end)
   end
 
-  function ledger.check(month, yes, done)
+  function ledger.check(month, choice, done)
     local write
-    if yes then
-      write = ("UPDATE reports SET state='pending' WHERE month=%s AND state='offered' AND agent=%s"):format(
+    if choice then
+      write = ("UPDATE reports SET state='%s' WHERE month=%s AND state='offered' AND agent=%s"):format(
+        choice == "Yes" and "pending" or "declined",
         literal(month),
         name
       )
@@ -112,9 +113,10 @@ BEGIN IMMEDIATE;
 %s;
 WITH next AS (SELECT min(month) AS due FROM reports WHERE state='pending' AND agent=%s)
 SELECT json_object('changed',changes(),'pending',due,'actions',
-  (SELECT substr(actions,1,600) FROM reports WHERE month=substr(date(due||'-01','-1 month'),1,7))) FROM next;
+  (SELECT substr(actions,1,600) FROM reports WHERE month=substr(date(due||'-01','-1 month'),1,7)),
+  'state',(SELECT CASE WHEN agent=%s THEN state ELSE 'other' END FROM reports WHERE month=%s)) FROM next;
 COMMIT;
-]]):format(write, name)
+]]):format(write, name, name, literal(month))
     query(sql, function(output, err)
       if not output then
         done(nil, err)
@@ -155,9 +157,14 @@ SELECT changes();
     query(sql, done, locked)
   end
 
-  function ledger.save(month, actions, done)
+  function ledger.finish(month, actions, done)
+    local assignment = actions and "actions=" .. literal(actions) or "state='failed'"
     query(
-      ".timeout 1500\nUPDATE reports SET actions=" .. literal(actions) .. " WHERE month=" .. literal(month) .. ";\n",
+      (".timeout 1500\nUPDATE reports SET %s WHERE month=%s AND agent=%s AND state='started';\n"):format(
+        assignment,
+        literal(month),
+        name
+      ),
       done
     )
   end
