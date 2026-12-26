@@ -264,6 +264,7 @@ T["Close accepts new output but refuses a new request after the review"] = funct
   end))
   review()
   stream(session, "one ")
+  ---@diagnostic disable-next-line: missing-fields
   session.interactions[1] = { event = { type = "interaction_requested", data = {} } }
   MiniTest.expect.equality(read(request).type, "action_prepared")
   MiniTest.expect.equality(commit(signed.operation_id, "06").state, "fenced_no_effect")

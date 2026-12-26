@@ -15,7 +15,7 @@ local function fixture(initial)
     status = "ready",
   }, initial or {})
   local owner = { sessions = {} }
-  local session = { state = state, owner = owner }
+  local session = { state = state, owner = owner, interactions = {} }
   function session:inspect()
     return nvim.deepcopy(self.state)
   end
