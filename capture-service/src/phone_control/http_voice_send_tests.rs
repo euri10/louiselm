@@ -38,7 +38,7 @@ async fn reviewed_voice_reaches_only_the_selected_native_session() {
     let nvim = std::env::var_os("LOUISELM_TEST_NVIM").unwrap();
     let binary = std::env::var_os("LOUISELM_TEST_CAPTURE").unwrap();
     let project = std::fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/..")).unwrap();
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = crate::socket_fixture::root().unwrap();
     let capture = root.path().join("louiselm/capture");
     let tls = crate::TlsIdentity::load_or_create(capture.join("tls")).unwrap();
     let pairing = Arc::new(PairingRegistry::open(capture.join("pairing")).unwrap());

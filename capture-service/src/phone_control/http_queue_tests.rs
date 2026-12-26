@@ -41,7 +41,7 @@ async fn personal_android_changes_the_session_queue() {
     let project = std::fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/..")).unwrap();
     let android = std::env::var_os("LOUISELM_TEST_ANDROID_ROOT")
         .map_or_else(|| project.join("android"), PathBuf::from);
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::socket_fixture::root().unwrap();
     let sync_dir = root.path().join("queue-cleanup-sync");
     std::fs::create_dir(&sync_dir).unwrap();
     let capture_state = root.path().join("louiselm/capture");
