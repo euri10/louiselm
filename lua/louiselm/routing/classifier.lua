@@ -69,7 +69,13 @@ function M.observe(parent, event)
     else
       recent.turns = {}
     end
-  elseif kind == "chunk" or kind == "user_chunk" or kind == "compaction_updated" or kind == "error" then
+  elseif
+    kind == "session_rewound"
+    or kind == "chunk"
+    or kind == "user_chunk"
+    or kind == "compaction_updated"
+    or kind == "error"
+  then
     recent.current, recent.turns = nil, {}
   elseif kind ~= "tool_call_started" and kind ~= "tool_call_finished" and kind ~= "thought_chunk" then
     return

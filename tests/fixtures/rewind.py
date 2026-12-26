@@ -37,7 +37,7 @@ def cursor(i, live=False):
     if mode == "wrong":
         anchor["messageId"] = "elsewhere"
     update("cursor_update", session="other" if mode == "foreign" else "garden",
-           anchor=anchor, cursorId=f"opaque {i}", capabilities=caps)
+           anchor=anchor, cursorId=(f"fresh {i}" if live and i < 3 else f"opaque {i}"), capabilities=caps)
 
 
 def answer(i, text):
@@ -66,14 +66,41 @@ for line in sys.stdin:
         update("cursor_update", cursorId="end", capabilities={"rewind": {}},
                anchor=dict(position="after", type="agent_message", messageId=f"a{len(turns)-1}"))
         send(id=msg["id"], result={})
+    elif method == "session/rewind":
+        assert params["sessionId"] == "garden"
+        key = params["cursorId"]
+        with (root / "requests").open("a") as log:
+            print("rewind", key, file=log)
+        if mode == "disconnect":
+            break
+        if mode == "reject":
+            send(id=msg["id"], error=dict(code=-32602, message="expired"))
+            continue
+        if mode == "compact":
+            update("compaction_update", compactionId="c", status="completed")
+        if mode == "late":
+            send(id=msg["id"], result={})
+        if mode != "no_event":
+            turns = turns[:int(key.split()[1])]
+            saved.write_text(json.dumps(turns))
+            for _ in range(2):
+                update("session_rewound", cursorId="wrong" if mode == "mismatch" else key)
+        if mode == "normal":
+            update("tool_call_update", toolCallId="tool-2-1", title="Late tool", status="completed")
+        send(id=msg["id"], result=[] if mode == "bad_reply" else {})
     elif method == "session/prompt":
         assert params["sessionId"] == "garden"
         text = params["prompt"][0]["text"]
+        with (root / "requests").open("a") as log:
+            print("prompt", text, file=log)
+        if mode == "resend_error":
+            send(id=msg["id"], error=dict(code=-32003, message="quota"))
+            continue
         i = len(turns)
         cursor(i, True)
         turns.append(text)
         saved.write_text(json.dumps(turns))
         answer(i, text)
-        send(id=msg["id"], result=dict(stopReason="end_turn"))
+        send(id=msg["id"], result=dict(stopReason="end_turn", usage={"totalTokens": 30, "inputTokens": 20, "outputTokens": 10}))
     else:
         send(id=msg["id"], error=dict(code=-32601, message="unsupported"))

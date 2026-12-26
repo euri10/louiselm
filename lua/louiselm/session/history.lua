@@ -171,6 +171,32 @@ end
 ---Record ordering and source gaps without retaining another copy of raw tool data.
 ---@param event louiselm.session.Event
 function History:record(event)
+  if event.type == "session_rewound" then
+    local turn = 0
+    self.last_user, self.has_thinking, self.answer_gap = nil, nil, nil
+    for index, item in ipairs(self.entries) do
+      local entry = item.transcript
+      if entry and entry.kind == "user" then
+        turn = turn + 1
+        if turn == event.data.turn then
+          for i = #self.entries, index, -1 do
+            local removed = self.entries[i].transcript
+            if removed then
+              self.transcript_entries[removed] = nil
+            end
+            self.entries[i] = nil
+          end
+          break
+        end
+        self.last_user = index
+      elseif entry and entry.kind == "reasoning" then
+        self.has_thinking = true
+      end
+    end
+    self.recorded = #self.transcript.entries
+    self.revision = self.revision + 1
+    return
+  end
   if not relevant[event.type] then
     return
   end

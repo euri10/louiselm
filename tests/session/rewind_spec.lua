@@ -60,4 +60,120 @@ for _, mode in ipairs({ "fork", "missing", "foreign", "wrong", "malformed" }) do
   end
 end
 
+local function edit(session, choice)
+  local outcomes = {}
+  local started, err = session:edit_resend(choice, "Plant plums", function(outcome)
+    outcomes[#outcomes + 1] = outcome
+  end)
+  assert(started, err)
+  eq(session:editable_prompts(), {})
+  wait_for(function()
+    return #outcomes > 0
+  end)
+  return outcomes
+end
+
+T["cuts on matching event, sends once and reloads the surviving history"] = function()
+  local s, dir, api = load_garden("normal")
+  local choice = s:editable_prompts()[1]
+  local cuts = 0
+  s:on(function(event)
+    if event.type == "session_rewound" then
+      cuts = cuts + 1
+      eq(#s.transcript:snapshot(), 6)
+      eq(s.transcript.finished_tool_calls["tool-1-0"], nil)
+    end
+  end)
+  eq(edit(s, choice), { "sent" })
+  eq(cuts, 1)
+  eq(nvim.fn.readfile(dir .. "/requests"), { "rewind opaque 1", "prompt Plant plums" })
+  eq(s.transcript.entries[7].text, "Plant plums")
+  eq(s.transcript.entries[12].text, "Done — Plant plums")
+  eq(#s.transcript.entries, 12)
+  eq(s:edit_resend(choice, "stale", function() end), false)
+  local page
+  s:read_history({ before = 0, limit = 50, revision = 0 }, function(result)
+    page = result
+  end)
+  wait_for(function()
+    return page
+  end)
+  eq(#page.entries, 12)
+  eq(page.entries[7].text, "Plant plums")
+  local done
+  assert(s:dispose(nil, function()
+    done = true
+  end))
+  wait_for(function()
+    return done
+  end)
+  local loaded = assert(api:load_session("garden", "garden"))
+  wait_for(function()
+    return loaded:inspect().status == "ready"
+  end)
+  eq(loaded.transcript:snapshot(), s.transcript:snapshot())
+end
+
+for _, mode in ipairs({ "reject", "disconnect", "mismatch", "no_event", "bad_reply", "late", "compact", "resend_error" }) do
+  T["guards against " .. mode] = function()
+    local s, dir = load_garden(mode)
+    local outcome = mode == "reject" and "rejected" or mode == "resend_error" and "rewound" or "uncertain"
+    eq(edit(s, s:editable_prompts()[1]), { outcome })
+    if mode == "resend_error" then
+      eq(s.transcript.entries[7].text, "Plant plums")
+      eq(nvim.fn.readfile(dir .. "/requests"), { "rewind opaque 1", "prompt Plant plums" })
+    else
+      eq(nvim.fn.readfile(dir .. "/requests"), { "rewind opaque 1" })
+      if mode ~= "bad_reply" then
+        eq(s.transcript.entries[7].text, "Plant pears")
+      end
+    end
+    if outcome == "uncertain" then
+      eq(s:inspect().status, "error")
+    end
+    eq(s:editable_prompts(), {})
+  end
+end
+
+T["stale, foreign, blank and queued edits never reach the Agent"] = function()
+  local s, dir = load_garden("normal")
+  local choice = s:editable_prompts()[1]
+  local other = load_garden("normal")
+  eq(other:edit_resend(choice, "wrong", function() end), false)
+  eq(s:edit_resend(choice, "   ", function() end), false)
+  assert(s:enqueue("waiting", function() end))
+  eq(s:edit_resend(choice, "queued", function() end), false)
+  eq(nvim.fn.filereadable(dir .. "/requests"), 0)
+end
+
+T["keeps historical Usage and accepts a fresh cursor at the surviving boundary"] = function()
+  local s, _, api = load_garden("normal")
+  local function records()
+    local rows
+    api:flush_recording(function(err)
+      assert(not err)
+      s:usage_history(function(result, failure)
+        assert(not failure)
+        rows = result
+      end)
+    end)
+    wait_for(function()
+      return rows
+    end)
+    return rows
+  end
+  assert(s:prompt("Water trees"))
+  wait_for(function()
+    return s:inspect().status == "ready"
+  end)
+  local before = records()
+  eq(before[1].usage.total_tokens, 30)
+  eq(edit(s, s:editable_prompts()[1]), { "sent" })
+  local after = records()
+  eq(#after, 2)
+  eq(after[2], before[1])
+  eq(after[1].turn, 2)
+  eq(#s:editable_prompts(), 1)
+  eq(s:editable_prompts()[1].cursor_id, "fresh 1")
+end
 return T

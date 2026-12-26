@@ -23,6 +23,8 @@ local Mcp = require("louiselm.mcp")
 ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
 local nvim = vim
 
+---@alias louiselm.session.EditOutcome "sent"|"rejected"|"uncertain"|"rewound"
+
 ---@class louiselm.session.EditablePrompt
 ---@field subject string Session incarnation
 ---@field revision integer History reviewed by the operator
@@ -37,7 +39,7 @@ local nvim = vim
 ---@field name string Display name; choosing it replaces the saved policy.
 ---@field description? string Agent-advertised summary of the replacement permissions.
 
----@alias louiselm.session.Status "starting"|"ready"|"admitting"|"configuring"|"preparing"|"prompting"|"running"|"waiting_permission"|"cancelling"|"disposing"|"error"|"disposed"
+---@alias louiselm.session.Status "starting"|"ready"|"rewinding"|"admitting"|"configuring"|"preparing"|"prompting"|"running"|"waiting_permission"|"cancelling"|"disposing"|"error"|"disposed"
 ---@alias louiselm.session.Prompt string|table
 
 ---@class louiselm.session.TurnIdentity
@@ -133,6 +135,8 @@ local nvim = vim
 ---@field recent louiselm.routing.Recent Bounded local classifier context.
 ---@field classifier_clock? louiselm.routing.ClassifierClock Monotonic deadline source.
 ---@field helper_revision? integer Approved main choices to recheck at classifier transport.
+---@field rewind_pending? { choice: louiselm.session.EditablePrompt, callback: fun(outcome: louiselm.session.EditOutcome), cut?: boolean }
+---@field edit_resend fun(self: louiselm.session.Session, choice: louiselm.session.EditablePrompt, text: string, callback: fun(outcome: louiselm.session.EditOutcome)): boolean, string?
 ---@field cursors louiselm.session.Cursors
 ---@field editable_prompts fun(self: louiselm.session.Session): louiselm.session.EditablePrompt[]
 ---@field transcript louiselm.session.Transcript Conversation owned for this Session's lifetime.
@@ -603,7 +607,12 @@ local function fail(self, message, peer_response, safe_startup)
   end
   record_observation(self, "outcome", { outcome = "failed", peer_response = peer_response == true })
   clear_session_failure(self)
+  local pending = self.rewind_pending
+  self.rewind_pending = nil
   set_status(self, "error")
+  if pending then
+    pending.callback("uncertain")
+  end
   local interaction_error = cancel_interactions(self)
   if interaction_error ~= nil then
     message = message .. "; interaction cleanup failed" .. (private_startup and "" or ": " .. interaction_error)
@@ -1038,7 +1047,12 @@ local function handle_notification(self, message)
   if is_agent_progress and clear_session_failure(self) then
     emit(self, "state_changed", { status = self.state.status, activity = self.state.activity })
   end
-  if update_type == "cursor_update" then
+  if update_type == "session_rewound" then
+    local cut = Rewind.cut(self, update.cursorId)
+    if cut then
+      emit(self, "session_rewound", { index = cut.index, turn = cut.turn, total = cut.total })
+    end
+  elseif update_type == "cursor_update" then
     Rewind.update(self, update)
   elseif update_type == "agent_message_chunk" then
     emit(self, "chunk", update)
@@ -1055,6 +1069,14 @@ local function handle_notification(self, message)
     -- itself: consumers fold or export it separately instead of streaming it as prose.
     emit(self, "thought_chunk", update)
   elseif update_type == "tool_call" or update_type == "tool_call_update" then
+    if type(update.toolCallId) == "string" then
+      if update_type == "tool_call_update" and self.cursors.removed_tools[update.toolCallId] then
+        return
+      end
+      if update_type == "tool_call" then
+        self.cursors.removed_tools[update.toolCallId] = nil
+      end
+    end
     local status = update.status
     if status == "completed" or status == "failed" or status == "cancelled" then
       self.state.activity = nil
@@ -2043,7 +2065,7 @@ function M.new(owner, id, agent_name, definition, options, ready_callback, load_
       embedded_context = false,
     },
     emitter = Events.new(),
-    cursors = { positions = {}, seen = {} },
+    cursors = { prior = {}, positions = {}, seen = {}, removed_tools = {} },
     transcript = Transcript.new(),
     rejected_tools = {},
     recent = { turns = {} },
@@ -2242,6 +2264,82 @@ function Session:editable_prompts()
   return Rewind.prompts(self)
 end
 
+---Rewind the reviewed position and send the text once after both peer confirmations.
+---The callback runs once unless disposed. Reload after an uncertain result.
+---@param self louiselm.session.Session
+---@param choice louiselm.session.EditablePrompt Unchanged result from editable_prompts.
+---@param text string Replacement prompt, without other staged material.
+---@param callback fun(outcome: louiselm.session.EditOutcome)
+---@return boolean started
+---@return string? error_message Immediate refusal, before sending a request.
+function Session:edit_resend(choice, text, callback)
+  if type(text) ~= "string" or not text:find("%S") or text:find("%z") or type(callback) ~= "function" then
+    return false, "Edit and resend requires text and a completion callback"
+  end
+  local reviewed
+  for _, current in ipairs(self:editable_prompts()) do
+    if nvim.deep_equal(current, choice) then
+      reviewed = current
+      break
+    end
+  end
+  local client = self.client
+  if not reviewed or not client then
+    return false, "Prompt no longer editable. Check the Session and queue, then choose again."
+  end
+  local pending = { choice = reviewed, callback = callback }
+  self.rewind_pending = pending
+  local request, err = client:request("session/rewind", {
+    sessionId = self.acp_session_id,
+    cursorId = reviewed.cursor_id,
+  }, function(result, rpc_error)
+    if self.rewind_pending ~= pending then
+      return
+    end
+    if rpc_error and not pending.cut and (rpc_error.code == -32602 or rpc_error.code == -32601) then
+      self.cursors.positions = {}
+      self.rewind_pending = nil
+      set_status(self, settled_status(self))
+      callback("rejected")
+      return
+    end
+    if not pending.cut or rpc_error or type(result) ~= "table" or nvim.islist(result) then
+      fail_local(self, "Rewind result uncertain. Resume the Session and check history before retrying.")
+      return
+    end
+    set_status(self, settled_status(self))
+    if self.rewind_pending ~= pending then
+      return
+    end
+    self.rewind_pending = nil
+    if self.state.status ~= "ready" or self.agent_running or #self.transcript.entries ~= reviewed.index - 1 then
+      callback("rewound")
+      return
+    end
+    local turn = self:prompt(text, function(reply, failure)
+      if failure or type(reply) ~= "table" or reply.stopReason == "cancelled" then
+        callback("rewound")
+      else
+        callback("sent")
+      end
+    end)
+    if not turn then
+      callback("rewound")
+    end
+  end)
+  if not request then
+    self.rewind_pending = nil
+    return false, err
+  end
+  set_status(self, "rewinding")
+  self.schedule(30000, function()
+    if self.rewind_pending == pending then
+      fail_local(self, "Rewind timed out. Resume the Session and check history before retrying.")
+    end
+  end)
+  return true
+end
+
 ---Inspect the submitted instructions owned by this exact Session.
 ---@param self louiselm.session.Session
 ---@return louiselm.session.QueueState state Fresh snapshot, including frozen payloads.
@@ -2269,7 +2367,8 @@ end
 ---@return string? error_message
 local function enqueue(self, prompt, callback, correlation, display_text, contexts, phone_origin)
   if
-    self.disposal_callbacks ~= nil
+    self.rewind_pending ~= nil
+    or self.disposal_callbacks ~= nil
     or self.state.status == "starting"
     or self.state.status == "disposed"
     or self.state.status == "error"
@@ -3107,7 +3206,7 @@ local function select_auto(self, prompt, metadata, callback)
 end
 
 local function prompt_session(self, prompt, callback, correlation, display_text, phone_gate, before_dispatch)
-  if self.disposal_callbacks ~= nil then
+  if self.rewind_pending or self.disposal_callbacks ~= nil then
     return nil, "session is not ready"
   end
   if #self.interactions > 0 then
@@ -3842,6 +3941,7 @@ function Session:dispose(reason, callback)
     end
     return true
   end
+  self.rewind_pending = nil
   self.disposal_callbacks = callback and { callback } or {}
   local function notify_callbacks(disposed, err, release_unfenced)
     local callbacks = self.disposal_callbacks or {}

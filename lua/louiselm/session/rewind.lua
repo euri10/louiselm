@@ -3,6 +3,8 @@ local M = {}
 local nvim = vim
 
 ---@class louiselm.session.Cursors
+---@field removed_tools table<string, boolean> Ignore late updates for cut tools.
+---@field prior table<integer, table> Last entity before each prompt, restored on a cut.
 ---@field positions table<integer, string> Eligible prompt entry to opaque cursor ID.
 ---@field seen table<string, boolean> Never rebind an old ID to a new prompt.
 ---@field last? table Last addressable ACP entity
@@ -32,9 +34,13 @@ function M.observe(session, event)
   local kind, data = event.type, event.data
   local index = #session.transcript.entries
   if kind == "prompt_dispatched" then
+    c.prior[index] = c.last
     c.live, c.last, c.replay = c.last, nil, nil
   elseif kind == "user_chunk" then
     local id = data.messageId
+    if c.replay ~= id then
+      c.prior[index] = c.last
+    end
     c.replay = valid(id) and id or nil
     c.last = entity("user_message", id)
     if c.next_user and c.next_user.id == c.replay and index > 1 then
@@ -122,7 +128,8 @@ end
 function M.prompts(session)
   local queue = session:queue_inspect()
   if
-    session.state.status ~= "ready"
+    session.rewind_pending
+    or session.state.status ~= "ready"
     or session.disposal_callbacks
     or #session.interactions > 0
     or session.permission_active
@@ -156,6 +163,45 @@ function M.prompts(session)
     prompt.total = turn
   end
   return prompts
+end
+
+---Apply only an outstanding matching cut. Retire the removed entities and their indexes.
+---@param session louiselm.session.Session
+---@param id unknown ACP cursorId
+---@return louiselm.session.EditablePrompt? cut Nil for unsolicited, late or contradictory updates.
+function M.cut(session, id)
+  local pending = session.rewind_pending
+  if not pending or pending.cut or pending.choice.cursor_id ~= id then
+    return
+  end
+  local choice = pending.choice
+  local c, transcript = session.cursors, session.transcript
+  if c.positions[choice.index] ~= id then
+    return
+  end
+  pending.cut = true
+  local removed = {}
+  c.last = c.prior[choice.index]
+  for index = #transcript.entries, choice.index, -1 do
+    local entry = transcript.entries[index]
+    removed[entry] = true
+    if entry.kind == "tool_call" and entry.id then
+      transcript.open_tool_calls[entry.id], transcript.finished_tool_calls[entry.id] = nil, nil
+      c.removed_tools[entry.id] = true
+    end
+    transcript.entries[index], c.positions[index], c.prior[index] = nil, nil, nil
+  end
+  for turn, entry in pairs(transcript.dispatched) do
+    if removed[entry] then
+      transcript.dispatched[turn] = nil
+    end
+  end
+  transcript.break_text = true
+  c.live, c.next_user, c.replay = nil, nil, nil
+  session.transcript_turn = choice.turn - 1
+  session.state.unread_turn_id, session.state.unread_answer_index = nil, nil
+  session.state.activity = nil
+  return choice
 end
 
 return M
