@@ -12,7 +12,6 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
-import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
 import java.io.RandomAccessFile
@@ -621,15 +620,15 @@ class PhoneVoiceActivityTest {
         assertEquals(0, VoiceScreenFixture.sends)
     }
 
-    @Test @Config(sdk = [37])
+    @Test @Config(sdk = [37], qualifiers = "en-rUS-w500dp-h400dp-land-mdpi")
     fun recordingScreenOffRestoresEvenWhenRecorderFinishesBeforeResume() =
         interruptedRecordingRestores(finishBeforeResume = true)
 
-    @Test @Config(sdk = [37])
+    @Test @Config(sdk = [37], qualifiers = "en-rUS-w500dp-h400dp-land-mdpi")
     fun recordingScreenOffRestoresEvenWhenRecorderFinishesAfterResume() =
         interruptedRecordingRestores(finishBeforeResume = false)
 
-    @Test @Config(sdk = [37])
+    @Test @Config(sdk = [37], qualifiers = "en-rUS-w500dp-h400dp-land-mdpi")
     fun refreshRestoresAWorkspaceWaitingForDeviceUnlock() =
         interruptedRecordingRestores(finishBeforeResume = true, refresh = true)
 
@@ -648,9 +647,10 @@ class PhoneVoiceActivityTest {
         val metadata = File(activity.filesDir, "phone-voice-v1/$id.voice")
         val recordMetadata = metadata.readBytes()
         val original = File(activity.filesDir, "voice-captures-v1/$id/audio.m4a")
-        val scroll = views().filterIsInstance<ScrollView>().single { it.isShown }
+        val scroll = activity.scroll
+        assertTrue(scroll.isShown)
         fun layout() {
-            // The header and Send occupy part of the window, outside the scrolling content.
+            // Match the configured window throughout resume. A larger interim layout clamps the offset.
             val window = activity.window.decorView
             window.measure(View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY))

@@ -892,7 +892,7 @@ class PhoneOfflineScreenTest {
             System.currentTimeMillis(), System.currentTimeMillis(), 1_000_000, SecretKeySpec(OfflineScreenFixture.material, "AES")) { true }
         openCopy()
         assertTrue(contains(activity.getString(R.string.phone_offline_stale)))
-        assertFalse(contains("Session queue"))
+        assertFalse(contains("Paused · 1"))
         assertFalse(contains("private live queue"))
     }
 

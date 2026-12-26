@@ -37,6 +37,17 @@ internal fun View.shape(fill: Int, radius: Int, stroke: Int? = null) = GradientD
     if (stroke != null) setStroke(dp(1), Color.BLACK or stroke)
 }
 
+internal fun View.queueWarning() = shape(0xFFF8E8, 20).apply { setStroke(dp(2), 0xffb26a00.toInt()) }
+
+internal fun TextView.warnAboutQueue() {
+    label(15, ink = 0x7A4800)
+    background = queueWarning()
+    pad(16, 10)
+    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+}
+
+internal fun View.messageBox() = shape(0xFFFFFF, 18).apply { setStroke(dp(2), Color.BLACK or INK) }
+
 internal fun TextView.label(size: Int, bold: Boolean = false, ink: Int = INK) {
     textSize = size.toFloat()
     includeFontPadding = false

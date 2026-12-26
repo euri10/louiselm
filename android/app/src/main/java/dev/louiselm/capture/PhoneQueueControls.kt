@@ -1,17 +1,16 @@
 package dev.louiselm.capture
 
 import android.app.AlertDialog
-import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import kotlin.math.roundToInt
+import androidx.core.content.ContextCompat
 
 /** Owns queue presentation and explicit revision-bound queue operations. */
 internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
@@ -27,6 +26,9 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
     private lateinit var queueEditButton: Button
     private lateinit var stopResult: LinearLayout
     private var lastTurn: String? = null
+    private var expandedList = false
+    private val expandedEntries = mutableSetOf<String>()
+
     fun dismissEditDialog() = activity.textDrafts.dismissDialog()
 
     fun clearEdit() = dismissEditDialog()
@@ -50,134 +52,186 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
             activity.textDrafts.hasQueueEdits) View.VISIBLE else View.GONE
     }
 
-    fun clearStopResult() {
+    fun clearSessionState() {
+        expandedList = false
+        expandedEntries.clear()
         lastTurn = null
+    }
+
+    fun clearStopResult() {
+        clearSessionState()
         stopResult.removeAllViews()
         stopResult.visibility = View.GONE
     }
 
-    fun addQueue(page: PhoneControlReply.SessionPage) {
+    /** A retained Stop can outlive the work it stopped. */
+    fun stopped(page: PhoneControlReply.SessionPage): Boolean {
+        if (page.stopTurnId != null) lastTurn = page.stopTurnId
+        val queue = page.queue ?: return false
+        return queue.stop?.status == "acknowledged" && page.status == "ready" &&
+            page.stopTurnId == null && queue.replacement == null && queue.active == null &&
+            (queue.stop.targetTurnId == lastTurn || lastTurn == null && queue.paused && queue.entries.isNotEmpty())
+    }
+
+    fun addQueue(page: PhoneControlReply.SessionPage, agent: String, stopped: Boolean) {
         stopResult.removeAllViews()
         stopResult.visibility = View.GONE
-        if (page.stopTurnId != null) lastTurn = page.stopTurnId
         val queue = page.queue ?: return
-        val density = activity.resources.displayMetrics.density
-        val spacing = (8 * density).roundToInt()
+        if (queue.entries.size <= 3) expandedList = false
+        expandedEntries.retainAll(queue.entries.map { it.id }.toSet())
+        val menuTarget = sessionScreen.target?.takeIf { page.operateSessions && !queue.uncertain }
         val section = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             tag = R.string.phone_queue_heading
-            setPadding(0, spacing * 2, 0, spacing * 2)
+            pad(if (resources.configuration.fontScale > 1.3f) 16 else 56, 0, 0, 0)
         }
         activity.conversation.addView(section)
-        fun line(parent: LinearLayout, value: String, size: Float = 16f): TextView {
-            val view = TextView(activity).apply {
+        fun line(parent: LinearLayout, value: String, size: Int = 14, colour: Int = MUTED) =
+            TextView(activity).apply {
                 text = value
-                label(size.toInt(), ink = MUTED)
-                setTextIsSelectable(true)
+                label(size, ink = colour)
+                parent.addView(this)
             }
-            parent.addView(view)
-            return view
-        }
-        fun heading(parent: LinearLayout, value: String, size: Float = 18f) = line(parent, value, size).apply {
+        fun heading(value: String) = line(section, value).apply {
             setTypeface(typeface, Typeface.BOLD)
             isAccessibilityHeading = true
+            pad(0, 6, 0, 8)
+            val clock = ContextCompat.getDrawable(context, R.drawable.ic_clock)
+            clock?.setBounds(0, 0, dp(15), dp(15))
+            clock?.setTint(currentTextColor)
+            setCompoundDrawablesRelative(clock, null, null, null)
+            compoundDrawablePadding = dp(4)
         }
-        fun themeColor(attribute: Int): Int {
-            val color = activity.obtainStyledAttributes(intArrayOf(attribute))
-            return try {
-                color.getColor(0, Color.GRAY)
-            } finally {
-                color.recycle()
+        fun bubble(warning: Boolean = false, waiting: Boolean = false) = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = when {
+                warning -> queueWarning()
+                waiting -> shape(0xFFFFFF, 20).apply {
+                    setStroke(dp(1), 0xff8b93a3.toInt(), dp(4).toFloat(), dp(3).toFloat())
+                }
+                else -> shape(0xFFFFFF, 20).apply { setStroke(dp(2), 0xff1b56b3.toInt()) }
             }
+            pad(16, 10, if (waiting && menuTarget != null) 4 else 14, 10)
+            section.addView(this, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
         }
-        val normalBorder = themeColor(android.R.attr.colorControlNormal)
-        val replacementBorder = themeColor(android.R.attr.colorAccent)
-        fun block(replacement: Boolean = false): LinearLayout {
-            val border = GradientDrawable().apply {
-                cornerRadius = spacing * 2f
-                setColor(Color.BLACK or PALE)
-                setStroke(maxOf(1, ((if (replacement) 2 else 1) * density).roundToInt()),
-                    if (replacement) replacementBorder else normalBorder)
+        fun message(parent: LinearLayout, entry: PhoneQueueEntry, preview: Boolean = false) {
+            line(parent, entry.text, 16, INK).apply {
+                if (preview && entry.id !in expandedEntries) {
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    setOnClickListener {
+                        expandedEntries.add(entry.id)
+                        maxLines = Int.MAX_VALUE
+                        ellipsize = null
+                        setTextIsSelectable(true)
+                    }
+                } else setTextIsSelectable(true)
             }
-            val row = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                background = border
-                setPadding(spacing, spacing, spacing, spacing)
-            }
-            section.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = spacing })
-            return row
+            if (entry.truncated) line(parent, activity.getString(R.string.phone_truncated))
         }
-        fun instruction(row: LinearLayout, entry: PhoneQueueEntry) {
-            line(row, entry.text)
-            if (entry.truncated) line(row, activity.getString(R.string.phone_truncated))
+        line(section, activity.getString(R.string.phone_queue_pending)).apply {
+            tag = R.string.phone_queue_pending
+            visibility = View.GONE
+            warnAboutQueue()
         }
-        heading(section, activity.getString(R.string.phone_queue_heading))
-        line(section, activity.getString(R.string.phone_queue_pending)).apply { tag = R.string.phone_queue_pending; visibility = View.GONE }
-        if (queue.uncertain) line(section, activity.getString(R.string.phone_queue_uncertain))
-        // The owner retains an older Stop even after other work has begun.
-        val waiting = queue.paused && queue.entries.isNotEmpty()
-        val stopped = queue.stop?.status == "acknowledged" && page.status == "ready" &&
-            page.stopTurnId == null && queue.replacement == null && queue.active == null &&
-            (queue.stop.targetTurnId == lastTurn || lastTurn == null && waiting)
-        if (stopped) {
+        fun uncertain(entry: PhoneQueueEntry) {
+            heading(activity.getString(R.string.phone_queue_check))
+            val row = bubble(warning = true)
+            message(row, entry)
+            line(row, activity.getString(R.string.phone_queue_check_text, agent), colour = 0x7A4800).pad(0, 4, 0, 0)
+        }
+        if (queue.uncertain && queue.active?.status != "uncertain" && queue.replacement?.status != "uncertain") {
+            line(section, activity.getString(R.string.phone_queue_uncertain)).warnAboutQueue()
+        }
+        val count = queue.entries.size
+        if (stopped && count == 0) {
             stopResult.visibility = View.VISIBLE
-            val message = if (waiting) R.string.phone_stopped_waiting else R.string.phone_stopped
-            heading(stopResult, activity.getString(message), 16f).apply {
+            line(stopResult, activity.getString(R.string.phone_stopped), 16).apply {
                 accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                 gravity = Gravity.CENTER
                 pad(0, 6)
             }
-        } else queue.stop?.let { stop ->
+        } else if (!stopped) queue.stop?.let { stop ->
             line(section, activity.getString(R.string.phone_stop_outcome, queueCancellation(stop.status)))
         }
         queue.active?.let { active ->
-            val row = block()
-            heading(row, activity.getString(R.string.phone_queue_active, queueState(active.status)), 16f)
-            instruction(row, active.entry)
-        }
-        val queueTarget = sessionScreen.target
-        if (queue.paused) {
-            heading(section, activity.getString(R.string.phone_queue_paused), 16f).setPadding(0, spacing, 0, 0)
-            val parent = if (stopped && waiting) stopResult else section
-            if (page.operateSessions && queueTarget != null) parent.addView(Button(activity).apply {
-                isAllCaps = false
-                text = activity.getString(R.string.phone_queue_continue)
-                pill(outline = true)
-                tag = R.string.phone_queue_manage
-                setOnClickListener { mutateQueue(8, queueTarget, queue.revision) }
-            })
-        } else if (queue.entries.isNotEmpty()) {
-            heading(section, activity.getString(R.string.phone_queue_waiting_heading), 16f).setPadding(0, spacing, 0, 0)
-        }
-        if (queue.entries.isEmpty()) line(section, activity.getString(R.string.phone_queue_empty))
-        for ((index, entry) in queue.entries.withIndex()) {
-            val row = block()
-            instruction(row, entry)
-            val footer = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+            if (active.status == "uncertain") uncertain(active.entry)
+            else {
+                val row = bubble()
+                line(row, activity.getString(R.string.phone_queue_active, queueState(active.status))).isAccessibilityHeading = true
+                message(row, active.entry)
             }
-            val label = if (queue.paused) R.string.phone_queue_waiting_paused else R.string.phone_queue_waiting
-            line(footer, activity.getString(label, index + 1), 14f).layoutParams =
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            val manage = Button(activity).apply {
-                isAllCaps = false
-                setText(R.string.phone_queue_manage)
-                contentDescription = activity.getString(R.string.phone_queue_manage_description, index + 1)
-                minHeight = (48 * density).roundToInt()
-                tag = R.string.phone_queue_manage
-                setOnClickListener { if (queueTarget != null) manageQueueEntry(entry, index, queue.entries.size, queueTarget, queue.revision) }
-            }
-            if (page.operateSessions) footer.addView(manage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            row.addView(footer)
         }
         queue.replacement?.let { replacement ->
-            val row = block(replacement = true)
-            heading(row, activity.getString(R.string.phone_queue_replacement, queueState(replacement.status)), 16f)
-            instruction(row, replacement.entry)
-            line(row, activity.getString(R.string.phone_queue_cancellation, queueCancellation(replacement.cancellation)), 14f)
+            when (replacement.status) {
+                "uncertain" -> uncertain(replacement.entry)
+                "cancelling" -> {
+                    heading(activity.getString(R.string.phone_queue_stopping, agent))
+                    val row = bubble()
+                    message(row, replacement.entry)
+                    line(row, activity.getString(R.string.phone_queue_after_stop, agent)).pad(0, 4, 0, 0)
+                }
+                else -> {
+                    val row = bubble(warning = replacement.status == "unsent")
+                    line(row, activity.getString(R.string.phone_queue_replacement, queueState(replacement.status))).isAccessibilityHeading = true
+                    message(row, replacement.entry)
+                    line(row, activity.getString(R.string.phone_queue_cancellation, queueCancellation(replacement.cancellation)))
+                }
+            }
         }
+        if (queue.paused) heading(activity.getString(R.string.phone_queue_paused, count))
+        else if (count > 0) heading(activity.getString(R.string.phone_queue_heading, agent, count))
+        val target = sessionScreen.target
+        val extra = mutableListOf<View>()
+        for ((index, entry) in queue.entries.withIndex()) {
+            val row = bubble(waiting = true)
+            row.orientation = LinearLayout.HORIZONTAL
+            val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            row.addView(body, LinearLayout.LayoutParams(0, -2, 1f))
+            message(body, entry, preview = count > 3)
+            val position = when {
+                queue.uncertain -> R.string.phone_queue_blocked
+                index == 0 && queue.paused -> R.string.phone_queue_when_continued
+                index == 0 -> R.string.phone_queue_next
+                index == 1 -> R.string.phone_queue_after
+                index == 2 -> R.string.phone_queue_third
+                else -> null
+            }
+            val caption = position?.let(activity::getString) ?: activity.getString(R.string.phone_queue_position, index + 1)
+            line(body, caption).pad(0, 4, 0, 0)
+            if (menuTarget != null) row.addView(Button(activity).apply {
+                tool(R.string.phone_queue_manage, R.drawable.ic_more)
+                contentDescription = activity.getString(R.string.phone_queue_manage_description, index + 1)
+                tag = R.string.phone_queue_manage
+                setOnClickListener { manageQueueEntry(entry, index, count, menuTarget, queue.revision) }
+            }, section.dp(48), section.dp(48))
+            if (index >= 3 && !expandedList) {
+                row.visibility = View.GONE
+                extra.add(row)
+            }
+        }
+        if (extra.isNotEmpty()) section.addView(Button(activity).apply {
+            text = resources.getQuantityString(R.plurals.phone_queue_more, extra.size, extra.size)
+            isAllCaps = false
+            background = null
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            label(15, true, 0x1B56B3)
+            pad(0, 0)
+            minHeight = dp(48)
+            setOnClickListener {
+                expandedList = true
+                extra.forEach { it.visibility = View.VISIBLE }
+                visibility = View.GONE
+            }
+        })
+        if (queue.paused && page.operateSessions && target != null) section.addView(Button(activity).apply {
+            setText(R.string.phone_queue_continue)
+            isAllCaps = false
+            pill(outline = true)
+            if (queue.replacement?.status == "cancelling") isEnabled = false
+            else tag = R.string.phone_queue_manage
+            setOnClickListener { mutateQueue(8, target, queue.revision) }
+        })
     }
 
     private fun queueState(status: String): String = activity.getString(when (status) {

@@ -932,6 +932,7 @@ open class PhoneControlActivity : Activity() {
         if (!live) clearSessionLayout()
         body.gravity = when {
             sessionSelection.showingSelection -> body.gravity
+            live && sessionScreen.sessionPage?.queue?.entries?.isNotEmpty() == true -> Gravity.TOP
             live -> Gravity.BOTTOM
             home && sessionScreen.browsePage?.rows.isNullOrEmpty() || statusView.text == getString(R.string.notification_session_ended) -> Gravity.CENTER_VERTICAL
             else -> Gravity.TOP

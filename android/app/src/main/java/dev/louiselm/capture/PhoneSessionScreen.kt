@@ -75,6 +75,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 earlierOpen = false
                 openRows.clear()
                 openGroups.clear()
+                queueControls.clearSessionState()
                 detailsOpen = false
             }
             field = value
@@ -287,8 +288,10 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
 
     private fun reply(page: PhoneControlReply.SessionPage) = Button(activity).apply {
         setText(R.string.phone_reply)
-        pill(outline = true)
-        buttonGlyph(R.drawable.ic_reply)
+        if (page.queue?.entries.isNullOrEmpty()) {
+            pill(outline = true)
+            buttonGlyph(R.drawable.ic_reply)
+        } else pill()
         setOnClickListener {
             if (!isShown || sessionPage !== page || !activity.foreground || !activity.deviceUsable() ||
                 authority.period?.isActive(SystemClock.elapsedRealtime()) != true) return@setOnClickListener
@@ -464,7 +467,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         return priority.appearance(page.failure).third?.let(activity::getString) ?: sessionState(page.status)
     }
 
-    private fun state(page: PhoneControlReply.SessionPage) {
+    private fun state(page: PhoneControlReply.SessionPage, stopped: Boolean) {
         val priority = sessionPriority(page.status, page.failure, page.unreadTurnId)
         val (colour, icon) = priority.appearance(page.failure)
         val error = priority == SessionPriority.ERROR
@@ -472,18 +475,31 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             gravity = Gravity.CENTER_VERTICAL
             pad(0, 8)
             addView(ImageView(activity).apply {
-                setImageResource(icon)
-                setColorFilter(if (colour == CardColour.YELLOW) colour.ink else Color.WHITE)
-                background = shape(colour.badge, 12)
-                pad(4, 4)
+                if (stopped) {
+                    background = shape(0x6B7480, 3)
+                } else {
+                    setImageResource(icon)
+                    setColorFilter(if (colour == CardColour.YELLOW) colour.ink else Color.WHITE)
+                    background = shape(colour.badge, 12)
+                    pad(4, 4)
+                }
             }, dp(24), dp(24))
             addView(TextView(activity).apply {
                 if (page.failure == "usage_limit") showUsageLimit(page.failureResetsAt)
                 else {
-                    text = liveState(page)
-                    contentDescription = activity.getString(R.string.phone_session_state, text)
+                    text = when {
+                        stopped -> activity.getString(R.string.phone_queue_stopped)
+                        priority == SessionPriority.WORKING && !page.queue?.entries.isNullOrEmpty() &&
+                            (page.status == "prompting" || page.status == "running") ->
+                            activity.getString(R.string.phone_queue_working)
+                        else -> liveState(page)
+                    }
+                    if (stopped) {
+                        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                        contentDescription = activity.getString(R.string.phone_stopped_waiting)
+                    } else contentDescription = activity.getString(R.string.phone_session_state, text)
                 }
-                label(16, true, colour.ink)
+                label(16, true, if (stopped) MUTED else colour.ink)
                 pad(9, 0)
             }, -2, -2)
             if (!error) addView(View(activity).apply { setBackgroundColor(0xffdbe0e6.toInt()) }, -1, dp(1))
@@ -674,7 +690,6 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             }
             if (index - 1 == current && section === body) anchor = section.getChildAt(first)
         }
-        if (live) queueControls.addQueue(page)
         if (historyChanged) line(activity.getString(R.string.phone_history_changed))
         if (newerOmitted) line(activity.getString(R.string.phone_newer_omitted))
         if (!page.complete) line(activity.getString(R.string.phone_incomplete))
@@ -689,7 +704,9 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             val request = page.currentPermission != null || page.currentInteractions != null
             val priority = sessionPriority(page.status, page.failure, page.unreadTurnId)
             val error = priority == SessionPriority.ERROR
-            if (!request || error) state(page)
+            val stopped = queueControls.stopped(page) && priority == SessionPriority.IDLE && !request
+            if (!request || error) state(page, stopped && !page.queue?.entries.isNullOrEmpty())
+            queueControls.addQueue(page, source?.agent?.ifBlank { null } ?: activity.getString(R.string.home_agent), stopped)
             if (page.failure == "warning" && (request || priority != SessionPriority.WARNING)) {
                 line(activity.getString(R.string.phone_session_warning))
             }

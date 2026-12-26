@@ -131,11 +131,14 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
         val live = page != null && page.operateSessions && !offline.showingOffline &&
             !composer.showingDrafts && !voice.showingVoice && activity.foreground
         row.isVisible = send.isVisible || activity.sessionDock.isVisible
-        // Reserve the same width when work ends. A replacement veto stays in the menu.
+        activity.sendDock.setBackgroundColor(if (send.isVisible) 0xffeef1f6.toInt() else android.graphics.Color.TRANSPARENT)
+        activity.sendDock.elevation = if (send.isVisible) row.dp(4).toFloat() else 0f
+        // Reserve Send’s width when work ends. Reply can use the full row.
         stop.visibility = when {
             !live -> View.GONE
             page.stopTurnId != null || page.status in WORKING_SESSION_STATES || composer.awaitingWorkPage(page) -> View.VISIBLE
-            else -> View.INVISIBLE
+            send.isVisible -> View.INVISIBLE
+            else -> View.GONE
         }
         val card = stopCard
         val reason = if (card == null) R.string.phone_stop_and_send_unavailable

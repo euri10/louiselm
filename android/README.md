@@ -292,8 +292,9 @@ when a receipt reply is lost. Reading in Neovim updates the next fresh list.
 
 While the Agent works, tap **Stop** beside **Reply** or **Send** and confirm.
 Changes already made stay in place. When the Agent confirms cancellation,
-the phone says **The Agent stopped.** If messages are waiting, tap **Continue
-queue** beside that notice to resume them.
+the phone shows **Stopped** and a **Paused** count if messages are waiting.
+Tap **Continue** below those messages to resume them. With no waiting messages,
+the phone says **The Agent stopped.**
 
 The three-dot **Session menu** also offers **Stop Session**. Use it to stop
 a pending replacement even after the original turn ends. The menu includes
@@ -302,8 +303,8 @@ queue and archive availability, voice routing and copy guidance. A gap in
 the conversation still appears inline.
 Rotating the phone silently reopens the same authorized live Session and
 restores its loaded history and scroll where possible. Draft text and Submitted
-instruction cards reload from encrypted local storage; rotation never resends
-an instruction or continues a pending replacement.
+message cards reload from encrypted local storage. Rotation never resends
+a message or continues a pending replacement.
 The selected live Session also shows the Agent-confirmed Model, reasoning effort
 and access mode when advertised. With Read content and Operate Sessions, use
 **Change settings** while the Session is idle to select an advertised value and
@@ -367,16 +368,16 @@ is tracked in `louiselm-qbr.12.22`.
 The Session composer offers one **Send**. When the Session is idle, Send works
 normally, with a review if there is selected context or a chosen destination.
 While the Agent works, a hint above **Send** names both choices. Send opens
-one review with the typed instruction. The same review opens while an earlier
+one review with the typed message. The same review opens while an earlier
 interruption is being handled. Each choice has one short
 line. **Add to queue** goes behind current work and
-earlier instructions. **Stop current work and do this next** pauses waiting
-work until **Continue queue** and keeps changes already made. Only the new
-instruction goes next, after the Agent confirms cancellation of that turn
+earlier messages. **Stop current work and do this next** pauses waiting
+work until **Continue** and keeps changes already made. Only the new
+message goes next, after the Agent confirms cancellation of that turn
 and the computer rechecks permission. An unavailable choice shows its reason
 in the same place. Open **Details** for the exact target, current work, turn
 IDs, selected context and the full effects of each choice. The reserved
-interruption can still be available with 20 ordinary instructions waiting.
+interruption can still be available with 20 ordinary messages waiting.
 An ordinary append can still be available with an interruption in progress.
 If neither can act, Send is disabled with the reason above it. Plain **Stop** leaves your text in the box.
 
@@ -385,12 +386,12 @@ checks the current work first. Neither choice can act during that check.
 If the Agent has finished, review the box and tap **Send** again.
 If the computer confirms that a Send cannot run, the phone checks the Session
 and puts the text back in an untouched box. A newer edit stays in place.
-The previous instruction keeps its own copy. Nothing is sent again automatically.
+The previous message keeps its own copy. Nothing is sent again automatically.
 
 The choice is the confirmation; closing the review does nothing, and a changed
-Session, turn, queue or instruction requires a new review. Opening the review
+Session, turn, queue or message requires a new review. Opening the review
 does not ask for a fingerprint. The selected action opens an Act period only
-if needed. Cancelling or failing Act authentication leaves the instruction in
+if needed. Cancelling or failing Act authentication leaves the message in
 the box and records no action. After proof succeeds and the review is still
 current, the phone saves an encrypted copy of the exact
 reviewed text and stores a private, payload-free operation identity before
@@ -404,7 +405,7 @@ history remain protected. Workspace action history and the computer's
 permanent replay guards are retained separately.
 
 **Stop current work and do this next** uses the existing Stop-and-send action:
-it reserves the reviewed instruction (outside the ordinary queue) and stops the
+it reserves the reviewed message (outside the ordinary queue) and stops the
 exact turn; stopping does not undo changes. The replacement is dispatched only after
 cancellation is acknowledged and a separate authorization succeeds. If the
 first reply is lost while the same Act period and Session remain open,
@@ -418,73 +419,81 @@ deciding what to do.
 Cancellation acknowledgement alone does not confirm replacement delivery.
 When the replacement finishes normally and the queue is empty and certain,
 the next Send goes straight to the Agent.
-Older waiting instructions, including ordinary Sends added during cancellation
-or pause, stay paused until an explicit **Continue queue**.
+Older waiting messages, including ordinary Sends added during cancellation
+or pause, stay paused until an explicit **Continue**.
 
 After either ordinary Send or the interrupting choice is attempted with a reserved action,
-the exact reviewed instruction and context appear in a read-only **Previous
-instruction** card. Its status distinguishes accepted (delivery not confirmed),
+the exact reviewed message and context appear in a read-only **Previous
+message** card. Its status distinguishes accepted (delivery not confirmed),
 waiting in queue, sent to Agent (result not known yet), confirmed completion,
-refusal, and an unknown delivery or later outcome. The **Your next instruction**
-box is empty; typing there creates a separate local edit. **Saved on this phone.
-Not sent.** acknowledges a successful local save. **Clear text** clears only
-that edit and its selected context.
+refusal, and an unknown delivery or later outcome. The **New message**
+box is empty. Typing there creates a separate local edit. **Not sent yet.
+Saved on this phone.** confirms a successful local save. **Clear text** clears
+only that edit and its selected context.
 
 If the Agent confirms cancellation or ends a Send with an error such as a
-usage limit, you can send a new instruction. This also applies to a queued
-Send or a replacement. The earlier instruction may have run. **Send again**
+usage limit, you can send a new message. This also applies to a queued
+Send or a replacement. The earlier message may have run. **Send again**
 copies it into an empty box for review. Only **Send** submits it. **Drop it**
 removes the saved copy after confirmation.
 
-**Copy to box** copies the previous text and context into an empty next box,
+**Copy to box** copies the previous text and context into an empty **New message** box,
 without sending anything or changing the previous outcome. **Remove saved
 copy** removes just that local text; it does not cancel the previous send,
-change action history, remove the next instruction, or make another Send safe.
-If the phone cannot identify the previous send, the instruction may still
+change action history, remove the new message, or make another Send safe.
+If the phone cannot identify the previous send, the message may still
 run. You can confirm **Remove saved copy**. The phone keeps a marker with
 no text. Send stays locked for that Session on this phone, even after a
 restart. Check the original Session on the laptop.
 
 An unavailable **Send** has the reason immediately above it. A known queued
-or dispatched instruction need not block a new ordinary Send; the interrupting
+or dispatched message need not block a new ordinary Send. The interrupting
 choice still needs a stoppable turn and no pending replacement. An unknown
 previous result blocks affected sends, even after copying or removing the
 saved copy, clearing the box or typing new text. A stopped/error Session also
 reports that it is not live. **Check previous send** shows only the affected
-instruction’s retained text, a short status and a next step. When the phone
-can isolate one missing record, **View send history** on the saved instruction
+message’s retained text, a short status and a next step. When the phone
+can isolate one missing record, **View send history** on the saved message
 opens the same read-only view. **Check previous send** stays beside the reason
 Send is unavailable, even with a long edit.
 
-Missing history tells you neither whether the instruction arrived nor whether
+Missing history tells you neither whether the message arrived nor whether
 the Session ended. The phone shows the last known Session state separately
 when it can match the exact Session. If a refresh fails after you’ve seen
 the result for one action, the view keeps that last result labelled. Check
 the original Session on your computer. Do not resend while the result is uncertain.
 Open **Details** for selected context and the exact action records, including
-the linked stop and next-instruction actions. Opening and refreshing history
+the linked stop and replacement actions. Opening and refreshing history
 use read access.
 Only authoritative proof of no effect and a durable fence can make a new
 review of the earlier send safe. Removing a saved copy leaves its history and
 uncertainty intact.
 For different work, explicitly choose another live Session and review the
-instruction there, subject to the existing authority and independence guards.
+message there, subject to the existing authority and independence guards.
 
 Only exact completion evidence clears a submitted copy automatically.
 For a replacement, the computer records when the replacement turn finishes.
 Cancelling the previous turn or removing the reservation cannot prove that
 the replacement finished.
-Cards and the next instruction share the composer panel; voice input remains
-in its own section.
-Each ordinary waiting instruction has its own block with its text first,
-numbered status and **Manage** button. Paused entries explicitly say they are
-paused until **Continue queue**; the Stop and send replacement has its own
-labelled block.
 
-Queue **Manage** → **Replace** saves **New text for waiting instruction** on
-the phone, independently of the composer. **Saved on this phone. Not sent.**
+Waiting messages appear in dashed bubbles below the work status. The heading
+names the Agent and shows the count. The first message says **Runs next**.
+For a longer list, tap a two-line preview to read more or **Show … more**
+to reveal the remaining messages. Tap the three dots on a waiting message to
+cancel, move or replace it. A read-only Session shows the messages without
+these controls.
+
+A blue outline marks a replacement while the Agent stops. The other messages
+stay paused. If the phone says **Check this message**, check in Neovim before
+sending it again. The phone never resends it automatically.
+
+**New message** stays at the bottom. Scroll inside the panel to review a
+long draft or a warning while **Send** stays above the keyboard.
+
+Tap the three dots and choose **Replace**. **New text for waiting message**
+is saved on the phone, independently of the composer. **Not sent yet. Saved on this phone.**
 acknowledges the local edit. Replace reviews the exact waiting entry and queue
-revision; it still cancels that entry and admits a new frozen instruction in
+revision. It cancels that entry and admits a new frozen message in
 the same position, never modifying active work. A cancelled Act prompt keeps
 the text and creates neither an action nor a submitted copy.
 
@@ -495,7 +504,7 @@ from the exact action evidence, not from whether the waiting entry is visible.
 **Recover queue replacement** and **Saved** reopen both the previous
 change and any newer text after restart or screen-off, even for a vanished
 entry. **Close** leaves the waiting queue unchanged. If that entry is still
-waiting, open its Session, choose **Manage** on that entry, tap **Replace**,
+waiting, open its Session, tap the three dots on that message, tap **Replace**,
 match the Entry ID and saved text, then tap **Replace** again. Recovery never retargets the change.
 **Copy to box** copies into an empty new-text
 box without acting. **Remove saved copy** removes only the previous saved
@@ -521,7 +530,7 @@ plan or question identified even if the target has disappeared.
 
 In all three recovery editors, **Close** sends nothing. New notes and feedback
 stay separate from the earlier answer. Saving runs in the background. Check
-for **Saved on this phone. Not sent.** after editing. If the box already has
+for **Not sent yet. Saved on this phone.** after editing. If the box already has
 text, select and copy the previous text directly to keep your edits intact.
 
 All editors share the composer’s encrypted storage and limits. The action
@@ -546,7 +555,7 @@ phone shows the reason. Check the item before trying again.
 
 While the phone has read access, it checks earlier sends even after the
 Session ends or the phone gets a new approval. A confirmed completion clears
-the exact submitted copy. Open a retained instruction to check the result.
+the exact submitted copy. Open a retained message to check the result.
 **Remove saved copy** deletes only the local copy. The action may still run.
 Its history and the guard against a duplicate send stay in place.
 
@@ -562,7 +571,7 @@ data**. Ordinary notes and upload status stay on the capture screen.
 
 The composer keeps a separate phone draft for each receiver and exact
 controller/Session. Tap **Reply** to open the saved draft, keyboard and
-Session voice input. Typing or dictating leaves the instruction unsent.
+Session voice input. Typing or dictating leaves the message unsent.
 In a read-only Session, use **Saved** to edit a local draft or work from a
 saved copy. Its independent local key needs only an unlocked device, including
 in airplane mode.
@@ -575,7 +584,7 @@ stored separately under the same local draft key, alongside any next draft;
 both survive app restart and screen-off. Unknown outcomes retain the submitted
 copy and its pending identity. If local cleanup fails, the phone reports it
 and checks again while authorized. **Clear text** removes the unsent
-instruction only. At most 128 saved records (including submitted copies),
+message only. At most 128 saved records (including submitted copies),
 8 MiB per record and 64 MiB total are retained; sending needs room to retain the
 reviewed text before transmission, and freeing space requires a discard.
 
@@ -830,14 +839,14 @@ operator’s unaided answers separately (`louiselm-bqree.9` #7590,
   status and open the copy. Lock and unlock the phone. Check that the draft
   remains detached and nothing is sent. Record the build, recording UUID and
   first observations.
-- Previous instruction and Send recovery (`louiselm-bqree.2/.3/.6`): in the isolated QA app,
+- Previous message and Send recovery (`louiselm-bqree.2/.3/.6`): in the isolated QA app,
   send reviewed text, then repeat with **Send** → **Stop current work and do
   this next** and a held replacement.
-  Confirm the exact text is read-only in **Previous instruction**, the
-  **Your next instruction** box is empty, and the card does not claim
-  completion. Type a new instruction without sending: confirm **Saved on this
-  phone. Not sent.** describes that text. Open Send and ask the operator to explain the
-  two choices, including where two older instructions go, what happens to
+  Confirm the exact text is read-only in **Previous message**, the
+  **New message** box is empty, and the card does not claim
+  completion. Type a new message without sending. Confirm **Not sent yet.
+  Saved on this phone.** describes that text. Open Send and ask the operator to explain the
+  two choices, including where two older messages go, what happens to
   changes already made, and why the earlier stop-and-send disables only the
   interruption. Ask before explaining. Check that the exact IDs and full
   effects are reachable when **Details** is open. Cancel without
@@ -859,7 +868,7 @@ operator’s unaided answers separately (`louiselm-bqree.9` #7590,
   In the crash case, **Copy to box** must copy the exact previous text into
   an empty box and create no action. Have the operator observe **Remove
   saved copy** and ask what changed while the editable copy is still visible.
-  Use **Clear text** and type a different instruction. Confirm Send stays off,
+  Use **Clear text** and type a different message. Confirm Send stays off,
   both reasons are visible and the operator understands that local removal
   leaves the earlier Send unresolved.
   Confirm exact completion or explicit local removal clears only its own card
@@ -868,7 +877,7 @@ operator’s unaided answers separately (`louiselm-bqree.9` #7590,
   human answers in `louiselm-bqree.9`. Keep .2/.3/.6 open
   until their exact physical acceptance.
 - Queue Replace previous change (`louiselm-ltc88`): in the isolated QA app,
-  replace an exact waiting instruction and repeat with a held/uncertain
+  replace an exact waiting message and repeat with a held/uncertain
   response. Reopen **Recover queue replacement** with a separate new edit,
   then restart and screen-off/unlock, including when the old entry disappears.
   Ask the operator to identify the previous change, unsent text and actual

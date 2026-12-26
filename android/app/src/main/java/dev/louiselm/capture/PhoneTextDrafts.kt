@@ -108,6 +108,12 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
 
     /** Present previous text and its own editable box, outside Android's View state Bundle. */
     fun bind(input: EditText, draft: PhoneDraft?, changed: () -> Unit = {}): LinearLayout {
+        if (draft?.editor?.kind == PhoneDraftInput.QUEUE) input.apply {
+            background = messageBox()
+            label(16)
+            setHintTextColor(Color.BLACK or MUTED)
+            pad(14, 12)
+        }
         val previous = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         if (input.id == View.NO_ID) input.id = View.generateViewId()
         val label = TextView(activity).apply {
@@ -416,7 +422,7 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
                 val card = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(spacing, spacing, spacing, spacing)
-                    background = GradientDrawable().apply {
+                    background = if (queue) queueWarning() else GradientDrawable().apply {
                         cornerRadius = spacing.toFloat()
                         setColor(Color.TRANSPARENT)
                         setStroke(maxOf(1, spacing / 8), TextView(activity).currentTextColor)
@@ -426,6 +432,7 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
                 fun line(value: String) = TextView(activity).apply {
                     text = value
                     isSaveEnabled = false
+                    if (queue) label(15, ink = 0x7A4800)
                     card.addView(this)
                 }
                 line(activity.getString(when (kind) {
@@ -541,6 +548,7 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
             addView(bind(input, draft))
             if (queue) {
                 queueNotice = TextView(activity).apply {
+                    warnAboutQueue()
                     setText(R.string.phone_queue_pending)
                     accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                 }
