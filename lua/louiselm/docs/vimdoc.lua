@@ -552,7 +552,7 @@ local SECTIONS = {
     emit = function(lines, context)
       append_prose(
         lines,
-        "To share personal rules, put profile_file = vim.env.HOME .. '/.private/profile.md' in setup(). First create and review a nonempty Markdown file you own (mode 600) outside repositories, skill directories and exports. Keep project instructions in the project. Agents may send rules to their Providers and retain them in native histories. Leave out secrets.",
+        "To share personal rules, put profile_file = vim.env.HOME .. '/.config/louiselm/profile.md' in setup(). First create and review a nonempty Markdown file you own (mode 600) outside repositories, skill directories and exports. Keep project instructions in the project. Agents may send rules to their Providers and retain them in native histories. Leave out secrets.",
         context
       )
       append_prose(

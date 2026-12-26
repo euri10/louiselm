@@ -399,10 +399,11 @@ Permissions                                             *louiselm-permissions*
 Context and skills                                          *louiselm-context*
 
   To share personal rules, put profile_file = vim.env.HOME ..
-  '/.private/profile.md' in setup(). First create and review a nonempty
-  Markdown file you own (mode 600) outside repositories, skill directories and
-  exports. Keep project instructions in the project. Agents may send rules to
-  their Providers and retain them in native histories. Leave out secrets.
+  '/.config/louiselm/profile.md' in setup(). First create and review a
+  nonempty Markdown file you own (mode 600) outside repositories, skill
+  directories and exports. Keep project instructions in the project. Agents
+  may send rules to their Providers and retain them in native histories. Leave
+  out secrets.
 
   Setup creates only symbolic links in existing Agent directories. Default
   paths are ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md,
@@ -603,6 +604,10 @@ Commands                                                   *louiselm-commands*
 
 :LouiselmPhone                                                *:LouiselmPhone*
     Pair a phone and review Session access
+    Arguments: none
+
+:LouiselmPhoneProject                                  *:LouiselmPhoneProject*
+    Offer or withdraw the current folder for New Session on the phone
     Arguments: none
 
 :LouiselmPickFile                                          *:LouiselmPickFile*
@@ -872,32 +877,6 @@ agents.<name>.command                    *louiselm-config-agents-name-command*
     Description: Executable to start.
 
 ------------------------------------------------------------------------------
-                             *louiselm-config-agents-name-delegation-defaults*
-agents.<name>.delegation_defaults
-    Type: table
-    Description: Child launch choices by declared task_phase. Explicit options
-    win. Omitted choices inherit Agent settings.
-
-------------------------------------------------------------------------------
-                      *louiselm-config-agents-name-delegation-defaults-design*
-agents.<name>.delegation_defaults.design
-    Type: table
-    Description: Defaults for delegated design tasks.
-
-------------------------------------------------------------------------------
-               *louiselm-config-agents-name-delegation-defaults-design-effort*
-agents.<name>.delegation_defaults.design.effort
-    Type: string
-    Description: Advertised thought level for this Model.
-
-------------------------------------------------------------------------------
-                 *louiselm-config-agents-name-delegation-defaults-design-mode*
-agents.<name>.delegation_defaults.design.mode
-    Type: string
-    Description: Advertised Agent access mode. LouiseLM permission policy is
-    unchanged.
-
-------------------------------------------------------------------------------
                                *louiselm-config-agents-name-comparison-prices*
 agents.<name>.comparison_prices
     Type: string-keyed map of table
@@ -941,6 +920,32 @@ agents.<name>.comparison_prices.<name>.uncached_input
 agents.<name>.comparison_prices.<name>.unit
     Type: number
     Description: Number of tokens per quoted price, for example 1000000.
+
+------------------------------------------------------------------------------
+                             *louiselm-config-agents-name-delegation-defaults*
+agents.<name>.delegation_defaults
+    Type: table
+    Description: Child launch choices by declared task_phase. Explicit options
+    win. Omitted choices inherit Agent settings.
+
+------------------------------------------------------------------------------
+                      *louiselm-config-agents-name-delegation-defaults-design*
+agents.<name>.delegation_defaults.design
+    Type: table
+    Description: Defaults for delegated design tasks.
+
+------------------------------------------------------------------------------
+               *louiselm-config-agents-name-delegation-defaults-design-effort*
+agents.<name>.delegation_defaults.design.effort
+    Type: string
+    Description: Advertised thought level for this Model.
+
+------------------------------------------------------------------------------
+                 *louiselm-config-agents-name-delegation-defaults-design-mode*
+agents.<name>.delegation_defaults.design.mode
+    Type: string
+    Description: Advertised Agent access mode. LouiseLM permission policy is
+    unchanged.
 
 ------------------------------------------------------------------------------
                 *louiselm-config-agents-name-delegation-defaults-design-model*
