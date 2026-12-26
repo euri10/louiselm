@@ -555,6 +555,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "A shell command sent as one text matches a saved or configured rule only when the whole text is the same. LouiseLM does not split it, so a longer command containing an allowed one is still asked. A command for another directory, or a request with extra settings such as a sandbox override, is also asked.",
+        context
+      )
+      append_prose(
+        lines,
         "An Agent-supplied permission reason is shown before the approval choices, alongside the Agent-reported mode when available. q/Esc continues to the choices without answering; View request details retains the explanation. Bypass Permissions mode may still require an upstream safety check.",
         context
       )
