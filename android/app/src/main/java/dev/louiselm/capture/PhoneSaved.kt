@@ -74,8 +74,8 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
 
     val selecting get() = selected.isNotEmpty()
 
-    fun refreshList() {
-        if (composer.showingSaved && !activity.busy && !selecting && detail == null && undo == null) show()
+    fun refreshList(afterRemoval: Boolean = false) {
+        if (composer.showingSaved && !activity.busy && !selecting && detail == null && undo == null) show(afterRemoval = afterRemoval)
     }
 
     val title: String? get() = when {
@@ -124,7 +124,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
         null
     }
 
-    fun show(restoring: Boolean = false, message: Int? = null, reopen: PhoneOfflineSource? = null) {
+    fun show(restoring: Boolean = false, message: Int? = null, reopen: PhoneOfflineSource? = null, afterRemoval: Boolean = false) {
         if (!activity.foreground || !activity.deviceUsable()) return
         if (tab == null) {
             livePeriod = activity.authority.period
@@ -167,7 +167,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
             val downloads = (copies as? PhoneControlResult.Value)?.value
             PhoneControlResult.Value(Page(downloads?.second, (recordings as? PhoneControlResult.Value)?.value, downloads?.first,
                 budget, (drafts as? PhoneControlResult.Value)?.value, pending()))
-        }, { activity.busy = false }) { result, _ ->
+        }, { activity.busy = false }, local = afterRemoval) { result, _ ->
             activity.busy = false
             if (!activity.foreground || !composer.showingSaved) return@task
             val copies = result.copies?.takeIf { current === offline.offlineKey && current?.isAvailable() == true }
@@ -338,6 +338,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
         if (count(current) == 0) line(current.empty)
         if (selected.isNotEmpty()) deleteFooter()
         activity.render(message)
+        if (message == R.string.saved_failed || message == R.string.saved_voice_busy) explainLock(message)
     }
 
     private fun loadMore(list: PhoneVoiceListing, cursor: String) {
@@ -379,6 +380,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
                     display()
                 }
             }, remove)
+        card.tag = id
         val view = when {
             selected.isNotEmpty() -> card
             reason == null -> card.swipe(remove)
@@ -564,7 +566,9 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
             setFooter(null)
             display()
         } else if (detail != null || offline.showingOffline || voice.showingVoice) {
-            show()
+            // Back after removing a previous instruction must not queue behind its
+            // history check. Pending editor writes still need their original FIFO.
+            show(afterRemoval = detail != null && !composer.hasPendingWrites && !activity.textDrafts.hasUnsavedEdits)
         } else {
             leave()
             return false
@@ -606,6 +610,26 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
         }
     }
 
+    /**
+     * A storage error can also prevent a fresh listing. Keep the last unlocked
+     * rows available for review. A retry must pass the same store checks again.
+     */
+    fun removalFailed() {
+        if (!activity.foreground || !activity.deviceUsable()) return
+        if (!composer.showingSaved || detail != null) {
+            show(message = R.string.saved_failed, afterRemoval = true)
+            return
+        }
+        selected.clear()
+        setFooter(null)
+        needsRetry = true
+        display(R.string.saved_failed)
+    }
+
+    private fun markRemoving(ids: Collection<String>) {
+        for (id in ids) content.findViewWithTag<PhoneSavedRow>(id)?.removing()
+    }
+
     private fun confirmVoice(ids: Set<String>) {
         activity.showReview(AlertDialog.Builder(activity)
             .setTitle(R.string.saved_voice_confirm)
@@ -615,28 +639,29 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
                 if (!activity.foreground || !activity.deviceUsable() || tab != SavedTab.VOICE || activity.busy)
                     return@setPositiveButton
                 voice.stopVoicePlayback()
+                markRemoving(ids)
                 activity.authority.task({ valid -> offlineResult {
                     PhoneControlResult.Value(activity.voiceStore.deleteSaved(ids.toList()) { valid() && activity.foreground })
-                } }, { show(message = R.string.saved_failed) }) { removed, _ ->
+                } }, { removalFailed() }, local = true) { removed, _ ->
                     activity.busy = false
-                    show(message = if (removed) null else R.string.saved_voice_busy)
+                    show(message = if (removed) null else R.string.saved_voice_busy, afterRemoval = true)
                 }
             }.create())
     }
 
     private fun deleteDrafts(items: List<PhoneDraft>) {
         if (items.isEmpty() || items.any { lock(it) != null } || composer.hasPendingWrites) return
-        mutate(SavedTab.DRAFTS, items.size) { key, valid ->
+        mutate(SavedTab.DRAFTS, items.map(store::recordId)) { key, valid ->
             val blocked = pending()
             blocked != null && store.deleteSaved(items, key, blocked, valid)
         }
     }
 
     fun deleteCopies(items: List<PhoneOfflineCopy>) {
-        mutate(SavedTab.OFFLINE, items.size) { key, valid -> activity.offlineStore.deleteSaved(items, key, valid) }
+        mutate(SavedTab.OFFLINE, items.map { it.version }) { key, valid -> activity.offlineStore.deleteSaved(items, key, valid) }
     }
 
-    private fun mutate(kind: SavedTab, count: Int, change: (javax.crypto.SecretKey, () -> Boolean) -> Boolean) {
+    private fun mutate(kind: SavedTab, ids: List<String>, change: (javax.crypto.SecretKey, () -> Boolean) -> Boolean) {
         val drafts = kind == SavedTab.DRAFTS
         val local = (if (drafts) composer.draftKey else offline.offlineKey) ?: return
         if (activity.busy || !activity.foreground || !local.isAvailable()) return
@@ -644,7 +669,10 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
             activity.render(R.string.phone_draft_saving)
             return
         }
-        if (count > 0) clearUndo() else {
+        if (ids.isNotEmpty()) {
+            clearUndo()
+            markRemoving(ids)
+        } else {
             activity.handler.removeCallbacks(expire)
             undo = null
             setFooter(null)
@@ -652,19 +680,26 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
         if (drafts && detail != null) {
             composer.openDraftList()
             content.removeAllViews()
+            content.addView(TextView(activity).apply {
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                setText(R.string.saved_removing)
+            })
         }
-        activity.authority.task({ active -> offlineResult {
-            val key = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-            val valid = { active() && activity.foreground && local.isAvailable() }
-            val changed = change(key, valid)
-            PhoneControlResult.Value(changed to if (drafts && local.isAvailable()) store.list(key) else null)
-        } }, { show(message = R.string.saved_failed) }) { result, _ ->
+        activity.authority.task({ active ->
+            fun applyChange() = offlineResult {
+                val key = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                val valid = { active() && activity.foreground && local.isAvailable() }
+                val changed = change(key, valid)
+                PhoneControlResult.Value(changed to if (drafts && local.isAvailable()) store.list(key) else null)
+            }
+            if (drafts) (activity.application as CaptureApplication).withDrafts(ids, ::applyChange) else applyChange()
+        }, { removalFailed() }, local = true) { result, _ ->
             activity.busy = false
             if (!local.isAvailable()) return@task
             result.second?.let { composer.installDrafts(LocalDraftData(local, it)) }
             if (!activity.foreground) return@task
-            if (result.first && count > 0) undoBar(kind, count)
-            show(message = if (result.first) null else R.string.saved_failed)
+            if (result.first && ids.isNotEmpty()) undoBar(kind, ids.size)
+            show(message = if (result.first) null else R.string.saved_failed, afterRemoval = true)
         }
     }
 
@@ -674,7 +709,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
         activity.handler.removeCallbacks(expire)
         undo = null
         setFooter(null)
-        activity.networkExecutor.execute {
+        activity.removalExecutor.execute {
             // Cleanup can be retried on the next delete or store restart. No live item changes.
             offlineResult {
                 if (kind == SavedTab.DRAFTS) store.forgetDeleted() else activity.offlineStore.forgetDeleted()
@@ -705,7 +740,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
                 minHeight = dp(48)
                 background = null
                 setOnClickListener {
-                    if (isShown && undo == kind && composer.showingSaved && !activity.busy) mutate(kind, 0) { key, valid ->
+                    if (isShown && undo == kind && composer.showingSaved && !activity.busy) mutate(kind, emptyList()) { key, valid ->
                         if (kind == SavedTab.DRAFTS) store.undoSaved(key, valid) else activity.offlineStore.undoSaved(key, valid)
                     }
                 }

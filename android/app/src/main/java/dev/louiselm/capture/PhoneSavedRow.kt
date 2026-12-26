@@ -29,6 +29,8 @@ internal class PhoneSavedRow(
     select: () -> Unit,
     delete: () -> Unit,
 ) : LinearLayout(activity) {
+    private val titleView = TextView(activity)
+
     init {
         gravity = Gravity.CENTER_VERTICAL
         isBaselineAligned = false
@@ -46,7 +48,7 @@ internal class PhoneSavedRow(
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            addView(TextView(context).apply {
+            addView(titleView.apply {
                 text = title
                 label(18, true)
                 maxLines = 2
@@ -82,6 +84,15 @@ internal class PhoneSavedRow(
             ViewCompat.addAccessibilityAction(this, context.getString(R.string.saved_select)) { _, _ -> select(); true }
             if (!selecting) ViewCompat.addAccessibilityAction(this, context.getString(R.string.saved_delete)) { _, _ -> delete(); true }
         }
+    }
+
+    /** Keep the reviewed item visible until its store commits. This row is replaced on reload. */
+    fun removing() {
+        val message = context.getString(R.string.saved_removing)
+        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        contentDescription = "$message\n$contentDescription"
+        isEnabled = false
+        titleView.text = message
     }
 
     fun swipe(delete: () -> Unit): PhoneSwipeRow {

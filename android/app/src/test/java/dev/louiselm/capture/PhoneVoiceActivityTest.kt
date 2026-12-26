@@ -265,6 +265,8 @@ class PhoneVoiceActivityTest {
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
         executor = VoiceBackground()
         ReflectionHelpers.setField(activity, "networkExecutor", executor)
+        activity.removalExecutor.shutdown()
+        ReflectionHelpers.setField(activity, "removalExecutor", executor)
         screen.setup()
         ReflectionHelpers.setField(activity, "voiceStore", PhoneVoiceStore(activity) { SecretKeySpec(VoiceScreenFixture.material, "AES") })
         drain()

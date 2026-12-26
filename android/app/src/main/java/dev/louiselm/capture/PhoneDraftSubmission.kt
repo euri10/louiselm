@@ -9,22 +9,24 @@ import javax.crypto.SecretKey
  */
 internal fun PhoneControlActivity.submitRetainedDraft(
     local: PhoneLocalKey,
+    id: String,
     prepare: (SecretKey) -> PhoneControlResult<PhoneDraft>,
     onRetained: (PhoneSubmittedDraft, PhoneDraft) -> Unit,
     submit: (PhoneSubmittedDraft) -> PhoneControlResult<PhoneActionAttempt>,
-): PhoneControlResult<PhoneActionAttempt> = submitRetainedDrafts(local, listOf(prepare), onRetained) { submit(it.single()) }
+): PhoneControlResult<PhoneActionAttempt> = submitRetainedDrafts(local, listOf(id), listOf(prepare), onRetained) { submit(it.single()) }
 
 /** Prepare every included text before one action. Unsent failures roll back any partial preparation. */
 internal fun PhoneControlActivity.submitRetainedDrafts(
     local: PhoneLocalKey,
+    ids: List<String>,
     preparations: List<(SecretKey) -> PhoneControlResult<PhoneDraft>>,
     onRetained: (PhoneSubmittedDraft, PhoneDraft) -> Unit,
     submit: (List<PhoneSubmittedDraft>) -> PhoneControlResult<PhoneActionAttempt>,
-): PhoneControlResult<PhoneActionAttempt> {
+): PhoneControlResult<PhoneActionAttempt> = (application as CaptureApplication).withDrafts(ids) {
     val tracked = try {
         pendingActionsStore.pendingForAdmission()
     } catch (_: PendingPhoneActionStoreException) {
-        return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        return@withDrafts PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
     }
     val retained = linkedMapOf<PhoneSubmittedDraft, PhoneDraft>()
     val prepared = offlineResult {
@@ -42,7 +44,7 @@ internal fun PhoneControlActivity.submitRetainedDrafts(
         tracked.any(::tracks) -> PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         else -> submit(retained.keys.toList())
     }
-    if (retained.isEmpty()) return result
+    if (retained.isEmpty()) return@withDrafts result
     // A failed response is not proof that nothing was reserved. A damaged
     // journal also cannot justify dropping the prepared text.
     val reserved = result is PhoneControlResult.Value || try {
@@ -66,5 +68,5 @@ internal fun PhoneControlActivity.submitRetainedDrafts(
         visible.forEach { (reference, draft) -> onRetained(reference, draft) }
         if (foreground) render()
     }
-    return result
+    result
 }

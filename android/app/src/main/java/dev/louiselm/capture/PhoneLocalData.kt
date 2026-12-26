@@ -61,6 +61,56 @@ internal class PhoneLocalData(private val activity: PhoneControlActivity) {
         private set
     private var lostDraftDialog: AlertDialog? = null
 
+    var removingSubmission: PhoneSubmittedDraft? = null
+        private set
+    var failedRemoval: PhoneSubmittedDraft? = null
+        private set
+
+    /**
+     * Recheck the journal and exact retained revision off the network queue. Only a
+     * composer warning can authorize replacing an untracked copy with a send block.
+     */
+    fun removeSubmission(reference: PhoneSubmittedDraft, local: PhoneLocalKey, textDraft: PhoneDraft? = null,
+        allowUntracked: Boolean = false, removed: (Boolean) -> Unit) {
+        if (activity.busy || !activity.foreground || composer.draftKey !== local || !local.isAvailable()) return
+        removingSubmission = reference
+        failedRemoval = null
+        authority.task({ active ->
+            (activity.application as CaptureApplication).withDrafts(listOf(reference.id)) {
+                val tracked = try {
+                    activity.pendingActionsStore.pendingForAdmission().any {
+                        if (textDraft == null) it.draft == reference else textDraft.matchesTextSubmission(reference, it)
+                    }
+                } catch (_: PendingPhoneActionStoreException) {
+                    false
+                }
+                if (!tracked && !allowUntracked) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+                else offlineResult {
+                    val key = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                    val deleted = activity.draftStore.discardSubmission(reference, key, keepSendBlock = !tracked) {
+                        active() && activity.foreground && local.isAvailable()
+                    }
+                    if (deleted) PhoneControlResult.Value(!tracked)
+                    else PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+                }
+            }
+        }, {
+            removingSubmission = null
+            failedRemoval = reference
+            if (activity.foreground) activity.render()
+        }, local = true) { blocked, _ ->
+            activity.busy = false
+            removingSubmission = null
+            if (composer.draftKey !== local || !local.isAvailable()) return@task
+            removed(blocked)
+            if (activity.foreground) {
+                activity.saved.refreshList(afterRemoval = true)
+                activity.render()
+                reconciliation.scheduleReconciliation(0)
+            }
+        }
+    }
+
     fun dismissLostDraftDialog() {
         lostDraftDialog?.dismiss()
     }
@@ -148,6 +198,8 @@ internal class PhoneLocalData(private val activity: PhoneControlActivity) {
     }
 
     fun cancelLocalDataLoad() {
+        removingSubmission = null
+        failedRemoval = null
         localGeneration.incrementAndGet()
         pendingLocalData.getAndSet(null)?.discard()
         loadingLocalData = false
@@ -161,11 +213,12 @@ internal class PhoneLocalData(private val activity: PhoneControlActivity) {
         val dialog = AlertDialog.Builder(activity).setTitle(R.string.phone_draft_key_lost_title).setMessage(R.string.phone_draft_key_lost_message)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.phone_draft_key_delete) { _, _ ->
+                if (activity.busy || !activity.foreground || !activity.deviceUsable()) return@setPositiveButton
                 authority.task({ mayContinue -> offlineResult {
-                    if (!mayContinue()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+                    if (!mayContinue() || !activity.foreground) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
                     activity.draftKeyStore.resetLostDraftKey()
                     PhoneControlResult.Value(Unit)
-                } }, { if (activity.foreground) activity.render(R.string.phone_draft_save_failed) }) { _, _ ->
+                } }, { if (activity.foreground) activity.render(R.string.saved_failed) }, local = true) { _, _ ->
                     activity.busy = false
                     if (activity.foreground) openLocalData(R.string.phone_draft_key_reset)
                 }

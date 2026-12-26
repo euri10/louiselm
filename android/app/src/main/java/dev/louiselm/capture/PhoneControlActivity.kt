@@ -87,6 +87,8 @@ open class PhoneControlActivity : Activity() {
 
     internal var networkExecutor: ExecutorService = Executors.newSingleThreadExecutor()
         private set
+    // Removal, Undo and expiry share one FIFO so late cleanup cannot purge a newer Undo.
+    internal val removalExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     // A slow receipt must never queue a read or a user action behind it.
     internal var receiptExecutor: ExecutorService = Executors.newSingleThreadExecutor()
         private set
@@ -533,6 +535,7 @@ open class PhoneControlActivity : Activity() {
         settingControls.clearSettingCards()
         handler.removeCallbacksAndMessages(null)
         unregisterReceiver(screenOff)
+        removalExecutor.shutdown()
         receiptExecutor.shutdownNow()
         if (!retainingWorkspace) networkExecutor.shutdown()
         super.onDestroy()
