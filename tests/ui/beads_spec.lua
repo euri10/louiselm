@@ -238,7 +238,13 @@ T["beads"]["renders ownership, related issues and multiline comments from the fe
   end)
   MiniTest.expect.equality(nvim.api.nvim_get_current_buf(), buffer)
   finish()
-  MiniTest.expect.equality(#calls, 2)
+  local commands = nvim.tbl_map(function(call)
+    return call.command
+  end, calls)
+  MiniTest.expect.equality(commands, {
+    { "br", "where", "--json" },
+    { "br", "show", "louiselm-atrv", "--json" },
+  })
   local popup = assert(find_buffer("louiselm://beads/louiselm-atrv"))
   MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(popup, 0, -1, false), {
     "# Issue details",
