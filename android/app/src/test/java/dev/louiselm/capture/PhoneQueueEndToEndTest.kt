@@ -434,6 +434,77 @@ class PhoneQueueEndToEndTest {
                 assertTrue(repeated is PhoneControlReply.Failure ||
                     repeated is PhoneControlReply.ActionHistory && repeated.record.operationId == action.operationId)
             }
+            fun awaitHistory(action: PendingPhoneAction, expected: PhoneActionState): PhoneActionRecord {
+                var record = history(action)
+                for (attempt in 1..50) {
+                    if (record.state == expected) return record
+                    Thread.sleep(100)
+                    record = history(action)
+                }
+                assertEquals(expected, record.state)
+                return record
+            }
+            fun currentStopPage() = background {
+                (client.readSession(period, stopTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            fun resumeWaiting() {
+                val paused = requireNotNull(currentStopPage().queue)
+                assertTrue(paused.paused && paused.entries.size == 1)
+                val resume = background {
+                    (client.queueAction(actPeriod, stopTarget, paused.revision, 8, pendingStore = store,
+                        nowMs = SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+                }
+                assertEquals(PhoneActionState.COMPLETED, resume.record?.state)
+            }
+            fun sendText(text: String): PendingPhoneAction {
+                val revision = currentStopPage().revision
+                return background {
+                    (client.sendPrompt(actPeriod, stopTarget, revision, text, store,
+                        SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value.pending
+                }
+            }
+            fun stopCurrent() {
+                val current = currentStopPage()
+                val attempt = background {
+                    (client.stopTurn(actPeriod, stopTarget, current.revision, requireNotNull(current.stopTurnId), store,
+                        SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+                }
+                awaitHistory(attempt.pending, PhoneActionState.COMPLETED)
+            }
+
+            // First drain the older instruction with explicit consent. Then repeat
+            // Stop and send with no waiting work and a normally finishing replacement.
+            resumeWaiting()
+            awaitHistory(keep.pending, PhoneActionState.COMPLETED)
+            awaitHistory(sendText("cancel"), PhoneActionState.DISPATCHED)
+            val active = currentStopPage()
+            val activeTurn = requireNotNull(active.stopTurnId)
+            val start = background {
+                (client.stopAndSend(actPeriod, stopTarget, active.revision, activeTurn, "finish normally", store,
+                    SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value.pending
+            }
+            awaitHistory(start, PhoneActionState.COMPLETED)
+            val acknowledged = currentStopPage()
+            val entry = requireNotNull(acknowledged.queue?.replacement).entry
+            val normal = background {
+                (client.dispatchReplacement(actPeriod, stopTarget, acknowledged.revision, activeTurn, entry.id,
+                    start.operationId, store, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value.pending
+            }
+            awaitHistory(normal, PhoneActionState.COMPLETED)
+            val empty = requireNotNull(currentStopPage().queue)
+            assertTrue(!empty.paused && !empty.uncertain && empty.entries.isEmpty() && empty.replacement == null)
+            val direct = sendText("cancel")
+            awaitHistory(direct, PhoneActionState.DISPATCHED)
+            val queuedStop = sendText("cancel")
+            awaitHistory(queuedStop, PhoneActionState.QUEUED)
+            stopCurrent()
+            awaitHistory(direct, PhoneActionState.INTERRUPTED)
+            resumeWaiting()
+            awaitHistory(queuedStop, PhoneActionState.DISPATCHED)
+            stopCurrent()
+            awaitHistory(queuedStop, PhoneActionState.INTERRUPTED)
+            awaitHistory(sendText("after queued stop"), PhoneActionState.COMPLETED)
+
             val desktopPermissionTarget = PhoneControlTarget(target.controllerId, requireNotNull(System.getenv("LOUISELM_E2E_DESKTOP_PERMISSION_SUBJECT")))
             val desktopQuestionTarget = PhoneControlTarget(target.controllerId, requireNotNull(System.getenv("LOUISELM_E2E_DESKTOP_QUESTION_SUBJECT")))
             val oldPermission = background {
@@ -474,14 +545,16 @@ class PhoneQueueEndToEndTest {
             assertEquals(null, retiredPermission.currentPermission)
             assertEquals(null, retiredQuestion.currentInteractions)
             assertEquals(replacementHistory, history(replacement.pending))
-            assertEquals(dispatchHistory, history(dispatched.pending))
+            val interrupted = awaitHistory(dispatched.pending, PhoneActionState.INTERRUPTED)
+            assertEquals(dispatchHistory.replacement, interrupted.replacement)
+            assertEquals(dispatchHistory.dispatchedEvidence, interrupted.dispatchedEvidence)
             val selectionAfter = background {
                 (client.listSelection(period, SystemClock.elapsedRealtime(), target.controllerId) { true } as PhoneControlResult.Value).value
             }
             assertEquals(selection.projects, selectionAfter.projects)
             assertEquals(selection.agents, selectionAfter.agents)
             val retained = JSONArray()
-            (protected + listOf(replacement.pending, dispatched.pending, stop.pending)).forEach { pending ->
+            (protected + listOf(replacement.pending, dispatched.pending, stop.pending, normal, queuedStop)).forEach { pending ->
                 val record = history(pending)
                 val item = JSONObject().put("operation_id", record.operationId).put("action", record.action)
                     .put("period_id", record.periodId)

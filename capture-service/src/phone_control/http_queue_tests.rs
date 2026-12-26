@@ -71,7 +71,7 @@ async fn personal_android_changes_the_session_queue() {
     let workflow = root.path().join("louiselm/workflow");
     let sockets = service
         .bind(
-            &workflow.join("admin.sock"),
+            &workflow.join("phone-control-admin.sock"),
             &workflow.join("phone-control.sock"),
             &workflow.join("operator-capability"),
         )
@@ -189,7 +189,7 @@ async fn personal_android_changes_the_session_queue() {
     )
     .unwrap();
     let worker_dir = sync_dir.clone();
-    let admin_path = workflow.join("admin.sock");
+    let admin_path = workflow.join("phone-control-admin.sock");
     let capability = std::fs::read_to_string(workflow.join("operator-capability")).unwrap();
     let cleanup_worker = tokio::spawn(async move {
         for sequence in 0_u32..32 {
@@ -293,7 +293,7 @@ async fn personal_android_changes_the_session_queue() {
     }
     let retained: Vec<Value> =
         serde_json::from_slice(&std::fs::read(verify_dir.join("retained.json")).unwrap()).unwrap();
-    assert_eq!(retained.len(), 6);
+    assert_eq!(retained.len(), 8);
     let owner = crate::phone_control::ActionEvidenceStore::open_existing(
         &workflow.join("phone-action-owner"),
     )
