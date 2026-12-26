@@ -321,6 +321,8 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
             reviewFence -> R.string.phone_selection_fenced
             pending -> R.string.phone_selection_create_pending
             latest?.state == PhoneActionState.REJECTED -> R.string.phone_selection_create_failed
+            // A late confirmation replaces an earlier failure message.
+            latest?.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED) -> R.string.home_create_note
             else -> notice ?: R.string.home_create_note
         })
         if (reviewFence) {
