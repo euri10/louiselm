@@ -285,6 +285,8 @@ class PhoneControlClientTest {
         }
         val act = phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey()))
         val id = "11".repeat(16)
+        var returnedId = id
+        var returnedAct = act
         var read = "99".repeat(32)
         var submits = 0
         val client = PhoneControlClient(context, keys) { _, path, _, _ ->
@@ -294,14 +296,21 @@ class PhoneControlClientTest {
                     submits++
                     throw java.io.IOException()
                 }
-                else -> parsePhoneControlReply("""{"v":2,"type":"enrollment_pending","enrollment_id":"$id",
-                    "matching_code":"00123456","enrolled_key_hash":"$act","read_key_hash":"$read"}""".toByteArray())
+                else -> parsePhoneControlReply("""{"v":2,"type":"enrollment_pending","enrollment_id":"$returnedId",
+                    "matching_code":"00123456","enrolled_key_hash":"$returnedAct","read_key_hash":"$read"}""".toByteArray())
             }
         }
         assertTrue(client.enroll { true } is PhoneControlResult.Failure)
         assertTrue(requireNotNull(store.pending()).matchingCode.isNullOrEmpty())
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), client.checkEnrollment { true })
         read = TEST_PHONE_READ_KEY_HASH
+        returnedAct = "22".repeat(32)
+        assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), client.checkEnrollment { true })
+        returnedAct = act
+        returnedId = "33".repeat(16)
+        assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), client.checkEnrollment { true })
+        assertTrue(requireNotNull(store.pending()).matchingCode.isNullOrEmpty())
+        returnedId = id
         val checked = (client.checkEnrollment { true } as PhoneControlResult.Value).value as PhoneControlStatus.Pending
         assertTrue(checked.value.matchingCode == "00123456")
         assertEquals(1, submits)
