@@ -62,13 +62,13 @@ internal class PendingPhoneActionStore(
     private val lock = context.applicationContext.getSharedPreferences("phone-action-pending-v1", Context.MODE_PRIVATE)
 
     /**
-     * Persist the exact Send, Answer, queue change, Stop, setting change, or creation before transmission. NEW is evidence, not authority;
+     * Persist the exact Send, Answer, queue change, Stop, setting change, Close or creation before transmission. NEW is evidence, not authority;
      * EXISTING must never be resent. Refusals throw [PendingPhoneActionStoreException].
      */
     fun reserve(request: PhoneControlRequest, draft: PhoneSubmittedDraft? = null,
         textDrafts: List<PhoneSubmittedDraft> = emptyList()): PendingReservation = synchronized(lock) {
         val action = try {
-            require(request.action in 3..11 || request.action in setOf(13, 51))
+            require(request.action in 3..11 || request.action in setOf(13, 14, 51))
             PendingPhoneAction(request.operationId, request.receiverIdentity, request.controllerId, request.subjectId,
                 request.action, request.payloadHash, request.grantId, request.grantRevision, request.periodId,
                 request.expectedRevision, draft, textDrafts.toList()).also(::validate)

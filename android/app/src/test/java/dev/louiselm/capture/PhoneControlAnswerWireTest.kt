@@ -12,6 +12,25 @@ import org.junit.Test
 
 class PhoneControlAnswerWireTest {
     @Test
+    fun closeVectorMatchesPayloadTranscriptAndSignature() {
+        val original = JSONObject(requireNotNull(javaClass.getResourceAsStream("/phone-control-v1.json")).bufferedReader().use { it.readText() })
+        val fixture = JSONObject(requireNotNull(javaClass.getResourceAsStream("/phone-control-close-v1.json")).bufferedReader().use { it.readText() })
+        val fields = original.getJSONObject("request")
+        val payload = byteArrayOf(1)
+        val request = PhoneControlRequest(fields.getString("grant_id"), fields.getLong("grant_revision"), fields.getString("period_id"),
+            fields.getString("receiver_identity"), fields.getString("controller_id"), fields.getString("subject_id"),
+            payload, fields.getString("operation_id"), 1, true, action = 14)
+        assertArrayEquals(phoneControlHex(fixture.getString("payload")), payload)
+        assertArrayEquals(phoneControlHex(fixture.getString("transcript")), request.transcript())
+        assertEquals(fixture.getString("payload_hash"), request.payloadHash)
+        val key = original.getJSONObject("keys").getJSONObject("working")
+        val publicKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(phoneControlHex(key.getString("spki"))))
+        assertTrue(Signature.getInstance("SHA256withECDSA").run {
+            initVerify(publicKey); update(request.transcript()); verify(phoneControlHex(fixture.getString("signature_der")))
+        })
+    }
+
+    @Test
     fun sharedReceiverVectorMatchesPayloadTranscriptAndSignature() {
         val original = JSONObject(requireNotNull(javaClass.getResourceAsStream("/phone-control-v1.json")).bufferedReader().use { it.readText() })
         val fixture = JSONObject(requireNotNull(javaClass.getResourceAsStream("/phone-control-answer-v1.json")).bufferedReader().use { it.readText() })

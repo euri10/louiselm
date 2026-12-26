@@ -300,6 +300,9 @@ internal class PhoneControlRequest(
                         phoneControlHex(this.payload.copyOfRange(33, 49))).contentEquals(this.payload))
                 }
             }
+            14 -> require(interaction && expectedRevision > 0 && controllerId != "00".repeat(16) &&
+                subjectId != "00".repeat(16) && operationId != "00".repeat(16) &&
+                this.payload.contentEquals(byteArrayOf(1))) { "invalid Close request" }
             12, 13 -> {
                 require(expectedRevision > 0 && controllerId != "00".repeat(16) && subjectId != "00".repeat(16) &&
                     (action != 13 || interaction)) { "invalid settings request" }

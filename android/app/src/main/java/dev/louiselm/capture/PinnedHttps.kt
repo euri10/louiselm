@@ -153,7 +153,7 @@ internal object PinnedHttps {
                 // Limit foreground reads on the shared worker. A write can span
                 // several controller exchanges and must keep its own budget.
                 val action = body.optJSONObject("request")?.optInt("action")
-                if (action !in 3..11 && action != 13 && action != 51) readTimeout = CONNECT_TIMEOUT_MS
+                if (action !in 3..11 && action != 13 && action != 14 && action != 51) readTimeout = CONNECT_TIMEOUT_MS
                 requestMethod = "POST"
                 doOutput = true
                 setRequestProperty("Authorization", "Bearer ${config.credential}")

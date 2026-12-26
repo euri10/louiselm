@@ -18,6 +18,27 @@ class PhoneControlHistoryReplyTest {
     private fun parse(value: String) = parsePhoneControlReply(value.toByteArray(Charsets.UTF_8))
 
     @Test
+    fun closeCannotCompleteWithAnotherSubjectOrFailedDisposition() {
+        val subject = "04".repeat(16)
+        fun digest(phase: String, suffix: String = ""): String {
+            val text = "louiselm-phone-owner-$phase-v1:$operation:$subject$suffix"
+            return phoneControlHex(java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray()))
+        }
+        val accepted = digest("accepted")
+        val completed = digest("completed")
+        val completedRecord = record.replace("\"action\":3", "\"action\":14")
+            .replace("\"state\":\"unknown\",\"evidence\":\"\"", "\"state\":\"completed\",\"evidence\":\"$completed\"")
+            .replace("\"accepted_evidence\":\"\"", "\"accepted_evidence\":\"$accepted\"")
+            .replace("\"completed_evidence\":\"\"", "\"completed_evidence\":\"$completed\"")
+        val reply = """{"v":2,"type":"action_history","request_id":"${"07".repeat(16)}","record":$completedRecord}"""
+        assertTrue(parsePhoneControlReply(reply.toByteArray()) is PhoneControlReply.ActionHistory)
+        for (invalid in listOf(reply.replace(subject, "ff".repeat(16)),
+            reply.replace(accepted, digest("accepted", ":queue")), reply.replace(completed, accepted))) {
+            assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED), parsePhoneControlReply(invalid.toByteArray()))
+        }
+    }
+
+    @Test
     fun historyWithoutTheOriginalPeriodIsMalformed() {
         val one = """{"v":2,"type":"action_history","request_id":"${"07".repeat(16)}","record":$record}"""
         assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED),

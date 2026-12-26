@@ -53,7 +53,7 @@ internal sealed class PhoneControlReply {
         val editorState: PhoneEditorState, val rosterStamp: String) : PhoneControlReply()
     data class SessionList(val controllerId: String, val operationId: String,
         val sessions: List<PhoneControlSessionSummary>, val nextAfter: String, val listRevision: Long, val unchecked: Boolean,
-        val hiddenCount: Int) : PhoneControlReply()
+        val hiddenCount: Int, val operateSessions: Boolean = false) : PhoneControlReply()
     data class SelectionList(val controllerId: String, val operationId: String,
         val agents: List<String>, val projects: List<PhoneSelectionProject>, val nextAfter: String,
         val operateSessions: Boolean) : PhoneControlReply()
@@ -198,6 +198,11 @@ private fun parseSessionSettings(value: Any): PhoneSessionSettings {
     return PhoneSessionSettings(label("model"), label("effort"), label("mode"))
 }
 
+internal fun phoneCloseEvidence(phase: String, operation: String, subject: String, failure: String = ""): String {
+    val text = "louiselm-phone-owner-$phase-v1:$operation:$subject$failure"
+    return phoneControlHex(MessageDigest.getInstance("SHA-256").digest(text.toByteArray()))
+}
+
 private fun parseActionRecord(value: Any): PhoneActionRecord {
     val record = value.wireObject()
     val fields = arrayOf("operation_id", "receiver_identity", "controller_id", "subject_id", "action", "payload_hash",
@@ -226,6 +231,15 @@ private fun parseActionRecord(value: Any): PhoneActionRecord {
     val grantRevision = record.wireNumber("grant_revision")
     val recorded = record.wireNumber("recorded_at_ms")
     val updated = record.wireNumber("updated_at_ms")
+    if (action == 14L) {
+        require(dispatched.isEmpty() && record.wireNumber("expected_revision") > 0)
+        if (state == PhoneActionState.COMPLETED) {
+            val operation = record.wireHex("operation_id", 16)
+            val subject = record.wireHex("subject_id", 16)
+            require(accepted == phoneCloseEvidence("accepted", operation, subject))
+            require(completed == phoneCloseEvidence("completed", operation, subject))
+        }
+    }
     require(state != PhoneActionState.INTERRUPTED || action == 3L)
     require(action in 3..255 && grantRevision > 0 && updated >= recorded && (state !in setOf(PhoneActionState.QUEUED, PhoneActionState.REMOVED) || action == 3L) &&
         (state != PhoneActionState.DETAILS_REMOVED || action in 3L..9L || action == 51L))
@@ -404,7 +418,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
         val type = string("type")
         val version = when (type) {
             "session_page" -> if (offline) 2L else 4L
-            "session_list" -> 3L
+            "session_list" -> 4L
             "controller_list", "action_excluded", "action_history", "action_history_page", "enrollment_pending", "enrollment_ended" -> 2L
             else -> 1L
         }
@@ -685,7 +699,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 PhoneControlReply.ControllerList(hex("operation_id", 16), controllers, next, state, stamp)
             }
             "session_list" -> {
-                keys("controller_id", "operation_id", "sessions", "next_after", "list_revision", "unchecked", "hidden_count")
+                keys("controller_id", "operation_id", "sessions", "next_after", "list_revision", "unchecked", "hidden_count", "operate_sessions")
                 val controller = hex("controller_id", 16)
                 require(controller != "00".repeat(16))
                 val revision = number("list_revision").also { require(it > 0) }
@@ -698,7 +712,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 }
                 val hidden = number("hidden_count").also { require(it in 0..65535) }
                 PhoneControlReply.SessionList(controller, hex("operation_id", 16), sessions, next, revision,
-                    fields.wireBoolean("unchecked"), hidden.toInt())
+                    fields.wireBoolean("unchecked"), hidden.toInt(), fields.wireBoolean("operate_sessions"))
             }
             "selection_list" -> {
                 keys("controller_id", "operation_id", "agents", "projects", "next_after", "operate_sessions")

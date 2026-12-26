@@ -4,7 +4,7 @@ import android.os.SystemClock
 
 internal enum class SessionPriority { ERROR, PERMISSION, UNREAD, WARNING, WORKING, IDLE }
 
-internal data class PhoneSessionRow(val target: PhoneControlTarget, val summary: PhoneControlSessionSummary) {
+internal data class PhoneSessionRow(val target: PhoneControlTarget, val summary: PhoneControlSessionSummary, val operateSessions: Boolean = false) {
     val priority: SessionPriority get() = when {
         summary.status == "error" || summary.failure == "error" || summary.failure == "usage_limit" -> SessionPriority.ERROR
         summary.status == "waiting_permission" -> SessionPriority.PERMISSION
@@ -110,9 +110,9 @@ internal class PhoneControlBrowser(
         else {
             val first = scan.lists[index]
             if (first.listRevision != page.listRevision || first.unchecked != page.unchecked ||
-                first.hiddenCount != page.hiddenCount || page.sessions.isEmpty()) return changed()
+                first.operateSessions != page.operateSessions || first.hiddenCount != page.hiddenCount || page.sessions.isEmpty()) return changed()
         }
-        for (row in page.sessions) scan.rows.add(PhoneSessionRow(PhoneControlTarget(controller, row.subjectId), row))
+        for (row in page.sessions) scan.rows.add(PhoneSessionRow(PhoneControlTarget(controller, row.subjectId), row, page.operateSessions))
         scan.afterSubject = page.nextAfter.ifEmpty { null }
         return PhoneControlResult.Value(null)
     }
