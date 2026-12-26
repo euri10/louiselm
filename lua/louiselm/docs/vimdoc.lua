@@ -286,7 +286,7 @@ local function emit_api(lines, context)
   )
   append_prose(
     lines,
-    "Grok question and plan-review requests arrive as validated interaction_requested events. A synchronous consumer can respond during delivery; an asynchronous consumer must call event.claim() during delivery before retaining event.respond. Only the first claim succeeds. Without an owner, both requests return cancelled; a headless Session never approves a plan automatically. interaction_cancelled retires consumer authority on completion, failure, cancellation, disposal or process exit. Late responses cannot send twice. See docs/grok-interactions.md for wire outcomes and pending live acceptance.",
+    "Grok questions and plan reviews emit interaction_requested. Respond during delivery. For a later answer, call event.claim() during delivery and retain event.respond only if the claim succeeds. Only the first headless claim succeeds. With no owner or answer, both requests return cancelled. Headless Sessions never approve plans automatically. Drop callbacks for the request IDs in interaction_retired after an answer, including one from another view. interaction_cancelled retires pending requests on completion, failure, cancellation, disposal or process exit. Late replies cannot send twice. See docs/grok-interactions.md for wire outcomes and offline replay.",
     context
   )
   append_prose(
