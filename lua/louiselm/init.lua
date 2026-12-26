@@ -157,6 +157,14 @@ function M.setup(config)
     for _, err in ipairs(require("louiselm.agent.helper").references(config.agents)) do
       reference_errors[#reference_errors + 1] = err
     end
+    local agent = config.monthly_usage
+    if type(agent) == "string" and (type(config.agents) ~= "table" or not config.agents[agent]) then
+      reference_errors[#reference_errors + 1] = {
+        path = "monthly_usage",
+        type = "invalid_value",
+        message = "choose a configured Agent",
+      }
+    end
     for _, err in ipairs(reference_errors) do
       if not seen[err.path] then
         errors[#errors + 1] = { type = "validation_failed", path = err.path, message = err.message }

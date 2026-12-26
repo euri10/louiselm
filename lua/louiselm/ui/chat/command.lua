@@ -19,7 +19,7 @@ local M = {}
 local configured ---@type table?
 local dispose_registered ---@type fun()?
 local staleness_generation = 0
-local control_request ---@type (fun(request: unknown): louiselm.SessionControlSnapshot|louiselm.SessionControlSnapshot[]|louiselm.SessionControlDiscovery|nil, string?)?
+local control_request ---@type (fun(request: unknown, hooks?: louiselm.ui.ReportHooks): louiselm.SessionControlSnapshot|louiselm.SessionControlSnapshot[]|louiselm.SessionControlDiscovery|nil, string?)?
 local phone_subject ---@type (fun(session: louiselm.session.Session): table?, string?)?
 -- Controllers from earlier registrations, newest last. They answer read-only so
 -- a request queued behind a busy editor, or an exact retry, finds its original
@@ -565,7 +565,7 @@ function M.register()
     return chat
   end
 
-  control_request = function(request)
+  control_request = function(request, hooks)
     if request.action == "discover" then
       return SessionControl.discover(chat and chat.api, configured and configured.agents or {}, request)
     end
@@ -644,8 +644,19 @@ function M.register()
     if rows then
       return control:assign(rows)
     end
-    return control:request(request)
+    return control:request(request, hooks)
   end
+
+  local reminder
+  if configured and configured.monthly_usage then
+    reminder = require("louiselm.ui.monthly_usage").new(configured.monthly_usage, control_request)
+    reminder.start()
+  end
+  nvim.api.nvim_create_user_command("LouiselmReport", function()
+    if reminder then
+      reminder.choose()
+    end
+  end, { desc = "Answer this month's usage report offer", force = true })
 
   local exit_group = nvim.api.nvim_create_augroup("louiselm.exit", { clear = true })
   nvim.api.nvim_create_autocmd("ExitPre", {
@@ -1327,6 +1338,9 @@ function M.register()
     end)
   end, { desc = "Replace the current selection with louiselm output", range = true, force = true })
   dispose_registered = function()
+    if reminder then
+      reminder.dispose()
+    end
     if dispose_recall then
       dispose_recall()
     end

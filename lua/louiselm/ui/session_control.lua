@@ -38,6 +38,7 @@ local nvim = vim
 ---@field truncated boolean
 ---@field cancel_requested? boolean Cancellation was requested by the operation owner.
 ---@field peer_reply? boolean
+---@field report? louiselm.ui.ReportHooks
 ---@field completion_received? boolean Peer completion arrived; scheduled settlement must win a later cancel.
 ---@field completion_error? string Completion error waiting for cancellation admission settlement.
 ---@field admission_result? string Peer settlement observed before scheduled delivery.
@@ -56,7 +57,7 @@ local nvim = vim
 ---@field disposed boolean
 ---@field skill_paths string[] Configured Skill roots resolved in each child workspace.
 ---@field resumed? fun(acp_session_id: string) Mark a successfully loaded Session resumed.
----@field request fun(self: louiselm.ui.SessionControl, request: unknown): louiselm.SessionControlSnapshot?, string?
+---@field request fun(self: louiselm.ui.SessionControl, request: unknown, report?: louiselm.ui.ReportHooks): louiselm.SessionControlSnapshot?, string?
 ---@field knows fun(self: louiselm.ui.SessionControl, id: string): boolean
 ---@field dispose fun(self: louiselm.ui.SessionControl)
 
@@ -611,6 +612,10 @@ local function finish(op, phase, err, cleanup, reason)
     op.finishing = false
     op.terminal = true
     update(op, { phase = phase, error = err })
+    if op.report then
+      op.report.finish(phase, op.output)
+      op.report = nil
+    end
     if cleanup == nil or not op.session or op.session:inspect().status == "disposed" then
       op.session = nil
     end
@@ -1050,7 +1055,20 @@ local function start(self, op)
         finish(op, "failed", failure or "child initialization failed")
         return
       end
-      choose_model(self, op)
+      if op.report then
+        -- A background report owns its monthly claim until a child is ready.
+        op.report.ready(function(committed)
+          scheduled(self, op, function()
+            if committed then
+              choose_model(self, op)
+            else
+              finish(op, "failed", "monthly report claim lost")
+            end
+          end)
+        end)
+      else
+        choose_model(self, op)
+      end
     end)
   end)
   if not session then
@@ -1602,7 +1620,8 @@ end
 ---@param request unknown Untrusted decoded request; validated before side effects.
 ---@return louiselm.SessionControlSnapshot? snapshot Owned compact snapshot.
 ---@return string? error_message Specific validation, unknown-key or retry-conflict error.
-function Control:request(request)
+---@param report? louiselm.ui.ReportHooks Internal monthly launch only. Never decoded from a request.
+function Control:request(request, report)
   local err = M.validate(request)
   if err then
     return nil, err
@@ -1636,6 +1655,7 @@ function Control:request(request)
         return nil, "Session control operation limit (128) reached for this editor lifetime"
       end
       op = reserve(self, request)
+      op.report = report
       begin(self, op)
     end
   elseif not op then

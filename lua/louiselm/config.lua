@@ -215,6 +215,14 @@ M.schema = assert(Schema.define({
       },
     },
   },
+  monthly_usage = {
+    type = "string",
+    optional = true,
+    validator = function(value)
+      return #value > 0 and #value <= 128 and not value:find("%c"), "use an Agent name of 1 to 128 bytes on one line"
+    end,
+    description = "Configured Agent for an optional monthly usage report. Omit to disable. See :help louiselm-usage.",
+  },
   keymaps = {
     type = "boolean",
     default = true,

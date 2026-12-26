@@ -321,6 +321,16 @@ local SECTIONS = {
     emit = function(lines, context)
       append_prose(
         lines,
+        'Set monthly_usage = "codex" in setup (replace codex with a configured Agent) to opt in. Starting 1 February 2027, one interactive editor offers the previous UTC month once. Ignore the line or run :LouiselmReport there and choose No or Yes. Yes refreshes louiselm-usage index --all in the background (ten minutes maximum), then starts an ordinary background Session in your home directory. Normal Agent costs and permissions apply. Use :LouiselmSessionSwitch to read Usage YYYY-MM or answer requests.',
+        context
+      )
+      append_prose(
+        lines,
+        "The Agent needs louiselm-usage on PATH and the louiselm-usage and louiselm-usage-reflect skills. It reports refresh failures and gaps. Editors share private reports/monthly.sqlite3 under the LouiseLM state directory. It records offers, pending starts, the Agent name and up to three suggestions for next month. Interrupted starts retry with the same configured Agent. Once a child is ready, its work is never replayed automatically.",
+        context
+      )
+      append_prose(
+        lines,
         ":LouiselmUsage explores recorded usage without a live Session. Press f for joint filters (JSON object), g for grouping (JSON array), t for an inclusive/exclusive UTC range, and b to cycle UTC hour/day buckets. Dimensions are agent, provider, model, session and option:<recorded ID>; d browses recorded values and Enter applies one. Boolean false and string false remain distinct; JSON null matches an absent value.",
         context
       )

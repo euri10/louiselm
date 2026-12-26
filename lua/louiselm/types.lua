@@ -6,6 +6,7 @@
 ---@field context? louiselm.ConfigContext Project-context injection settings.
 ---@field keymaps? boolean Install LouiseLM's global default keymaps; false disables them.
 ---@field mcp? louiselm.ConfigMcp MCP servers supplied to ACP Agents; the Agent owns server connections and tools.
+---@field monthly_usage? string Configured Agent for an optional monthly usage report. Omit to disable. See :help louiselm-usage.
 ---@field phone_control? louiselm.ConfigPhoneControl Phone Session actions. Reading requires separate Read content approval.
 ---@field profile_file? string Absolute path to one private Markdown file of personal rules. Setup links it at supported Agents' native instruction paths. Omit to disable link creation. Existing links remain in effect.
 ---@field skills? louiselm.ConfigSkills Agent Skill discovery and injection settings.

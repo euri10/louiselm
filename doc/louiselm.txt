@@ -67,6 +67,21 @@ Setup ~                                                     *louiselm.setup()*
 ==============================================================================
 Usage history                                                 *louiselm-usage*
 
+  Set monthly_usage = "codex" in setup (replace codex with a configured Agent)
+  to opt in. Starting 1 February 2027, one interactive editor offers the
+  previous UTC month once. Ignore the line or run |:LouiselmReport| there and
+  choose No or Yes. Yes refreshes louiselm-usage index --all in the background
+  (ten minutes maximum), then starts an ordinary background Session in your
+  home directory. Normal Agent costs and permissions apply. Use
+  |:LouiselmSessionSwitch| to read Usage YYYY-MM or answer requests.
+
+  The Agent needs louiselm-usage on PATH and the louiselm-usage and
+  louiselm-usage-reflect skills. It reports refresh failures and gaps. Editors
+  share private reports/monthly.sqlite3 under the LouiseLM state directory. It
+  records offers, pending starts, the Agent name and up to three suggestions
+  for next month. Interrupted starts retry with the same configured Agent.
+  Once a child is ready, its work is never replayed automatically.
+
   |:LouiselmUsage| explores recorded usage without a live Session. Press f for
   joint filters (JSON object), g for grouping (JSON array), t for an
   inclusive/exclusive UTC range, and b to cycle UTC hour/day buckets.
@@ -633,6 +648,10 @@ Commands                                                   *louiselm-commands*
 :LouiselmRejectComparison                          *:LouiselmRejectComparison*
     Reject one selected comparison report
     Arguments: one required
+
+:LouiselmReport                                              *:LouiselmReport*
+    Answer this month's usage report offer
+    Arguments: none
 
 :LouiselmResume[!]                                           *:LouiselmResume*
     Recover the stopped Session or select a prior one; ! lists all workspaces
@@ -1495,6 +1514,12 @@ mcp.servers.<name>.type                *louiselm-config-mcp-servers-name-type*
 mcp.servers.<name>.url                  *louiselm-config-mcp-servers-name-url*
     Type: string
     Description: Required for http: absolute HTTP(S) Streamable HTTP endpoint.
+
+------------------------------------------------------------------------------
+monthly_usage                                  *louiselm-config-monthly-usage*
+    Type: string
+    Description: Configured Agent for an optional monthly usage report. Omit
+    to disable. See :help louiselm-usage.
 
 ------------------------------------------------------------------------------
 phone_control                                  *louiselm-config-phone-control*
