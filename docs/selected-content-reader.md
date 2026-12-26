@@ -1,187 +1,23 @@
 # Explicit selected-content reader
 
-`api:read_selected_content(job, callback)` answers one explicit question in a
-distinct headless Session using complete caller-selected line snapshots. It
-never opens their paths or discovers additional files. No main Auto setting is
-required. The maintained `acp-llm-adapter` must be rebuilt with the new contract;
-unsupported runtimes fail before content is sent. Plan mode permits independent
-reads and is insufficient. Ordinary Agent approval policies remain unchanged.
+Leave `agents.<name>.reader` unset to keep ordinary reads without a Reader
+control. To ask one question about a line snapshot, use the headless API
+below. Neither path requires Auto.
 
-```lua
-local reader, err = api:read_selected_content({
-  scope = {
-    workload = { kind = "reader", id = "status-summary" },
-    baseline = baseline_route,
-    candidate = reader_route,
-    policy_revision = "reader-policy-1",
-  },
-  parent_turn_id = parent_admission_id,
-  parent_allowance_ms = 30000,
-  question = "What status does this selected source report?",
-  sources = {
-    { id = "status", path = "status.txt", first_line = 10,
-      lines = { "Idle" }, provenance = "operator-selected snapshot" },
-  },
-}, function(result, failure)
-  if failure then return end -- stable code and payload-free message
-  -- result.answer, references and missing_context are bounded.
-end)
--- reader:dispose() cancels; api:dispose() also disposes owned jobs.
-```
-
-Routes are complete `ComparisonRoute` records: configured Agent, resolved
-Provider, advertised Model and Model option ID, plus the complete supported
-option tuple. The exact pair, reader workload and policy revision require a
-current durable qualification approval. The candidate is the worker. Every
-option is confirmed through ACP before dispatch; the complete tuple and
-resolved Provider must match. Approval is revalidated after configuration.
-This production API infers no experimental trial authority from a caller flag,
-feedback or an unapproved comparison. Separate trial authorization and
-qualification must precede use of an unqualified route.
-
-Optional closed `limits` defaults to:
-
-```lua
-{ version = 1, input_bytes = 131072, output_bytes = 65536,
-  max_tokens = 4096, timeout_ms = 30000 }
-```
-
-Positive integer limits can be narrowed within those byte/time ceilings;
-output tokens have a maximum of 8192. The input limit includes the entire
-encoded instruction, question and snapshots. Oversized input is refused rather
-than truncated. Questions have a 4096-byte ceiling; at most 16 sources have
-unique IDs, display paths, positive first-line numbers, dense individual-line
-arrays and explicit provenance. The caller owns its remaining parent allowance;
-the whole job, including qualification/startup, cannot outlive its local timeout
-or that allowance. This bounds local latency, not Provider-side billing, and is
-not a hard real-time scheduling guarantee.
-
-The adapter advertises version 1 under
-`agentCapabilities._meta["io.github.euri10.louiselm.selectedContent"]`.
-LouiseLM sends exact limits in `session/new._meta` under the same key and
-requires an exact acknowledgement before sending content. The immutable
-Session contract permits one prompt attempt and one Model request, with no
-advertised or executable tools, MCP servers, or additional directories.
-Mode/option changes cannot grant tools or remove the output-token ceiling.
-A tool delta, combined answer/thought overflow, or streaming deadline ends the
-attempt without a follow-up request. This is confinement in the maintained
-tool harness, not kernel containment of an arbitrary executable.
-
-The worker returns closed JSON with `answer`, `references` and `missing_context`.
-Each reference names a selected `source_id` and inclusive first/last line.
-LouiseLM validates membership and attaches the selected path, provenance and
-SHA-256 of the complete selected lines joined with newline bytes. At most 64
-references and 16 bounded missing-context descriptions are accepted. Valid
-references establish provenance, not semantic truth; missing evidence remains
-missing. Non-JSON, extra fields and forged references are refused. Thoughts
-count against output limits but are not answers.
-
-Results also include worker/parent admission IDs, qualification report/revision,
-confirmed Agent/Provider/Model/options and observed usage. Ordinary recording
-preserves helper correlation even if the parent never dispatches. Default
-LouiseLM recording contains no question, snapshot, answer, thought or tool
-content. Adapter helpers persist no raw history or source-derived title;
-explicit protocol logging follows the existing logging policy. Missing usage
-remains unknown, and cancellation is not evidence of zero billing.
-
-Caller/API disposal releases the owned timer and worker, settling once. Late
-callbacks cannot revive it; cleanup failure prevents success and remains
-visible on repeated reader disposal. Main Model, pin, history and permissions
-are untouched. The explicit API never retries.
-
-`tests/routing/reader_spec.lua` exercises the actual headless consumer with
-asynchronous ACP doubles; the adapter's `selected_content` tests exercise actual
-turn and registry boundaries with a fake Provider. Full suites, static analysis
-and generated docs checks remain required. These offline gates neither certify
-paid Model quality nor authorize a live paid call or Provider disclosure.
-
-## Adapter interception
-
-Only the maintained Linux ACP v1 adapter's advertised
-`io.github.euri10.louiselm.bulkRead` version 4 contract can intercept a
-local `read_file` before Model consumption. Older adapters stay direct.
-The tool-less worker still uses `selectedContent` version 1. The parent admission owns the
-extension request and checks the exact Session and turn IDs, selected path
-and question. The route and comparison scope come from the editor. A fresh
-comparison must match the effective main tuple and worker tuple and pass
-the automatic economics checks. The helper receives the real path,
-complete normalized read and bounded question. LouiseLM attaches no chat
-history. The adapter receives numbered references
-and inserts its own resolved path. The question and response remain part of
-ordinary main tool history.
-
-Explicit ranges, required instructions and their references, reads with no
-question, editor filesystem reads, shell, MCP and unadvertised runtimes stay
-direct. ACP notifications alone provide no interception. Shared-process and helper Sessions cannot acquire this bridge.
-
-Each parent counts jobs started, including qualification and interrupted
-attempts. A worker gets one attempt. Matching failed jobs stay direct for
-the rest of that turn. The in-memory key covers the exact approved path,
-read extent, normalized snapshot and question. It grants no filesystem authority. Another
-turn starts fresh. A busy worker, exhausted request cap, deadline, lost
-allowance, missing context, empty evidence or invalid response falls back
-without replaying the parent. See `session:inspect().reader_outcome` for the
-parent and available helper admission IDs, adapter `job_id`, job count,
-duration and reason. Each adapter request carries a fresh job ID. A repeated
-ID cannot start a second worker. The adapter reports its final source check
-with that ID so a delayed rejection cannot invalidate a later answer.
-A cancelled job can still incur charges. Unobserved usage stays unknown.
-
-The private turn database retains ordered `reader_events` for each parent
-`turn_id`. Each row records a decision, the configured route, workload,
-policy revision and limits. Worker completion includes elapsed time and
-the approval revision when known. A subsequent `answered` or source refusal
-records the adapter disposition for the same job. Only the worker outcome
-links to the helper admission. Use that `helper_turn_id` to look up the
-confirmed tuple in `turns` and observed usage and cost in `turn_events`.
-Count each helper turn once. The Reader rows omit paths, question, content,
-answers and billing amounts.
-
-### Complete file analysis
-
-For a 2,000-line report, the main Agent can request
-`read_file({"path":"reports/run.log","question":"Which failures recur?","whole_file":true})`.
-Only this explicit flag with a valid question and no range permits analysis
-beyond the ordinary window. A question alone can delegate only a complete
-read below 200 lines that fits the direct character limit. Omitting both
-`line` and `limit` never widens the read by itself.
-
-The adapter normalizes LF and CRLF lines and sends one complete snapshot.
-Line 2000 remains line 2000. The encoded question, instructions, path,
-provenance and lines must all fit the configured input cap. No prefix is
-submitted on overflow. A checked answer and references replace the tool
-result before the next main Model request.
-
-After waiting, the adapter reopens the original file and checks its identity
-and complete normalized contents, including lines past 200. Changed content
-discards the answer. Changed identity or lost access fails the read. On
-failure or refusal the main Model gets at most the ordinary 200 lines and
-65,536 characters. An incomplete whole-file result starts with
-`[Incomplete read. Request targeted lines with line and limit.]`.
-For example, request `line = 1995, limit = 6` to inspect the end directly.
+**Enabling automatic Reader grants standing permission** to send each
+eligible file's current content, real path and Agent-authored question
+to the configured worker Provider without another prompt. Questions may
+quote private conversations. Permission covers later edits and new files at
+any depth under an allowed directory. Existing tool permissions and
+auto-approval still apply.
 
 ## Enable automatic reading
 
-Leave `agents.<name>.reader` unset for ordinary direct reads with no Reader
-control. A configured reader starts off unless `enabled = true`. Enabling it
-grants standing permission to send each eligible file's **current contents,
-real path and main Agent-authored question** to the specified worker Provider
-without another prompt. The question can quote private conversation text.
-Existing tool permissions, including auto-approval, still apply.
-
-Each submission must also identify the approved work. A trusted headless
-caller can pass the exact `reader.workload` as prompt metadata. In Chat,
-select exactly one Skill whose name the operator bound with `reader.skill`.
-Omit that field to allow only explicit workload IDs. If a caller supplies
-both selectors, both must match. A queued prompt carries its own selection.
-Slash commands bypass staged Skills. Prompt text, phase, tool arguments,
-main Auto selection and earlier turns grant no access.
-
-Here is an example field inside the main Agent definition. Replace the sample
-route with one configured Agent and its complete advertised option tuple.
-Approve the comparison for this workload and policy revision with comparable
-economics as described in [routing qualification](routing-qualification.md).
-Neither the toggle nor an approval alone permits a worker call.
+Start with Reader off. Choose files and exclusions before enabling it.
+Inside the main Agent, configure a worker with its complete advertised
+option tuple. Obtain [comparison approval](routing-qualification.md)
+for this reader workload, both routes and policy revision with comparable
+economics. Neither approval nor the switch alone authorizes a call.
 
 ```lua
 reader = {
@@ -208,71 +44,211 @@ reader = {
 },
 ```
 
-For example, select the `investigate-ci` Skill in Chat and ask about common
-test failures. The headless equivalent is
+### Limit what can leave
+
+- Choose 1–64 files (`paths`) and trees (`directories`) in total. The rule
+  grants no filesystem access and lists no directories. Only the file
+  actually read qualifies. `reports-old/run.log` falls outside `reports`.
+- Put sensitive material and every required reference in `exclude` before
+  adding files. Up to 64 exclusions cover each named path and descendants,
+  overriding exact and narrower allows. Leave uncertain trees out.
+  AGENTS.md, CLAUDE.md, GEMINI.md and SKILL.md always stay direct regardless
+  of case. Declare other required reading yourself.
+- Use canonical absolute paths unique per list, at most 512 bytes each.
+  Exclude by real target. Omit root, trailing slashes, repeated separators,
+  dot segments, control characters and globs. The adapter checks the open
+  file. LouiseLM rechecks the resolved path. Aliases, multiple hard links
+  and unverifiable identities stay direct.
+- Choose `min_bytes` from 1–131072, within the input limit, and `requests`
+  from 1–64 jobs per parent. Allow room for the question and encoded envelope.
+  Automatic routes default `limits.version` to 1 and `limits.timeout_ms`
+  to 30000. Supply all three size limits.
+
+| Limit | Inclusive range |
+| --- | --- |
+| `input_bytes` for the whole encoded prompt | 1–131072 |
+| `output_bytes` for answer and thought together | 1–65536 |
+| `max_tokens` for output | 1–8192 |
+| `timeout_ms` per job | 1–30000 |
+
+### Authorize a submission
+
+The Session starts off unless `enabled = true`. Use **Reader** in
+`:LouiselmSessionOptions`, or call `session:set_reader(true)` or
+`session:set_reader(false)` and check the returned boolean and optional error.
+Chat requires idle for enabling and other option changes. The switch leaves
+the main Model, effort, Auto or pin and permission mode unchanged.
+
+Mark each submission separately. In Chat select exactly one Skill bound
+by `reader.skill`, here `investigate-ci`. A trusted headless caller can pass
+the exact `reader.workload` instead, as in
 `session:prompt("Investigate CI", nil, { workload = "ci-failures" })`.
-With Reader enabled, a successful complete read of a new `reports/run.log` with
-the question “Which failures have the same cause?” can reach the approved
-worker even with a pinned main Model. Repeat the same read and question
-on an unmarked follow-up and the main Model gets the ordinary direct read.
-Check `session:inspect().reader_outcome` for `direct` with reason
-`workload_unmatched` and zero attempts. A change to the main options
-invalidates the comparison for the turn and stops pending work.
+Omit `reader.skill` to allow explicit workload IDs alone. If both selectors
+are supplied, both must match. Queued prompts keep their own selection.
+Slash commands bypass staged Skills. Prompt text, phase, tool arguments,
+Auto and previous turns grant no access.
 
-Use `paths` for individual files, `directories` for trees, or both. Select
-1–64 entries in total. **Standing approval covers later edits and new files
-at any depth.** It never lists a directory or changes filesystem permissions.
-In this example `reports-old/run.log` is outside the tree. Each matching
-submission can delegate only the file actually read.
+A matching read can reach the worker even with a pinned main Model.
+An unmarked follow-up stays `direct` with `workload_unmatched` and zero
+attempts. Changing main options invalidates the comparison and stops
+pending work. A different pair needs its own approval.
 
-Put sensitive material and **every required reference** in `exclude` (up to
-64 files or trees). An exclusion covers the named path and all descendants,
-even inside a narrower allow or on an exact file allow. For example, the
-main Model still gets `docs/agent-testing.md` through ordinary permitted reads.
-AGENTS.md, CLAUDE.md, GEMINI.md and SKILL.md always stay direct regardless
-of case. Only the operator can declare other required reading. Update the
-rule before adding new required or sensitive material to an approved tree.
-Leave uncertain trees out of scope.
+**Turn Reader off during a turn to cancel immediately**, even during startup.
+Sent data and charges cannot be recalled. The attempt counts. An active
+parent gets one ordinary direct read with the usual permission, source
+and output checks. Expect `fallback` with reason `disabled`. Cancelling or
+disposing the parent stops the pending read without fallback. Late replies
+have no effect. Re-enabling requires a later qualifying submission.
 
-Use unique canonical absolute paths within each list, up to 512 bytes each.
-Omit trailing slashes, the filesystem root, repeated separators, dot segments,
-control characters and globs. Use the real target name for exclusions.
-The adapter checks the opened file and LouiseLM rechecks the resolved path
-against the rule for that turn. Aliases, multiple hard links and unverifiable
-identities stay direct. A line range, a missing question or an unlisted file
-also stays direct. Questions
-are limited to 4096 bytes. Select a minimum read size of 1–131072 bytes and
-1–64 jobs per parent turn. Allow room for the question and encoded envelope
-in the input cap (1–131072 bytes). Answer and thought share 1–65536 bytes.
-The output token cap is 1–8192. Each job gets one attempt and defaults to
-30 seconds. Set `limits.timeout_ms` from 1 to 30000 to shorten that deadline.
-The only supported `limits.version` is 1.
+## Adapter interception
 
-Use **Reader** in `:LouiselmSessionOptions`, or call `session:set_reader(true)`
-or `session:set_reader(false)` and check the returned boolean and optional
-error. The choice belongs to the Session. In Chat you can turn Reader off
-during a turn. Enabling it and changing other options require an idle Chat.
-The main Model, effort, Auto or pinned selection and permission mode stay
-unchanged. A different main pair needs its own matching approval.
+Only the maintained Linux ACP v1 adapter's advertised
+`io.github.euri10.louiselm.bulkRead` version 4 can intercept a local
+`read_file` before Model consumption. Notifications alone cannot.
+Older runtimes, shared processes, helpers, editor filesystem reads, shell,
+MCP, explicit ranges, missing questions and unlisted files stay direct.
 
-**Reader off cancels the active job immediately**, including during startup.
-It cannot retract data already sent or reverse Provider charges. The attempt
-still counts. An active parent receives one ordinary direct-read fallback
-with the usual permission, source and output checks. Look for `fallback`
-with reason `disabled` in `session:inspect().reader_outcome`. Cancelling or
-disposing the parent stops the pending read without a fallback. Late worker
-replies cannot change the result. Re-enabling applies only to a later
-submission that independently qualifies.
+The editor supplies the route and scope. Check the exact Session and turn,
+path, question (up to 4096 bytes) and effective main and worker tuples.
+Each request needs a fresh 32-character lowercase hexadecimal `job_id`.
+A repeat cannot start a second worker. The adapter reports the final source
+check with that ID so a delayed rejection cannot invalidate a later answer.
+The helper receives a complete normalized snapshot without chat history.
+The adapter receives numbered references and inserts its resolved path.
+The question and result remain in ordinary main tool history.
 
-The Chat header and `session:inspect().reader` show the configured route,
-caps, status and standing scope counts (`scope.files`, `scope.directories`,
-`scope.exclusions`). “v1 verified” confirms the main ACP v1 adapter handshake only.
-Direct read reasons include `excluded`, `instruction`, `outside_scope`,
-`unverified_path`, `ordinary_read` (including targeted reads), `client_read`
-and `read_size`.
-Every helper must separately acknowledge the tool-less contract. A completed
-answer shows the approved route for that job. Unsupported Sessions stay
-direct. Watch `reader_changed` for running, completed, cancelled or fallback
-outcomes. For example, `unqualified` means no matching approval and
-`source_changed` means the adapter discarded a stale answer. The event omits
-source names, contents and questions.
+Each parent counts jobs started, including qualification and interrupted
+attempts. A worker gets one attempt. Matching failures stay direct for
+the turn, keyed by approved path, extent, normalized snapshot and question.
+The key grants no filesystem authority. A new turn starts fresh. Busy worker,
+exhausted request cap, deadline, lost allowance, missing context, empty
+evidence or invalid response causes fallback without replaying the parent.
+
+### Complete file analysis
+
+For a 2,000-line report, request
+`read_file({"path":"reports/run.log","question":"Which failures recur?","whole_file":true})`.
+Only this flag with a valid question and no range permits analysis beyond
+the ordinary window. A question alone requires a complete read below 200
+lines and within 65,536 characters. Omitting `line` and `limit` never widens it.
+
+The adapter normalizes LF and CRLF, preserving line numbers. The complete
+encoded request, including path, provenance and instructions, must fit.
+Overflow sends no prefix. Before the next main Model request, the adapter
+reopens the original file and checks identity and all normalized content,
+including lines past 200. Changed identity or lost access fails the read.
+Changed content discards the answer. Otherwise a checked answer and
+references replace the tool result.
+
+On refusal or failure the main Model gets at most 200 lines and 65,536
+characters. Incomplete whole-file results start with
+`[Incomplete read. Request targeted lines with line and limit.]`.
+Request `line = 1995, limit = 6` to inspect the end directly.
+
+### Inspect a decision
+
+The header shows a short indicator when space permits. Use
+`:LouiselmSessionOptions` or `session:inspect().reader` for route, caps, status
+and counts (`scope.files`, `scope.directories`, `scope.exclusions`).
+“v1 verified” confirms only the main adapter handshake. Each helper must
+acknowledge its own tool-less contract. A completed answer shows the approved
+route. Unsupported Sessions stay direct.
+
+Watch `reader_changed` for running, completed, cancelled or fallback outcomes.
+The event omits source names, content and questions. Check
+`session:inspect().reader_outcome` for available parent, helper and job IDs,
+count, duration and reason. Direct reasons include `excluded`, `instruction`,
+`outside_scope`, `unverified_path`, `ordinary_read` (including targeted reads),
+`client_read` and `read_size`. Missing approval gives `unqualified`.
+A stale answer can give `source_changed`.
+
+The private database orders `reader_events` per parent `turn_id`. Rows
+record route, workload, policy revision, decision and limits. Completion
+includes elapsed time and approval revision when known. A later `answered`
+or refusal records the adapter disposition. Running and cancellation rows
+can already carry the helper ID. Count distinct `helper_turn_id` values.
+Join to `turns` for confirmed options and `turn_events` for usage and cost.
+Reader rows omit paths, questions, content, answers and billing amounts.
+
+## One headless question
+
+`api:read_selected_content(job, callback)` starts a distinct Session with
+complete caller-selected snapshots. It never opens their paths or discovers
+files. For each `ComparisonRoute`, supply Agent, resolved Provider, Model,
+Model option ID and complete supported options. The candidate is the worker.
+A current exact reader approval is required. Feedback or a caller flag
+cannot authorize a trial. Obtain separate trial authority and qualification
+before using an unqualified route.
+
+```lua
+local reader, err = api:read_selected_content({
+  scope = {
+    workload = { kind = "reader", id = "status-summary" },
+    baseline = baseline_route,
+    candidate = reader_route,
+    policy_revision = "reader-policy-1",
+  },
+  parent_turn_id = parent_admission_id,
+  parent_allowance_ms = 30000,
+  question = "What status does this selected source report?",
+  sources = {
+    { id = "status", path = "status.txt", first_line = 10,
+      lines = { "Idle" }, provenance = "operator-selected snapshot" },
+  },
+}, function(result, failure)
+  if failure then return end -- stable code and payload-free message
+  -- result.answer, references and missing_context are bounded.
+end)
+-- reader:dispose() cancels; api:dispose() also disposes owned jobs.
+```
+
+Omit `limits` for these defaults. If supplied, include exactly all five fields.
+Use positive integers within the table above and version 1.
+
+```lua
+{ version = 1, input_bytes = 131072, output_bytes = 65536,
+  max_tokens = 4096, timeout_ms = 30000 }
+```
+
+The timeout includes qualification and startup. It cannot exceed the caller's
+remaining `parent_allowance_ms`. This bounds local waiting subject to editor
+scheduling. Provider charges may continue. Keep the question within 4096 bytes
+and parent ID within 256. Supply 1–16 sources with unique IDs (128 bytes),
+display paths (512 bytes), provenance (1024 bytes), positive first lines
+and dense nonempty arrays of individual lines. No embedded CR, LF or NUL.
+The full encoded instruction, question and snapshots must fit without truncation.
+
+### Worker contract
+
+Require the maintained `acp-llm-adapter` version 1 advertisement under
+`agentCapabilities._meta["io.github.euri10.louiselm.selectedContent"]`.
+Send exact limits in `session/new._meta` under the same key. Require exact
+acknowledgement, confirm every option and Provider through ACP, then recheck
+approval before sending content. Unsupported runtimes fail before disclosure.
+
+The immutable contract permits one prompt attempt and one Model request.
+No tools, MCP servers or additional directories are available. Option and
+mode changes cannot grant tools or remove the token cap. A tool delta,
+combined byte overflow or streaming deadline ends the attempt without retry.
+Plan mode alone permits independent reads. These limits depend on the
+maintained tool harness and cannot confine arbitrary executables.
+
+Require closed JSON with `answer`, `references` and `missing_context`.
+Reject malformed JSON, extra fields and forged references. Allow 64 references
+to selected `source_id` values with inclusive line bounds and 16 missing-context
+descriptions of up to 2048 bytes each. Thoughts count toward limits but never
+supply the answer. LouiseLM attaches the selected path, provenance and SHA-256
+of all selected lines joined with newline bytes. Validation establishes
+membership only. It cannot verify truth or fill gaps.
+
+Results include helper and parent admission IDs, approval report and revision,
+confirmed route and observed usage. Correlation survives absent parent dispatch.
+Default recording omits questions, sources, answers, thoughts and tool content.
+Adapter helpers persist no raw history or source-derived title. Explicit
+protocol logging still follows its own policy. Missing usage stays unknown.
+
+Caller or API disposal releases the timer and worker and settles once. Late
+callbacks cannot revive work. Cleanup failure prevents success and remains
+visible on repeated disposal. The main Model, pin, history and permissions
+stay unchanged. Offline checks in `tests/routing/reader_spec.lua` and adapter
+`selected_content` tests cannot certify quality or authorize paid disclosure.
