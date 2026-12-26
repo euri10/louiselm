@@ -183,13 +183,11 @@
     </plurals>
     <string name="phone_no_sessions">No open Sessions</string>
     <string name="phone_session_row">%1$s\n%2$s · %3$s · %4$s</string>
-    <string name="phone_card_permission">Permission needed</string>
     <string name="phone_card_unread">Unread answer</string>
-    <string name="phone_card_working">Working</string>
-    <string name="phone_card_idle">Idle</string>
     <string name="phone_card_no_id">%1$s · ID unavailable</string>
     <string name="phone_card_description">%1$s, %2$s, %3$s, %4$s</string>
     <string name="phone_card_position">%1$s, %2$d of %3$d</string>
+    <string name="phone_card_local_id">%1$s · %2$s</string>
     <string name="phone_card_short_id">%1$s…%2$s</string>
     <string name="phone_card_copy_name">Copy Session name, %1$s</string>
     <string name="phone_card_copy_id">Copy Session ID, %1$s</string>
@@ -236,13 +234,11 @@
     <string name="phone_question_unavailable">This question cannot be answered from the phone.</string>
     <string name="phone_history_heading">Conversation history</string>
     <string name="phone_state_starting">Starting</string>
-    <string name="phone_state_ready">Ready</string>
-    <string name="phone_state_admitting">Checking admission</string>
-    <string name="phone_state_configuring">Configuring</string>
+    <string name="phone_state_ready">Your turn</string>
     <string name="phone_state_preparing">Preparing</string>
-    <string name="phone_state_prompting">Sending instruction</string>
-    <string name="phone_state_running">Running</string>
-    <string name="phone_state_waiting_permission">Waiting for permission</string>
+    <string name="phone_state_responding">Model responding</string>
+    <string name="phone_tool_running">Running</string>
+    <string name="phone_state_waiting_permission">Permission needed</string>
     <string name="phone_state_cancelling">Stopping</string>
     <string name="phone_state_error">Error</string>
     <string name="phone_incomplete">This conversation history is incomplete.</string>

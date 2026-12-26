@@ -89,7 +89,7 @@ class PhoneControlDiscoveryReplyTest {
         val reply = parse(text) as PhoneControlReply.SessionList
         assertEquals(1L, reply.listRevision)
         assertEquals(PhoneControlSessionSummary(subject, "same 🌿", "codex", "/work", "ready", false,
-            false, "codex/prior-acp", "aa".repeat(16), "usage_limit"), reply.sessions.single())
+            false, "codex/prior-acp", "aa".repeat(16), "usage_limit", "session-5"), reply.sessions.single())
         val malformed = PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED)
         val unsupported = PhoneControlReply.Failure(PhoneControlOutcome.UNSUPPORTED)
         assertFalse(reply.unchecked)
@@ -116,6 +116,7 @@ class PhoneControlDiscoveryReplyTest {
         assertEquals(malformed, parse(JSONObject(text).put("sessions", JSONArray().put(row).put(row)).toString()))
         for ((key, value) in listOf(
             "status" to "disposing", "name" to "é".repeat(257), "name_truncated" to true, "preview" to "text",
+            "local_id" to "session-0", "local_id" to "private name", "local_id" to JSONObject.NULL,
             "session_id" to "other/id", "session_id" to "codex/", "session_id" to "codex/" + "x".repeat(8187),
             "unread_turn_id" to "00".repeat(16), "unread_turn_id" to "AA".repeat(16),
             "failure" to JSONObject.NULL, "session_id" to JSONObject.NULL, "unread_turn_id" to JSONObject.NULL,
@@ -124,7 +125,7 @@ class PhoneControlDiscoveryReplyTest {
             bad.getJSONArray("sessions").getJSONObject(0).put(key, value)
             assertEquals(key, malformed, parse(bad.toString()))
         }
-        for (key in listOf("failure", "session_id", "unread_turn_id")) row.remove(key)
+        for (key in listOf("failure", "local_id", "session_id", "unread_turn_id")) row.remove(key)
         row.put("status", "disposing")
         page.put("next_after", subject)
         assertEquals(subject, (parse(page.toString()) as PhoneControlReply.SessionList).nextAfter)

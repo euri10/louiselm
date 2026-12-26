@@ -35,6 +35,19 @@ private fun shortId(id: String, agent: String, context: Context): String {
         id.substring(0, id.offsetByCodePoints(start, 7)), id.substring(id.offsetByCodePoints(id.length, -6)))
 }
 
+/** Beside session-5 only the end of the ID fits. It also differs most between Sessions. */
+private fun PhoneControlSessionSummary.shownId(context: Context): String {
+    val local = localId ?: return sessionId?.let { shortId(it, agent, context) }
+        ?: context.getString(R.string.phone_card_no_id, agent)
+    val id = sessionId ?: return context.getString(R.string.phone_card_local_id, local,
+        context.getString(R.string.phone_card_no_id, agent))
+    val start = agent.length + 1
+    val tail = if (id.codePointCount(start, id.length) <= 6) id
+        else context.getString(R.string.phone_card_short_id, id.substring(0, start),
+            id.substring(id.offsetByCodePoints(id.length, -6)))
+    return context.getString(R.string.phone_card_local_id, local, tail)
+}
+
 /** One live target for the lifetime of this view, including moves during a gesture. */
 @SuppressLint("ViewConstructor") // Created only in code. A card requires an immutable target and a live read guard.
 internal class PhoneSessionCard(
@@ -117,18 +130,16 @@ internal class PhoneSessionCard(
         check(row.target == target)
         val summary = row.summary
         val title = summary.name.ifEmpty { context.getString(R.string.phone_voice_unnamed_session) }
-        val displayId = summary.sessionId?.let { shortId(it, summary.agent, context) }
-            ?: context.getString(R.string.phone_card_no_id, summary.agent)
+        val displayId = summary.shownId(context)
         val (colour, icon, status) = when (row.priority) {
             SessionPriority.ERROR -> Triple(CardColour.RED, R.drawable.ic_session_error,
                 if (summary.failure == "usage_limit") R.string.phone_session_limit else R.string.phone_state_error)
-            SessionPriority.PERMISSION -> Triple(CardColour.YELLOW, R.drawable.ic_session_key, R.string.phone_card_permission)
+            SessionPriority.PERMISSION -> Triple(CardColour.YELLOW, R.drawable.ic_session_key, null)
             SessionPriority.UNREAD -> Triple(CardColour.YELLOW, R.drawable.ic_session_unread, R.string.phone_card_unread)
             SessionPriority.WARNING -> Triple(CardColour.YELLOW, R.drawable.ic_session_warning,
                 if (summary.failure == "warning") R.string.phone_session_warning else null)
-            SessionPriority.WORKING -> Triple(CardColour.BLUE, R.drawable.ic_session_working,
-                if (summary.status == "running") R.string.phone_card_working else null)
-            SessionPriority.IDLE -> Triple(CardColour.GREEN, R.drawable.ic_session_idle, R.string.phone_card_idle)
+            SessionPriority.WORKING -> Triple(CardColour.BLUE, R.drawable.ic_session_working, null)
+            SessionPriority.IDLE -> Triple(CardColour.GREEN, R.drawable.ic_session_idle, null)
         }
         val text = status?.let { context.getString(it) } ?: state
         val description = context.getString(R.string.phone_card_description, text, title, summary.project, displayId)

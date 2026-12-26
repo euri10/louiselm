@@ -33,9 +33,19 @@ struct SessionSummary {
     status: String,
     truncated: bool,
     name_truncated: bool,
+    local_id: Option<String>,
     session_id: Option<String>,
     unread_turn_id: Option<String>,
     failure: Option<String>,
+}
+
+/// The editor's own short name, such as session-5. It repeats across editors and restarts.
+fn valid_local_id(id: &str) -> bool {
+    id.strip_prefix("session-").is_some_and(|number| {
+        (1..=6).contains(&number.len())
+            && !number.starts_with('0')
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 fn valid_summary(row: &SessionSummary) -> bool {
@@ -45,6 +55,7 @@ fn valid_summary(row: &SessionSummary) -> bool {
         && [&row.name, &row.agent, &row.project]
             .into_iter()
             .all(|value| valid_string(value) && value.len() <= 512)
+        && row.local_id.as_deref().is_none_or(valid_local_id)
         && row.session_id.as_ref().is_none_or(|id| {
             valid_string(id)
                 && id
@@ -178,6 +189,12 @@ mod tests {
             assert_eq!(validate(&bad), refused, "{field}");
         }
         for (field, value) in [
+            ("local_id", json!("session-0")),
+            ("local_id", json!("session-05")),
+            ("local_id", json!("session-1234567")),
+            ("local_id", json!("session-5 ")),
+            ("local_id", json!("private name")),
+            ("local_id", Value::Null),
             ("session_id", json!("other/id")),
             ("session_id", json!("codex/")),
             ("session_id", json!(format!("codex/{}", "x".repeat(8187)))),
@@ -199,7 +216,7 @@ mod tests {
         }
         let mut bare = page.clone();
         let row = bare["sessions"][0].as_object_mut().unwrap();
-        for field in ["session_id", "unread_turn_id", "failure"] {
+        for field in ["local_id", "session_id", "unread_turn_id", "failure"] {
             row.remove(field);
         }
         row.insert("status".into(), json!("disposing"));

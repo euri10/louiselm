@@ -89,6 +89,7 @@ internal data class PhoneControlSessionSummary(
     val subjectId: String, val name: String, val agent: String, val project: String,
     val status: String, val truncated: Boolean, val nameTruncated: Boolean,
     val sessionId: String? = null, val unreadTurnId: String? = null, val failure: String? = null,
+    val localId: String? = null,
 )
 
 internal data class PhoneSelectionProject(val id: String, val path: String)
@@ -352,7 +353,7 @@ internal fun readWireObject(bytes: ByteArray): Map<String, Any> {
 }
 
 private fun parseSessionSummary(row: Map<String, Any>): PhoneControlSessionSummary {
-    val optional = setOf("session_id", "unread_turn_id", "failure")
+    val optional = setOf("local_id", "session_id", "unread_turn_id", "failure")
     require(row.keys - optional == setOf("subject_id", "name", "agent", "project", "status", "truncated", "name_truncated"))
     val subject = row.wireHex("subject_id", 16).also { require(it != "00".repeat(16)) }
     val name = row.wireString("name", 512)
@@ -364,6 +365,9 @@ private fun parseSessionSummary(row: Map<String, Any>): PhoneControlSessionSumma
     val truncated = row.wireBoolean("truncated")
     val nameTruncated = row.wireBoolean("name_truncated")
     require(!nameTruncated || truncated)
+    val localId = row["local_id"]?.let {
+        row.wireString("local_id").also { require(it.matches(Regex("session-[1-9][0-9]{0,5}"))) }
+    }
     val sessionId = row["session_id"]?.let {
         row.wireString("session_id").also { require(it.startsWith("$agent/") && it.length > agent.length + 1) }
     }
@@ -373,7 +377,7 @@ private fun parseSessionSummary(row: Map<String, Any>): PhoneControlSessionSumma
     val failure = row["failure"]?.let {
         row.wireString("failure").also { if (it !in setOf("error", "usage_limit", "warning")) throw UnsupportedReply() }
     }
-    return PhoneControlSessionSummary(subject, name, agent, project, status, truncated, nameTruncated, sessionId, unread, failure)
+    return PhoneControlSessionSummary(subject, name, agent, project, status, truncated, nameTruncated, sessionId, unread, failure, localId)
 }
 
 /** Also check the rendered window, since pagination can remove an entry after decoding. */

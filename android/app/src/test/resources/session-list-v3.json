@@ -14,6 +14,7 @@
     "status": "ready",
     "truncated": false,
     "name_truncated": false,
+    "local_id": "session-5",
     "session_id": "codex/prior-acp",
     "unread_turn_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "failure": "usage_limit"

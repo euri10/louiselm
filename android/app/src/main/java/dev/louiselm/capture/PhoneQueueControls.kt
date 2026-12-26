@@ -110,6 +110,7 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
             if (page.operateSessions && queueTarget != null) section.addView(Button(activity).apply {
                 isAllCaps = false
                 text = activity.getString(R.string.phone_queue_continue)
+                pill(outline = true)
                 tag = R.string.phone_queue_manage
                 setOnClickListener { mutateQueue(8, queueTarget, queue.revision) }
             })

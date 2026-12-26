@@ -320,7 +320,7 @@ T["aligns corresponding options advertised with different Agent ids"] = function
   end
   MiniTest.expect.equality(cells(rows[1]), {
     "session-1",
-    "ready",
+    "Your turn",
     "claude",
     "Effort=Xhigh",
     "Fast mode=Off",
@@ -329,7 +329,7 @@ T["aligns corresponding options advertised with different Agent ids"] = function
   })
   MiniTest.expect.equality(cells(rows[2]), {
     "session-2",
-    "ready",
+    "Your turn",
     "codex",
     "Reasoning effort=Xhigh",
     "Fast mode=Off",
@@ -381,15 +381,15 @@ T["colors the picker status cell with the winbar group for the same Session"] = 
     MiniTest.expect.equality(text, labels[index])
   end
   MiniTest.expect.equality(groups, {
-    { "ready", "LouiselmStatusReady" },
-    { "ready", "LouiselmStatusWarning" },
-    { "prompting", "LouiselmStatusActive" },
-    { "error", "LouiselmStatusError" },
+    { "Your turn", "LouiselmStatusReady" },
+    { "Unread answer", "LouiselmStatusWarning" },
+    { "Model responding", "LouiselmStatusActive" },
+    { "Error", "LouiselmStatusError" },
   })
 
   unseen.unread_turn_id = nil
   local _, plain = Status.session_labels({ unseen })
-  MiniTest.expect.equality(plain[1][2], { "ready", "LouiselmStatusReady" })
+  MiniTest.expect.equality(plain[1][2], { "Your turn", "LouiselmStatusReady" })
 end
 
 T["reported errors outrank unread and remain pinned, warnings are never red"] = function()

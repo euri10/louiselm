@@ -4,6 +4,7 @@
 local nvim = vim
 local Apply = require("louiselm.ui.diff.apply")
 local DiffBuffer = require("louiselm.ui.diff.buffer")
+local Status = require("louiselm.ui.chat.status")
 
 local M = {}
 
@@ -33,6 +34,7 @@ local M = {}
 ---@field agent string Configured agent name
 ---@field name string User-facing session name
 ---@field status string Lifecycle state (ready, prompting, waiting_permission, etc.)
+---@field status_text string The same words as the window bar and the phone.
 ---@field working_dir string ACP working directory
 ---@field files louiselm.ui.FileEdits[] Modified files in this session
 ---@field total_files integer Count of modified files
@@ -471,6 +473,7 @@ function M.collect_session_summary(session_or_view, cwd)
     agent = state.agent,
     name = state.name or state.id,
     status = state.status,
+    status_text = Status.turn_label(state),
     working_dir = working_dir,
     files = files,
     total_files = #files,
@@ -523,7 +526,7 @@ function M.render_session_buffer(summary)
   end
 
   add_line(string.format("SESSION: %s (%s)", summary.name, summary.agent))
-  add_line(string.format("STATUS:  %s", summary.status))
+  add_line(string.format("STATUS:  %s", summary.status_text))
   add_line(
     string.format("FILES:   %d modified (+%d -%d)", summary.total_files, summary.total_added, summary.total_deleted)
   )

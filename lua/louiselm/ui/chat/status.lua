@@ -106,13 +106,49 @@ local function failure_label(state)
   end
 end
 
+-- The phone shows the same words. tests/fixtures/session_status.json checks both sides.
+local STATUS_LABELS = {
+  ready = "Your turn",
+  preparing = "Preparing",
+  admitting = "Preparing",
+  prompting = "Model responding",
+  running = "Model responding",
+  configuring = "Starting",
+  starting = "Starting",
+  waiting_permission = "Permission needed",
+  cancelling = "Stopping",
+  disposing = "Closing",
+  error = "Error",
+}
+
+---Describe one Session's state in the words shared with the phone.
+---@param state louiselm.session.State
+---@return string
+local function turn_label(state)
+  if state.status == "disposed" and state.disposal_reason ~= nil then
+    return single_line(state.disposal_reason)
+  end
+  local failure = failure_label(state)
+  if failure then
+    return failure
+  end
+  if state.recording_error ~= nil then
+    return "Recording failed — retry to recover"
+  end
+  if state.status == "ready" and state.unread_turn_id then
+    return "Unread answer"
+  end
+  return STATUS_LABELS[state.status] or "Unavailable"
+end
+M.turn_label = turn_label
+
 ---@param state louiselm.session.State
 ---@return table<string, string>
 local function session_cells(state)
   local cells = {
     id = state.id,
     name = state.name ~= state.id and state.name or "",
-    status = failure_label(state) or state.status or "unknown",
+    status = turn_label(state),
     skills = state.skills_policy and "skills: " .. state.skills_policy or "",
     agent = state.agent,
     loaded = state.source == "loaded" and "loaded" or "",
@@ -231,7 +267,7 @@ function M.session_labels(states)
     end
     local label = table.concat(parts, " · ")
     labels[index] = label
-    -- The status column is never empty ("unknown" fallback), so it always splits the label.
+    -- The status column is never empty ("Unavailable" fallback), so it always splits the label.
     local group = session_group(states[index])
     chunks[index] = {
       { before },
@@ -240,46 +276,6 @@ function M.session_labels(states)
     }
   end
   return labels, chunks
-end
-
----@param state louiselm.session.State
----@return string
-local function turn_label(state)
-  if state.status == "disposed" and state.disposal_reason ~= nil then
-    return single_line(state.disposal_reason)
-  end
-  local failure = failure_label(state)
-  if failure then
-    return failure
-  end
-  if state.recording_error ~= nil then
-    return "Recording failed — retry to recover"
-  end
-  if state.status == "preparing" then
-    return "Preparing turn"
-  end
-  if state.status == "admitting" then
-    return "Confirming baseline"
-  end
-  if state.status == "ready" or state.status == "prompting" or state.status == "running" then
-    return state.status == "ready" and "Your turn" or "Model responding"
-  end
-  if state.status == "waiting_permission" then
-    return "Waiting for permission"
-  end
-  if state.status == "cancelling" then
-    return "Stopping"
-  end
-  if state.status == "disposing" then
-    return "Closing Session"
-  end
-  if state.status == "starting" or state.status == "configuring" then
-    return "Starting"
-  end
-  if state.status == "error" then
-    return "Error"
-  end
-  return "Unavailable"
 end
 
 ---@param state louiselm.session.State

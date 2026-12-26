@@ -102,6 +102,7 @@ end
 ---@field status louiselm.session.Status
 ---@field truncated boolean
 ---@field name_truncated boolean
+---@field local_id? string Editor-local name such as session-5. A label, never an identity.
 ---@field session_id? string
 ---@field unread_turn_id? string
 ---@field failure? "error"|"usage_limit"|"warning"
@@ -150,6 +151,7 @@ local function summary(id, state, canonical)
     status = state.status,
     truncated = name_short or agent_short or project_short,
     name_truncated = name_short,
+    local_id = type(state.id) == "string" and state.id:match("^session%-[1-9]%d?%d?%d?%d?%d?$") or nil,
     session_id = not agent_short and copy_id(state) or nil,
     unread_turn_id = unread,
     failure = M.failure_kind(failure),

@@ -3869,11 +3869,11 @@ T["chat"]["shows a prompting session failure instead of the generic turn label"]
   first:emit({ type = "state_changed", session_id = "session-1", data = { status = "waiting_permission" } })
   nvim.wait(100, function()
     return nvim.api.nvim_get_option_value("winbar", { win = 0 })
-      == "%#LouiselmStatusWarning#Waiting for permission%* · %<%#Normal#claude%*"
+      == "%#LouiselmStatusWarning#Permission needed%* · %<%#Normal#claude%*"
   end, 1)
   MiniTest.expect.equality(
     nvim.api.nvim_get_option_value("winbar", { win = 0 }),
-    "%#LouiselmStatusWarning#Waiting for permission%* · %<%#Normal#claude%*"
+    "%#LouiselmStatusWarning#Permission needed%* · %<%#Normal#claude%*"
   )
   chat:dispose()
 end
@@ -3963,7 +3963,7 @@ T["chat"]["queues one prompt in every active turn state and releases it only on 
     assert(submit(chat, "/compact"))
     MiniTest.expect.equality(first.prompts, {})
     local display = status == "prompting" and "Model responding"
-      or status == "waiting_permission" and "Waiting for permission"
+      or status == "waiting_permission" and "Permission needed"
       or "Stopping"
     MiniTest.expect.equality(
       buffer_lines(chat:buffer()),
@@ -7155,7 +7155,7 @@ T["chat"]["uses semantic window bar highlights for every lifecycle state"] = fun
     { status = "ready", label = "Your turn", group = "LouiselmStatusReady" },
     { status = "prompting", label = "Model responding", group = "LouiselmStatusActive" },
     { status = "running", label = "Model responding", group = "LouiselmStatusActive" },
-    { status = "waiting_permission", label = "Waiting for permission", group = "LouiselmStatusWarning" },
+    { status = "waiting_permission", label = "Permission needed", group = "LouiselmStatusWarning" },
     { status = "cancelling", label = "Stopping", group = "LouiselmStatusWarning" },
     { status = "starting", label = "Starting", group = "LouiselmStatusActive" },
     { status = "configuring", label = "Starting", group = "LouiselmStatusActive" },
@@ -7873,6 +7873,8 @@ T["chat"]["shared Session colours reach both picker chunks and background window
     else
       local group = "LouiselmStatus" .. groups[case.colour]
       MiniTest.expect.equality(row[2], group)
+      -- Neovim shows the exact failure. The phone receives only its kind.
+      MiniTest.expect.equality(nvim.trim(row[1]), case.failure or case.label)
       local symbol = group == "LouiselmStatusError" and "✗"
         or case.status == "waiting_permission" and "!"
         or case.status == "ready" and "●"
@@ -8710,7 +8712,7 @@ T["chat"]["aligns Session picker columns with missing names and different option
     {
       "session-1",
       "界界界界",
-      "prompting",
+      "Model responding",
       "skills: inject",
       "codex",
       "",
@@ -8726,7 +8728,7 @@ T["chat"]["aligns Session picker columns with missing names and different option
     {
       "session-22",
       "d6fv.4.9",
-      "ready",
+      "Your turn",
       "skills: native",
       "claude",
       "loaded",
@@ -8739,7 +8741,7 @@ T["chat"]["aligns Session picker columns with missing names and different option
       "",
       "claude/second-acp",
     },
-    { "session-3", "", "ready", "", "codex", "", "", "", "", "", "", "", "", "" },
+    { "session-3", "", "Your turn", "", "codex", "", "", "", "", "", "", "", "", "" },
   })
   MiniTest.expect.equality(boundaries[1], boundaries[2])
   MiniTest.expect.equality(boundaries[1], boundaries[3])
@@ -8755,7 +8757,7 @@ T["chat"]["aligns Session picker columns with missing names and different option
   choose(nil)
   sessions[2].state.session_failure = { id = "turn", revision = 1, title = "No capacity", severity = "error" }
   assert(chat:switch_session())
-  MiniTest.expect.equality(choices[2].chunks[2], { "No capacity", "LouiselmStatusError" })
+  MiniTest.expect.equality(choices[2].chunks[2], { "No capacity     ", "LouiselmStatusError" })
   choose(choices[2])
   MiniTest.expect.equality(chat.current_id, "session-22")
   chat:dispose()
@@ -8812,7 +8814,10 @@ T["chat"]["Session picker retains unavailable winbar views and releases them on 
       end, choices),
       { "session-6", "session-7" }
     )
-    MiniTest.expect.equality(labels[1]:find(status, 1, true) ~= nil, true)
+    MiniTest.expect.equality(
+      labels[1]:find(status == "error" and "Error" or retained.state.disposal_reason, 1, true) ~= nil,
+      true
+    )
     choose(choices[1])
     MiniTest.expect.equality(nvim.api.nvim_get_current_buf(), retained_buffer)
     MiniTest.expect.equality(chat.views["session-6"].renderer:prompt_text(), "retained draft")
@@ -8877,11 +8882,14 @@ T["chat"]["switches with telemetry rows and closes only the selected session"] =
   assert(chat:close_session())
 
   MiniTest.expect.equality(prompts[1].prompt, "louiselm session: ")
-  MiniTest.expect.equality(prompts[1].format_item(choices[1][1]), "session-1 · ready     · one · one/one-acp")
+  MiniTest.expect.equality(prompts[1].format_item(choices[1][1]), "session-1 · Your turn        · one · one/one-acp")
   first.state.name = "First"
-  MiniTest.expect.equality(prompts[1].format_item(choices[1][1]), "session-1 · ready     · one · one/one-acp")
+  MiniTest.expect.equality(prompts[1].format_item(choices[1][1]), "session-1 · Your turn        · one · one/one-acp")
   assert(chat:switch_session())
-  MiniTest.expect.equality(prompts[3].format_item(choices[2][1]), "session-1 · First · ready · one · one/one-acp")
+  MiniTest.expect.equality(
+    prompts[3].format_item(choices[2][1]),
+    "session-1 · First · Your turn · one · one/one-acp"
+  )
   nvim.ui.select = original_select
   MiniTest.expect.equality(prompts[2].prompt, "close active louiselm session? ")
   MiniTest.expect.equality(second.disposed, true)

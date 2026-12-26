@@ -229,7 +229,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                 background = shape(0xFFF1B7, 22)
                 pad(18, 18)
                 addView(TextView(activity).apply {
-                    setText(R.string.phone_card_permission)
+                    setText(R.string.phone_state_waiting_permission)
                     label(16, true, 0x725000)
                     val key = requireNotNull(androidx.core.content.ContextCompat.getDrawable(activity, R.drawable.ic_session_key))
                     val badge = android.graphics.drawable.LayerDrawable(arrayOf(shape(0xFFCE19, 16), key))

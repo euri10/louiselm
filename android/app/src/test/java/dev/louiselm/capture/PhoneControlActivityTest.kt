@@ -896,9 +896,7 @@ class PhoneControlActivityTest {
         })
         val cards = cardViews()
         assertEquals(live.size, cards.size)
-        val labels = listOf("Starting", "Preparing", "Checking admission", "Sending instruction", "Configuring",
-            "Working", "Stopping", "Closing", "Permission needed", "Unread answer", "Temporary warning", "Temporary warning",
-            "Error", "Error", "Error", "Error", "Usage limit reached", "Usage limit reached", "Idle")
+        val labels = live.map { cases.getJSONObject(it).getString("label") }
         val colours = mapOf("red" to "#ffdddd", "yellow" to "#fff0b8", "blue" to "#ddebff", "green" to "#daf5e6")
         val order = listOf(12, 13, 14, 15, 16, 17, 8, 9, 6, 7, 10, 11, 0, 1, 2, 3, 4, 5, 18)
         for ((card, index) in cards.zip(order)) {
@@ -914,6 +912,20 @@ class PhoneControlActivityTest {
             }
             assertFalse(description.contains(PhoneScreenFixture.controllerId))
         }
+    }
+
+    @Test
+    fun sessionCardsShowTheNeovimNameAndStillCopyTheWholeId() {
+        val row = PhoneControlSessionSummary("11".repeat(16), "Notes", "codex", "/work", "ready", false, false,
+            "codex/01a2b09e-3e99-73b0-bfc1-e31584c45846", localId = "session-5")
+        showCards(listOf(row, row.copy(subjectId = "22".repeat(16), sessionId = null, localId = "session-12")))
+        val (first, second) = cardViews()
+        assertTrue(visibleLabels(first).contains("session-5 · codex/…c45846"))
+        assertTrue(first.contentDescription.contains("session-5"))
+        copies(first)[1].performClick()
+        assertEquals(row.sessionId, activity.getSystemService(ClipboardManager::class.java)
+            .primaryClip?.getItemAt(0)?.text?.toString())
+        assertTrue(visibleLabels(second).contains("session-12 · codex · ID unavailable"))
     }
 
     @Test

@@ -171,7 +171,7 @@ T["produces the shared closed card and advances on card, membership and scope ch
   local controller, _, add, request, root = fixture()
   local expected = json_file("android/app/src/test/resources/session-list-v3.json")
   request.grant.agents = { "codex" }
-  local session, id = add("one", "codex", root, "same 🌿")
+  local session, id = add("session-5", "codex", root, "same 🌿")
   local state = session.state
   state.acp_session_id = "prior-acp"
   state.session_failure = { severity = "error", category = "limit", title = "private" }

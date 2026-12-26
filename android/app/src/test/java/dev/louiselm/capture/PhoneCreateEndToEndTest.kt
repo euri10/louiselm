@@ -88,7 +88,7 @@ class PhoneCreateEndToEndTest {
         fun button(text: String) = views(activity.window.decorView).filterIsInstance<Button>()
             .single { it.isShown && it.text.toString() == text }
         fun idle() = views(activity.window.decorView).filterIsInstance<TextView>().any {
-            it.isShown && it.text.toString() == activity.getString(R.string.phone_card_idle) &&
+            it.isShown && it.text.toString() == activity.getString(R.string.phone_state_ready) &&
                 it.contentDescription == activity.getString(R.string.phone_session_state, activity.getString(R.string.phone_state_ready))
         }
         fun text() = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }

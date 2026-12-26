@@ -523,6 +523,10 @@ Each `SessionSummary` requires `{subject_id:hex16,name:string,agent:string,
 project:string,status:string,truncated:boolean,name_truncated:boolean}` and
 permits only the following additional fields. Omit absent fields.
 
+* `local_id` is the editor's own short name, `session-` and a positive number of
+  up to six digits. It is a label for people. It repeats across editors and
+  after a restart, so never use it to select a Session. Receivers and phones
+  accept rows without it. Update both before the editor that sends it.
 * `session_id` is the exact string copied by `:LouiselmSessionId`, the full
   Agent name followed by `/` and the nonempty ACP Session ID. Omit it until
   available or if the Agent label was shortened or the full value cannot be

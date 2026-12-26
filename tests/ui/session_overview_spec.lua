@@ -314,6 +314,7 @@ T["rendering"]["renders buffer lines and line jump targets"] = function()
     agent = "claude",
     name = "Task A",
     status = "ready",
+    status_text = "Your turn",
     working_dir = "/app",
     files = {
       {
@@ -337,7 +338,7 @@ T["rendering"]["renders buffer lines and line jump targets"] = function()
   local lines, targets = SessionOverview.render_session_buffer(summary)
   local joined = table.concat(lines, "\n")
   MiniTest.expect.equality(joined:find("SESSION: Task A %(claude%)") ~= nil, true)
-  MiniTest.expect.equality(joined:find("STATUS:  ready") ~= nil, true)
+  MiniTest.expect.equality(joined:find("STATUS:  Your turn") ~= nil, true)
   MiniTest.expect.equality(joined:find("▾ src/auth.lua %(%+15 %-2%)") ~= nil, true)
   MiniTest.expect.equality(joined:find("⚠️  CONFLICT: also modified in: session%-2") ~= nil, true)
   MiniTest.expect.equality(joined:find("• L42%-55 %(%+14 %-2%)") ~= nil, true)
@@ -828,7 +829,7 @@ T["sidebar"]["fast events refresh only after scheduling and keep other Sessions 
   end)
   MiniTest.expect.equality(
     nvim.wait(200, function()
-      return event_error ~= nil or text():find("STATUS:  prompting", 1, true) ~= nil
+      return event_error ~= nil or text():find("STATUS:  Model responding", 1, true) ~= nil
     end),
     true
   )

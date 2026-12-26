@@ -406,7 +406,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         val warning = page.failure == "warning" || page.status == "waiting_permission"
         val colour = when {
             error -> CardColour.RED
-            warning -> CardColour.YELLOW
+            warning || page.status == "cancelling" || page.status == "disposing" -> CardColour.YELLOW
             ready -> CardColour.GREEN
             else -> CardColour.BLUE
         }
@@ -420,8 +420,6 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             page.failure == "usage_limit" -> R.string.phone_session_limit
             error -> R.string.phone_session_failure
             page.failure == "warning" -> R.string.phone_session_warning
-            ready -> R.string.phone_card_idle
-            page.status == "running" -> R.string.phone_card_working
             else -> null
         }
         val row = LinearLayout(activity).apply {
@@ -465,7 +463,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     private fun toolTitle(tool: PhoneControlEntry.Tool): String {
         val status = when (tool.status) {
             "pending" -> R.string.phone_tool_pending
-            "in_progress" -> R.string.phone_state_running
+            "in_progress" -> R.string.phone_tool_running
             "completed" -> R.string.phone_tool_completed
             "failed" -> R.string.phone_tool_failed
             "cancelled" -> R.string.phone_tool_cancelled
@@ -481,7 +479,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         if (failed > 0) title = activity.resources.getQuantityString(R.plurals.phone_tools_failed, failed, title, failed)
         for (tool in tools) {
             if (tool.status == "in_progress" || tool.status == "pending") {
-                val status = if (tool.status == "pending") R.string.phone_tool_pending else R.string.phone_state_running
+                val status = if (tool.status == "pending") R.string.phone_tool_pending else R.string.phone_tool_running
                 val active = activity.getString(R.string.phone_tool_status, activity.getString(status), tool.title)
                 title = activity.getString(R.string.phone_tool_status, title, active)
             }
@@ -1117,15 +1115,13 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         }
     }
 
+    /** Neovim shows the same words. tests/fixtures/session_status.json checks both sides. */
     fun sessionState(status: String): String {
         val state = when (status) {
-            "starting" -> R.string.phone_state_starting
+            "starting", "configuring" -> R.string.phone_state_starting
             "ready" -> R.string.phone_state_ready
-            "admitting" -> R.string.phone_state_admitting
-            "configuring" -> R.string.phone_state_configuring
-            "preparing" -> R.string.phone_state_preparing
-            "prompting" -> R.string.phone_state_prompting
-            "running" -> R.string.phone_state_running
+            "admitting", "preparing" -> R.string.phone_state_preparing
+            "prompting", "running" -> R.string.phone_state_responding
             "waiting_permission" -> R.string.phone_state_waiting_permission
             "disposing" -> R.string.phone_state_disposing
             "cancelling" -> R.string.phone_state_cancelling
