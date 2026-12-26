@@ -6689,6 +6689,144 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    fun savedAcrossApprovalsAndRestartsSettlesEndedSessionsByRevision() {
+        // .34 Pixel report. Reopen the encrypted stores as an app update would.
+        // One conversation, new controller and subject after each editor restart.
+        val grant = PhoneScreenFixture.grant
+        val key = SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")
+        val store = disposablePendingStore()
+        val drafts = activity.draftStore
+        val turn = "ca".repeat(16)
+        val entry = "cb".repeat(16)
+        val start = "80".repeat(16)
+        PhoneScreenFixture.replacementOriginalTurn = turn
+        PhoneScreenFixture.replacementTarget = Triple(turn, entry, start)
+        val retained = mutableSetOf<PhoneSubmittedDraft>()
+        for (i in 1..7) {
+            val editor = if (i == 4) 3 else i
+            val target = PhoneControlTarget("a$editor".repeat(16), "b$editor".repeat(16))
+            PhoneScreenFixture.unavailableReadTargets.add(target)
+            val source = PhoneOfflineSource(grant.receiverIdentity, target, "Feature reality check", "codex", "project")
+            val draft = PhoneDraft(source, "Instruction $i", emptyList())
+            assertEquals(PhoneDraftSave.SAVED, drafts.save(draft, key) { true })
+            val copy = requireNotNull(drafts.retainSubmission(draft, draft.text, key) { true })
+            val reference = requireNotNull(drafts.submittedReference(copy))
+            fun reserve(operation: String, action: Int, payload: ByteArray, state: PhoneActionState) {
+                val approval = (i + 1) / 2
+                val request = PhoneControlRequest("d$approval".repeat(16), approval.toLong(), "e$i".repeat(16),
+                    grant.receiverIdentity, target.controllerId, target.subjectId, payload, operation, 1, action != 11, action)
+                assertEquals(PendingReservation.NEW, store.reserve(request, reference))
+                PhoneScreenFixture.evidenceStates[operation] = state
+            }
+            if (i == 6) {
+                reserve(start, 10, phoneControlReplacementPayload(turn, draft.text), PhoneActionState.COMPLETED)
+                reserve("81".repeat(16), 11, phoneControlReplacementDispatchPayload(turn, entry, start), PhoneActionState.DISPATCHED)
+            } else {
+                reserve("1$i".repeat(16), 3, phoneControlSendPayload(draft.text),
+                    when (i) {
+                        1 -> PhoneActionState.FENCED_NO_EFFECT
+                        7 -> PhoneActionState.UNKNOWN
+                        else -> PhoneActionState.COMPLETED
+                    })
+            }
+            assertTrue(drafts.separateSubmission(reference, key) { true })
+            if (i == 1 || i >= 6) retained.add(reference)
+            if (i == 5) assertEquals(PhoneDraftSave.SAVED, drafts.save(draft.copy(text = "New unsent text"), key) { true })
+        }
+        controller.close()
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(grant)
+        create()
+        activity.pendingActionsStore = reopenPendingStore()
+        openFixtureAccess(act = false)
+        openWorkspaceTool("Saved")
+        repeat(5) { drainBackground() }
+        repeat(3) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+            repeat(6) { drainBackground() }
+        }
+        val listing = activity.draftStore.list(key)
+        assertEquals(retained, listing.submissions.keys)
+        assertEquals("New unsent text", listing.drafts.single().text)
+        val rows = activity.savedRows("Drafts")
+        assertEquals(4, rows.size)
+        assertTrue(rows.single { it.contentDescription.contains("Instruction 6") }.performClick())
+        repeat(4) { drainBackground() }
+        assertTrue(visibleText(activity.getString(R.string.phone_submission_sent)))
+        shownButtonText("Remove saved copy").performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        repeat(6) { drainBackground() }
+        assertEquals(2, activity.draftStore.list(key).submissions.size)
+        assertTrue(activity.pendingActionsStore.pending().any { it.action == 11 })
+        backFromSession()
+        repeat(6) { drainBackground() }
+        val unknown = activity.savedRows("Drafts").single { it.contentDescription.contains("Instruction 7") }
+        assertFalse(unknown.performLongClick())
+        unknown.performClick()
+        repeat(4) { drainBackground() }
+        assertTrue(visibleText(activity.getString(R.string.phone_send_still_possible)))
+        assertTrue(shownButtonText("Remove saved copy").isEnabled)
+        backFromSession()
+        val next = activity.savedRows("Drafts").single { it.contentDescription.contains("New unsent text") }
+        assertTrue("An earlier confirmation must not lock a new edit", next.performLongClick())
+        val pending = activity.pendingActionsStore.pending()
+        button(R.string.saved_delete).performClick()
+        repeat(6) { drainBackground() }
+        assertTrue(activity.draftStore.list(key).drafts.isEmpty())
+        button(R.string.saved_undo).performClick()
+        repeat(6) { drainBackground() }
+        assertEquals(listing.drafts, activity.draftStore.list(key).drafts)
+        assertEquals(pending, activity.pendingActionsStore.pending())
+        assertEquals(0, PhoneScreenFixture.sendCalls + PhoneScreenFixture.replacementDispatches)
+    }
+
+    @Test
+    fun savedAcrossPauseResumesCheckingWithAnActiveReadPeriod() = checkSavedCompletion(separate = true)
+
+    @Test
+    fun savedAcrossUpdateRefreshesAnEditorOnlySubmission() = checkSavedCompletion(separate = false)
+
+    private fun checkSavedCompletion(separate: Boolean) {
+        val grant = PhoneScreenFixture.grant
+        val key = SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")
+        val store = disposablePendingStore()
+        val drafts = activity.draftStore
+        val target = PhoneControlTarget("aa".repeat(16), "bb".repeat(16))
+        val source = PhoneOfflineSource(grant.receiverIdentity, target, "Ended Session", "codex", "project")
+        val draft = PhoneDraft(source, "Waiting for proof", emptyList())
+        assertEquals(PhoneDraftSave.SAVED, drafts.save(draft, key) { true })
+        val reference = PhoneSubmittedDraft(drafts.id(source), requireNotNull(drafts.revision(draft, key)))
+        if (separate) requireNotNull(drafts.retainSubmission(draft, draft.text, key) { true })
+        val request = PhoneControlRequest(grant.grantId, grant.revision, "77".repeat(16), grant.receiverIdentity,
+            target.controllerId, target.subjectId, phoneControlSendPayload(draft.text), "98".repeat(16), 1, true, 3)
+        assertEquals(PendingReservation.NEW, store.reserve(request, reference))
+        if (separate) assertTrue(drafts.separateSubmission(reference, key) { true })
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(grant)
+        PhoneScreenFixture.evidenceState = PhoneActionState.UNKNOWN
+        controller.close()
+        create()
+        activity.pendingActionsStore = reopenPendingStore()
+        openFixtureAccess(act = false)
+        openWorkspaceTool("Saved")
+        repeat(5) { drainBackground() }
+        assertEquals(1, activity.savedRows("Drafts").size)
+        if (separate) controller.pause()
+        PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
+        if (separate) controller.resume()
+        repeat(6) { drainBackground() }
+        // Short visits should see current proof on resume without waiting a whole poll interval.
+        if (!separate) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+            repeat(6) { drainBackground() }
+        }
+        assertTrue(requireNotNull(activity.authority.period).isActive(SystemClock.elapsedRealtime()))
+        val listing = activity.draftStore.list(key)
+        assertTrue(listing.submissions.isEmpty())
+        assertTrue(listing.drafts.isEmpty())
+        assertTrue(activity.savedRows("Drafts").isEmpty())
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
     fun completedOlderSendsCompactWithoutConsumingNewerDraft() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true

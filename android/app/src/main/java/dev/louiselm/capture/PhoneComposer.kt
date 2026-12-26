@@ -203,7 +203,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     ) {
         if (draftGeneration.get() != draftToken || draftKey !== local) return
         val removedSubmission = settledSubmissions.mapNotNull(submissions::remove).isNotEmpty()
-        if (draftMutation.get() == mutation) {
+        val unchanged = draftMutation.get() == mutation
+        if (unchanged) {
             for ((id, succeeded) in cleanup) {
                 if (succeeded) failedDraftCleanup.remove(id) else failedDraftCleanup.add(id)
             }
@@ -215,7 +216,13 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 if (draftReceiver == key.first && draftTarget == key.second) clearInput()
             }
         }
-        if (removedSubmission && activity.foreground && activity.deviceUsable()) refreshDraftRows()
+        if ((removedSubmission || unchanged && consumed.isNotEmpty()) && showingSaved) {
+            // Reload after reconciliation publishes its cursor and evidence. Loading Saved
+            // starts a new task generation and would otherwise invalidate that result.
+            activity.handler.post {
+                if (activity.foreground && activity.deviceUsable() && draftKey === local) refreshDraftRows()
+            }
+        }
     }
 
     fun closeDraftList() {
