@@ -1,66 +1,23 @@
-# Session delegation: recipe and AX review
+# Delegate a Session
 
-This checkout provides `require("louiselm").session_control(request)` and
-`scripts/session-control` for scoped delegation through the editor's configured
-Session owner. The recipe comes from the maintainer's 2026-10-13 Botanotype QA
-Session. Implementation is tracked in **louiselm-6twgs**, with the prompt-history
-defect in **louiselm-jzw3h**. Ordinary delegation does not establish isolation.
+Use `scripts/session-control` in the owning Neovim environment. Pick a
+configured Agent with `scripts/session-control discover`. Choose a fresh
+operation ID and keep it through recovery.
 
-The `louiselm-sessions` skill is installed from the maintainer's dotfiles catalog.
-Updating a checkout or installing a skill does not replace loaded Lua modules.
-Use the normal plugin update and editor restart before invoking the new API;
-a missing API is reported explicitly. Implementation and offline verification
-do not modify the maintainer's live editor.
+- [Review an assignment](#review-one-initial-assignment) to appoint a
+  coordinator. The operator approves the first instruction.
+- [Launch an ordinary Session](#launch-an-ordinary-session) for immediate
+  work without an appointment. The worker stays available after its turn.
+- [Watch progress](#reading-progress) or [wait for a batch](#quiet-supervision).
+  Only the operator can approve a [follow-up](#one-reviewed-follow-up).
+- [Check limits and recovery](#limits-and-recovery) before retrying.
 
-## What happened
+The [Sessions skill](../skills/louiselm-sessions/SKILL.md) comes from this
+repository through the [pinned catalog](../skills/README.md). If the API
+is missing, update the plugin and restart after accounting for live work.
+A skill update cannot replace modules in a running editor.
 
-Parent `codex/01a133f2-4eb1-7fe2-91c4-69566beb7056` created child
-`codex/01a1342b-4d8c-7510-a0d5-b46741cdcbc0` after the maintainer requested
-a separate QA Session using Astra / max / Full access in the same Neovim.
-
-| Observed step | Evidence / significance |
-| --- | --- |
-| Discover running editor and APIs | `$NVIM`, installed code reads, current Session inspection |
-| Create visible child | `LouiselmSessionNew`, inspect picker window, select `codex`, find new ACP ID |
-| Configure child | Rename; set `model=gpt-6-astra`, `reasoning_effort=max`, `mode=agent-full-access` sequentially |
-| Check before dispatch | Require `ready`, `current_turn=0`, and all three confirmed option values |
-| Send scoped assignment | Direct `Session:prompt()` with a 2,332-byte task brief |
-| Verify first turn | Inspect child status, turn identity/options and buffer |
-
-The setup turn contains **26 tool calls**, including **12 Neovim RPC calls**
-whose command strings total **9,903 UTF-8 bytes**. These are observed command
-counts/bytes, not token usage or a prediction of savings. Most of the avoidable
-work was discovering the control path, driving the picker, and repeating lookup
-and option checks. The task brief itself carried useful scope and acceptance.
-
-Primary local evidence (private logs remain in place):
-
-- Parent: `~/.local/state/acp-llm-adapter/proxy/sessions/01a133f2-4eb1-7fe2-91c4-69566beb7056/log.jsonl`.
-  Creation request is the user turn at `07:25:01.763Z`; dispatch tool ID is
-  `exec-e5eba311-87d7-4ebe-bcb1-d3de9c08ca6a`.
-- Child: same root, `sessions/01a1342b-4d8c-7510-a0d5-b46741cdcbc0/log.jsonl`:
-  option requests at lines 3/5/7; `session/prompt` at line 9, `07:33:44.572Z`.
-- Construction: same root, `connections/c9b833a4-980f-4812-a213-4eea48a2224b.jsonl:4`.
-  It records `session/new` with `/home/lotso/code/botanotype` as cwd.
-- Screenshots: `~/Pictures/scrot/20261013_0934_1920x1200_1791876881.png`
-  (child) and `20261013_0934_1920x1200_1791876892.png` (parent, line 828).
-
-The complete original prompt reached the Agent. Its absence from the child
-chat is **louiselm-jzw3h**: direct Session submission bypasses Chat's pending
-submission, local transcript record and staged-context consumption. The
-`> [context: AGENTS.md]` line is an untouched composer. It is not the submitted
-assignment. The wire prompt has one text block, not that queued attachment;
-native Agent instruction loading is a separate mechanism.
-
-The diagnosis used installed revision `025a0c5e`, before this fix.
-See `lua/louiselm/ui/chat/init.lua` (`submit_prompt`, `accept_prompt`,
-`settle_prompt`, `Chat:new_session`), `session/lifecycle.lua` (live user-echo
-suppression), and `session/transcript.lua`. The live Chat's export/Handoff also
-depends on that missing local transcript entry. Resumed history was not tested.
-
-## Concrete recipe
-
-### Check whether the task requires protection
+## Trust and access
 
 The helper launches ordinary Sessions. Run `:checkhealth louiselm` or read
 `protection_blocker` in `session-control discover` for the limitation of the
@@ -75,12 +32,12 @@ No pairing, password or change to Agent permissions is involved.
 
 A start with `coordination` must include the caller’s own `acp_session_id`,
 `issue` and `scope` inside that object. The owner checks for one live ordinary
-Session in this editor. Missing or stale IDs and assignments without approval
+Session under this configured Chat owner. Missing or stale IDs and assignments without approval
 fail before launch. The ID cannot authenticate a caller. Scope describes work
 and changes no permissions. Omit the object for immediate uncoordinated work,
 including when your Agent exposes no ID.
 
-### Review one initial assignment
+## Review one initial assignment
 
 Use `scripts/session-control start -` with a fresh operation ID. For example,
 after resolving your own exposed ACP ID, supply the raw ID in the object.
@@ -108,7 +65,7 @@ This grants no follow-up. Inspect the same operation to check `delivery` and
 `live.coordination`. Cancel before approval to withdraw. Never replay an
 uncertain send. Identical retries return the original receipt in this editor.
 
-### Launch an ordinary Session
+## Launch an ordinary Session
 
 Resolve your own exposed ACP ID for attribution. This lookup cannot
 authenticate an RPC caller. Only a unique `<agent>/<ACP-session-id>` result
@@ -163,8 +120,8 @@ Create `request.json` as data with the file-edit tool:
 {
   "id": "<own-acp-id>:qa-1",
   "agent": "codex",
-  "cwd": "/home/lotso/code/botanotype",
-  "name": "Botanotype QA",
+  "cwd": "/absolute/project",
+  "name": "Project QA",
   "options": [],
   "prompt": "Read AGENTS.md and required references. Use louiselm-qa-review for ISSUE at COMMIT. Prepare the first human QA round, then wait for the maintainer. No fixes, commits, paid calls, hardware operation or further children.",
   "timeout_ms": 300000
@@ -173,9 +130,7 @@ Create `request.json` as data with the file-edit tool:
 
 Use `options` only for requested, advertised choices, as an ordered array of
 `{"id":"…","value":"…"}`; values may also be booleans. Model changes precede
-dependent effort settings. The observed QA choice was `model=gpt-6-astra`,
-`reasoning_effort=max`, `mode=agent-full-access`; those are evidence for that
-Agent, not universal option IDs. The controller confirms each replacement list
+dependent effort settings. The controller confirms each replacement list
 and the final tuple before dispatch. It preserves configured permission policy;
 an Agent's upstream access mode and LouiseLM's approval policy remain separate.
 
@@ -211,7 +166,7 @@ for human follow-up. Later human turns do not reactivate that operation. If a
 different turn takes over a child, a delayed failure, cancellation or operation deadline
 leaves that turn alone and reports the child's current status.
 
-### Sharing a Codex process
+## Sharing a Codex process
 
 Each Session starts its own Agent process by default. To try sharing, add
 `share_delegated_process = true` to the existing `agents.codex` entry in
@@ -264,7 +219,7 @@ This affects all threads opened by that Agent's new processes. A thread with
 activity or a subscriber stays loaded. Closing a worker still requires an
 acknowledgment, and another client can still hold the conversation open.
 
-### Quiet supervision
+## Quiet supervision
 
 After dispatch, supervise one or more distinct operations with one call.
 
@@ -288,7 +243,7 @@ Inspect the original IDs before proceeding. Waiting never starts, retries
 or cancels work. Failed, timed-out or unknown operations cause a nonzero exit.
 Blocked and cancelled operations can exit zero.
 
-### Reading progress
+## Reading progress
 
 Read the operation receipt and the current child separately. The top-level
 `phase`, `revision`, `turn_id`, `status`, admission, confirmed options and
@@ -344,7 +299,7 @@ after attempted cleanup. A cleanup error is reported alongside the failure;
 `disposed` alone does not prove external resources, such as a VM started by the
 Agent, have stopped.
 
-### Read-only option discovery
+## Read-only option discovery
 
 ```sh
 "$control" discover
@@ -353,8 +308,10 @@ Agent, have stopped.
 "$control" discover codex '<local-session-id>' model
 ```
 
-These return configured Agent names with every live Session (each tagged with
-its `agent`), then that Agent's Session IDs/current values, then an explicitly
+Discovery covers one configured Chat owner. It cannot rule out Sessions
+in other editors or headless owners. Select an Agent if there are more
+than 128. These calls return configured names and Sessions tagged with
+their `agent`, then that Agent's Session IDs/current values, then an explicitly
 selected Session's advertised option IDs, labels, values and
 current selections. The last selector narrows to one option. The Lua request is
 `{action="discover", agent=..., session_id=..., option_id=...}`; selectors are
@@ -376,7 +333,7 @@ labels require clarification, not invented option IDs. A failed operation does
 not include an advertised-choice catalog, and discovery remains unavailable when
 no existing Session advertises one.
 
-### One-command background batches
+## One-command background batches
 
 Create a manifest with shared settings and 1–16 selected task briefs:
 
@@ -417,7 +374,7 @@ After an unknown result, inspect the original ID or rerun the identical
 manifest; never generate a replacement ID. Exact manifest retries reuse
 existing operations, including failed ones. Completed children remain available.
 
-### Review a whole batch once
+## Review a whole batch once
 
 To request coordination, include a single caller and give every task an
 issue and permitted scope. For example, send this manifest with
@@ -450,19 +407,10 @@ current receipts, including failures. Changing the list, order or assignment
 cannot reuse an approval. The optional Git branch check happens in the helper
 before submission. It does not pin the checkout while waiting for review.
 
-The offline five-child CLI gate measured **one helper invocation, 1,610 output
-bytes and 320 ms** on this host. It also checks exact retries, selected options,
-cwd, `main`, one visible prompt per child, and unchanged draft/focus/windows.
-The historical live launch used 34 model responses, 49 shell invocations,
-280,648 retained tool-output bytes and 575,309 ms. These are different workloads
-(offline mock versus live Agents); this proves the deterministic launch path,
-not a real-Provider speedup or token/billing savings. Worker implementation
-consumption is outside the launch measurement.
+## Recover after editor exit
 
-### Recover after editor exit
-
-First list currently live Sessions with `"$control" discover` so they are not
-resumed twice. To find candidates in an existing usage-history index, use:
+Check `"$control" discover` for live Sessions and check for truncation.
+Verify other owners separately to avoid duplicate resumes. To find candidates in an existing usage-history index, use:
 
 ```sh
 louiselm-usage stats turns --group-by session_id,agent --fields session_id,agent,turns --limit 20
@@ -471,8 +419,8 @@ louiselm-usage stats turns --group-by session_id,agent --fields session_id,agent
 History is a bounded, potentially stale list of dispatched turns, not proof
 that the Agent still has the Session. Durable LouiseLM turn Session IDs have
 the form `louiselm:<agent>:<ACP id>` in that index. Confirm the Agent, ACP ID and
-working directory from the available history; do not infer missing values or
-permissions. Create a recovery manifest containing 1–16 distinct operation IDs:
+working directory independently. The turn projection supplies no working
+directory. Never infer permissions or missing values. Create a recovery manifest containing 1–16 distinct operation IDs:
 
 ```json
 {
@@ -499,15 +447,18 @@ only an operator-selected `resume_mode` may replace them. Submit that explicit
 choice under a new operation ID. Review any interrupted active queue entry in
 Chat before dropping or resending it.
 
-### One reviewed follow-up
+## One reviewed follow-up
 
-Use a fresh configured Neovim with the updated plugin and its own ordinary
-coordinator Session. Leave any older editor running. The steps below use
-a Codex coordinator with its own exposed `CODEX_SESSION_ID`, a configured
-`copilot` worker, the checkout as the working directory and fresh operation
-IDs. The coordinator runs the shell commands through its tools from that
-checkout. Other Agents can use their own raw ACP ID. Never copy an ID from
-focus or another Session. Keep the same editor, coordinator and IDs throughout.
+Use the same editor, coordinator and IDs throughout. This example uses a
+Codex coordinator with its own exposed `CODEX_SESSION_ID`, a configured
+`copilot` worker and the checkout as working directory. Other Agents use
+their own raw ACP ID. Never take it from focus or another Session.
+
+The worker must be the original newly launched child, appointed and idle
+with Auto off. Reloaded Sessions cannot qualify. Pending decisions, activity,
+drafts, Staged context and queued work block delivery. This includes paused,
+uncertain and recovery queues and pending replacements. The owner checks
+again at dispatch. After human input, wait for idle and use handback.
 
 **Stay in the same coordinator turn for both reviews.** Tell the operator
 which command to use in a progress update. Run each submission and its
@@ -519,7 +470,7 @@ Stop on rejection, withdrawal, cancellation, failure or uncertain delivery.
 
 **1. Create the relationship.** Resolve the coordinator as shown above and
 check `scripts/session-control discover` for the worker and both review commands.
-Use an Agent with automatic Model selection off. Leave its access and permission
+Keep Auto off. Leave its access and permission
 settings alone. Have the coordinator submit this initial request.
 
 ```sh
@@ -586,7 +537,7 @@ the outcome unknown. Match the exact child ACP ID and recorded turn with
 the outbound prompt and corresponding peer response before deciding what
 happened. Never replay an uncertain instruction.
 
-### Change coordination
+## Change coordination
 
 Only the operator uses these commands in the owning editor. Replace `worker`
 with the original ordinary start key and `ACP_ID` with the intended live
@@ -604,9 +555,9 @@ afterward. No command sends an instruction.
 Names and local numbers may change. Inactivity and assignment completion
 expire neither the appointment nor a pending proposal. A lost relationship
 requires fresh appointment. Reusing an ACP ID or loading history cannot
-restore it. Keep the original operation and editor for this trial.
+restore it. Keep the original operation and editor for this assignment.
 
-### Limits and recovery
+## Limits and recovery
 
 | Boundary | Limit or behavior |
 | --- | --- |
@@ -627,29 +578,27 @@ durable operation record.
 
 Deadline expiry retains the reason in the Session snapshot and chat when it
 disposes the child, and the operation reports the child's actual final status.
-In a stopped ordinary
-Session with an ACP identity, click **Resume this Session** or run
+In a stopped ordinary Session with an ACP identity, click
+**Resume this Session** or run
 `:LouiselmResume` to load that conversation directly. The old view, draft and
 staged context survive failed loads; successful loading replaces the view and
 keeps the latest unsent input. Recovery never submits the interrupted prompt or
 a queued follow-up automatically.
 `:LouiselmResume!` always opens the history picker across all workspaces.
 
-The CLI sends a fixed Lua call with request data as RPC arguments. A separate
-disposable client enforces deadlines even when the hosting editor stops
-responding. A timeout reports the original ID and unknown outcome. A busy
-editor (an open prompt or long command) causes it: the request may still run
-when the editor is free, or Neovim may drop it once the client has gone; both
-were observed (louiselm-ungwb). Inspect the original ID, or resend the identical
-request: an exact repeat never launches twice. Never allocate a new ID to retry
-an uncertain start.
+The CLI passes request data to a fixed Lua call. A disposable client bounds
+the wait. On RPC loss or deadline expiry, the editor may still act. Inspect
+the original ID. Only an explicit no-record reply from the same editor
+establishes absence there. For start or resume, retry only the identical
+request in that process. Never issue a new ID to resolve uncertainty.
 
-Operation records survive `setup()` re-registration read-only for the life of
-the editor process: an old ID returns its last snapshot and never relaunches.
-An unknown ID therefore means no request with that ID has reached this editor,
-so repeating an identical start or resume in that editor is safe. After an editor restart the records
-are gone; an unknown ID there is not permission to recreate a possibly existing
-child.
+Re-registering with `setup()` leaves old receipts readable and inactive.
+Restarting the editor loses them. A missing record after restart cannot
+rule out a child or a sent instruction. Reconcile with the Agent before
+taking further action.
+
+Use `withdraw` while a follow-up is pending. The helper refuses ordinary
+`cancel` on a follow-up. Later cancellation requires human control.
 
 Cancellation while active requests normal Session cancellation; cancellation
 before dispatch prevents later configuration callbacks from sending the prompt.
@@ -659,217 +608,31 @@ visible in the Session status. Choose a finite monitoring budget independently
 of the child's deadline. No live snapshot or local disposal return proves
 containment or remote Provider cancellation.
 
-## Following up and closing delegated Sessions
+## What the operator sees
 
-Design review for **louiselm-6twgs.3**, 2026-11-26.
+Chat records a dispatched instruction once, including in Markdown export.
+An ACP echo adds no copy. Rejection or cancellation before dispatch leaves
+no submitted prompt. Cancellation after dispatch keeps it. The operator's
+draft stays separate. Default audit logs omit prompts and result tails.
 
-### Original behavior at design review
+`parent_turn_id` only correlates work. It grants no budget or authority.
+For a takeover, use Handoff with an operator instruction and the reviewed
+compacted transcript.
 
-The installed package (`20096991`) and checkout (`a1d5465c`) have identical
-helper and controller files. `start`/`batch` launch children, `discover`
-reads advertisements, and `inspect`/`watch` report the original operation.
-In `lua/louiselm/ui/session_control.lua:530`, normal success calls `finish`
-without cleanup. It releases the observer and clears `op.session` (407–417).
-Terminal `cancel` reaches disposal only if unsuccessful cleanup retained that
-reference (668). Normally it returns the frozen result. Active cancel targets
-the owned turn.
+## When a worker stops
 
-Humans can submit in Chat and use `:LouiselmSessionClose` with explicit local
-IDs and Close/Keep confirmation. `Chat:submit(text)` writes the current
-composer. The orchestrator needs separate operation, Session and issue lookups.
-The helper has no addressed follow-up or verified close.
+Check the last admission, turn and tool effects before considering a retry.
+A ready Session can have a failed turn. Respect a refusal. Missing or stale
+limits, token counts and context occupancy cannot establish quota.
 
-`Session:prompt` can deliver its completion callback directly from ACP stdout.
-Capture the stop reason there and use `vim.schedule` to run `vim.fn.writefile`
-on Neovim's main loop. If the receipt is missing, look up the follow-up turn's
-dispatch and its matching ACP response before deciding whether to retry.
-Session 25 returned `end_turn` before its receipt write raised `E5560`
-(`louiselm-6twgs.4`).
-
-### Proposed controls at design review
-
-**1. Can the orchestrator send the next message?** Add `followup FILE` to
-`scripts/session-control`. Extend `inspect <launch-id>` with live parent/child
-ACP identities, latest turn, revision, blockers and permitted action alongside
-the original result. Bind control to the verified caller and operator's scope
-at launch. Neither the key nor `parent_turn_id` grants authority. When 53
-became 76 the same ACP actor could continue monitoring (`louiselm-qbr.12:5696`).
-A different actor needs an explicit transfer naming child, issue, turn and scope.
-
-Both new commands take an action `id`, original `target` launch ID and
-`if_revision` from live inspect. At the point of action the configured owner
-rechecks registration, child ACP, turn and Chat input/queue state. Follow-up
-sends explicit text/context through the idle Session's admission and Chat's
-`prompt_dispatched` event. Return the new turn ID and delivery outcome.
-A human takeover, draft, staged skill/context, queued work, active turn or
-pending decision yields a conflict. In 55 the original `qbr12-recovery-1`
-was terminal (`failed/ready`), yet the person who continued it still had a
-live worker on `louiselm-qbr.12.4.11`.
-
-Identical retries return the original receipt. Changed input conflicts. Inspect
-the same action ID after a lost reply. A lost registration leaves delivery
-unknown. Reconcile with the live owner and issue before explicit rebinding.
-A stopped, loadable conversation already has the operator-directed Resume path.
-
-**2. Can it close a finished child?** Add `close FILE` with the same guards
-and a reference to accepted work or a handback. The skill checks the delivered
-scope or recorded remainder, claim disposition and resource receipts. The
-owner checks for a later turn, visible human work, draft, queue and pending
-decisions. Missing proof or takeover returns “keep” with a reason. Await the
-`Session:dispose` callback and saved-queue fence, recheck the view, and report
-Session disposal and view removal or retention separately from external
-cleanup. A missing view without an owner receipt, or a failed callback, leaves closure unconfirmed.
-
-A grill can launch with “return on final confirmation.” Its usual final
-“Confirm and return” records decision revision, Session and turn and authorizes
-closing that view once idle. A new draft, later human turn or “keep discussing”
-wins. An unplanned takeover lasts until the person hands the child back.
-
-74's operation still reads `completed/ready` after manual close. Its exact
-`8df311cf` gates, two returned claims and cleaned VM established handback while
-integration stayed open (`louiselm-qbr.12.4.15.5:5913,5917`,
-`louiselm-qbr.12.4.15:5920`). When issue, inputs, environment, issuer and
-result match, consume confirmed evidence directly. Examples include the
-confined controls in `louiselm-6twgs.1`, human-confirmed prompt/draft/export
-in `louiselm-6twgs.2` and `louiselm-jzw3h`, two-guest pairing receipts in
-`louiselm-qbr.12:5661` and the host-scope decision in `louiselm-qbr.12.4.13`.
-Installed writer integration, physical acceptance (`louiselm-qbr.12.22`) and
-historical-cause judgment (`louiselm-qbr.12.48`) have separate gates.
-
-**3. What if the worker cannot take another turn?** 46 needed a maintainer
-relay after a policy interruption and held a disposable VM until handback
-(`louiselm-qbr.12.48:5360`). This supplied no quota diagnosis. A failed turn
-can leave a ready Session and record measured usage once. Surface the Session's
-typed failure (ID, revision, severity, title) and admission in the receipt.
-Today the helper reduces the diagnostic to text. Show an unclassified title as such.
-
-| Evidence | Next action |
-| --- | --- |
-| Reported temporary Model/Provider capacity | Honour a retry time or bounded backoff. With authority, try one same-Model continuation within the deadline after checking what ran. Hand back if still unavailable. |
-| Fresh exhausted bucket from Agent-advertised ACP `accountLimits` | Show the window and reset. Return held work before a long wait. Recheck at reset or use an approved alternative. Extra spend, account or Provider changes need explicit authority. |
-| Refusal, uncertain delivery or missing/stale limits | Respect the stop. Reconcile action, turn and tool effects. Never replay potentially effectful work or infer quota from tokens or context occupancy. |
-| Local limit | At 128 operation IDs, inspect existing work and stop allocating IDs in that registration. Closing a Chat does not release an ID. |
-
-Wake the parent ACP's bounded watch with a typed change. On reconnect inspect
-outstanding conditions by child/turn/revision. After registration loss, use
-recorded turns and Beads, retaining unknowns. Only when a person
-must act, show one updated status with cause, retry/reset time, held resources
-and the decision needed. Reuse the Session-failure Attention item where applicable.
-
-The child records the commit, evidence and remaining work, then returns its own claim with
-`br update --if-unchanged`.
-
-A future exact-claim return without a Model turn needs tracker support for
-one-use authority from the holder, bound to issue, assignee and version, audited
-under the actual caller. A changed claim conflicts. Until then report “claim
-retained” and its holder. Current takeover requires a fresh liveness snapshot,
-`abandoned_likely`, policy permission and guarded reclaim.
-
-**4. Can coding and grills use different defaults?** Propose optional
-`agents.<name>.delegation_defaults` keyed by declared phase. Coding
-(`implementation`) could select **6.1 Terra / max**, a grill (`design`)
-**6.2 Astra**. Inherit unspecified effort and access. Read-only discovery confirmed this review's explicit
-**6.2 Astra / max / Full access**. Codex Auto is
-unset in the maintainer's configuration.
-
-Explicit launch values win, then applicable phase preferences, then Agent
-defaults. Set Model first, validate dependent effort against the replacement
-advertisement and confirm the final tuple before dispatch. An unavailable
-requested value keeps the brief unsent. Show phase, effective Model, effort,
-access and each value's source in Chat and inspect. Apply presets at creation.
-A manual Model or effort choice pins the whole pair in Auto. Preserve
-permission policy, advisory phase ranking
-(`louiselm-mubf`) and opt-in qualified Auto (`louiselm-economical-routing-1ig31.1`).
-
-### Implementation order and acceptance
-
-1. **Inspect and follow up.** With mock ACP, switch focus and lose an ACK.
-   Retry once and require one exported instruction, the right child and intact
-   draft. Exercise 55's takeover and 53/76's stable ACP.
-2. **Close.** Replay 74's handback and a grill's final confirmation. Compare
-   clean disposal with typing during close and a failed disposal fence.
-3. **Recover.** Exercise overload with quota left, exhaustion and 128 spent
-   IDs. Reconnect the parent and require one actionable status. Use a
-   changed claim to check exact release, refusal and retained ownership.
-4. **Configure defaults and update the source-catalog skill.** Check unset,
-   coding, grill, override and unavailable effort on single and batch starts
-   against the dispatched turn or unsent brief.
-
-### Operator choices
-
-Choose which assignments close on verified handback, which grills return on
-confirmation, the retry budget and approved alternatives, and the phase
-preferences. A standing choice covers matching children. With matching
-receipts the target is one inspection and one guarded action plus its result,
-with zero human relays or manual closes.
-
-## AX rationale and skill ownership
-
-The configured-owner facade replaces source archaeology, picker keystrokes,
-window-focus targeting and repeated Session lookups. Its implementation stays
-private; callers need only data, operation IDs and the public reference.
-Existing typed events feed compact records. Operation ownership releases its
-observers and timers at completion, cancellation, disposal or deadline.
-Prompt payloads and result tails are not added to default audit logs.
-
-The **louiselm-jzw3h** fix observes dispatched prompts at the shared Session
-boundary. Chat can record/render direct submission once, preserve unrelated
-drafts and deduplicate live ACP echoes. Rejected or pre-dispatch-cancelled
-prompts create no submitted history; cancellation after dispatch retains it.
-The maintainer confirmed the original visible prompt, draft/context preservation
-and Markdown export in **louiselm-jzw3h** and **louiselm-6twgs.2**.
-
-`parent_turn_id` is correlation, not a budget or authorization. Starting a new
-task is delegation; canonical **Handoff** remains a takeover with the operator
-instruction and reviewed compacted transcript. The skill translates intent
-into existing controls; it owns no second scheduler, policy or durable store.
-
-`louiselm-sessions/SKILL.md` is maintained in the dotfiles Agent Skills catalog
-and generated/installed through that catalog's normal workflow. It points to
-the installed helper and keeps mechanics in plugin code. This guide documents
-the implementation and evidence; it does not duplicate the installed skill.
-
-The compact brief from the observed task remains a useful example:
-
-> In /home/lotso/code/botanotype, use louiselm-qa-review to prepare the first
-> human QA round for commit 931418e / botanotype-resin-workbench-252.8.6.
-> Read AGENTS.md and required references. Check complete-set selection, immutable
-> export retrieval after restart, and historical/stale handling. Prior software
-> gates reportedly passed; physical printer acceptance remains unverified.
-> Preserve other Sessions' A4 work. Deliver the QA plan path and first test
-> steps, then wait for the maintainer. No fixes, commit/push, paid AI calls,
-> printer operation or further children. Record confirmed bugs under your own
-> Session identity.
-
-## Verification
-
-| Slice | Acceptance |
-| --- | --- |
-| Prompt visibility (louiselm-jzw3h) | Direct submission appears once before its answer and in Chat export; unrelated draft survives. Rejection or cancellation before dispatch creates no submitted history; cancellation after dispatch retains it. ACP echoes never duplicate it. Maintainer confirms the screenshot reproduction. |
-| Configured-owner controls | Two concurrent children receive their own cwd/options/brief despite focus changes. Missing options, initialization/configuration failures, permission waits and uncertain writes yield bounded, attributable results. Retry cannot duplicate an admitted operation. |
-| Skill packaging | The installed catalog skill performs the same QA delegation without source archaeology or picker manipulation; report measured calls/bytes separately from tokens. |
-
-Executable slices follow `docs/agent-testing.md`: red/green focused Session and
-Chat regressions with the mock ACP Agent, complete Lua suite, StyLua, LuaLS,
-generated API/type/doc checks, and applicable installed gates. The accepted
-initial-turn skill exercise and visible prompt/context checks are recorded in
-**louiselm-6twgs.2**. Follow-up approval has separate configured-owner tests. Verified close remains a proposal.
-Disposable mock-Agent checks are not evidence of live Provider behavior or the
-maintainer's installed plugin revision. Documentation and generated output need
-no artificial failing behavior test.
-
-The installed skill was exercised by an independent consumer in a disposable
-editor with an offline ACP peer. Five command invocations (two helper/identity
-queries, start, watch, result inspection) used 866 UTF-8 command bytes and an
-809-byte request. The supplied advertised Model/effort/mode were confirmed;
-one prompt appeared before its reply, and the parent buffer/focus survived.
-This differs from the historical task and is not a token-savings measurement
-or evidence that a real QA deliverable was accepted.
-
-AX checklist reviewed: clear Session/Chat ownership and dependency direction;
-explicit IDs and authority boundaries; one configured control path; state before
-mutation and outcomes afterward; bounded errors/retries/cleanup; discoverable
-catalog entry and API reference; event-based, bounded output; existing lifecycle
-and tests reused; delivery ordered from visible correctness to usable controls
-to skill packaging. The documented request schema and CLI are the supported
-control surface; UI ownership and transport mechanics stay implementation details.
+- For reported temporary capacity, respect the retry time or use bounded
+  backoff. Only with authority and time left, try one same-Model continuation
+  after checking what ran. Return the work if capacity is still unavailable.
+- For a fresh exhausted [Account limit](account-limits.md), report the
+  window and reset time. Return held work before a long wait. Check again
+  at reset. Extra spend and Account or Provider changes need explicit approval.
+- At 128 operations, inspect existing IDs. Closing a Chat frees no ID.
+- Report held resources and claims. The worker records its evidence and
+  remaining work before returning its own claim with `br update --if-unchanged`.
+  Follow [QA transfers](agent-workflow.md#qa-transfers). A failed turn
+  never transfers ownership.
