@@ -1,22 +1,19 @@
 # Routing comparison decisions
 
-LouiseLM accepts a selected, payload-free JSON comparison report. Inspect the
-report, then run `:LouiselmApproveComparison {report-file}` or
-`:LouiselmRejectComparison {report-file}`. A rejected or absent report does not
-qualify a route. These commands record a decision only; they do not start a
-trial, submit a prompt, enable Auto, or change Provider disclosure permissions.
+Inspect a payload-free JSON report before deciding. Choose a regular file
+of at most 1 MiB.
 
-Each successful decision appends one revision. The latest decision for the
-exact scope determines eligibility. Editors sharing a store take an exclusive
-lock before reading and validating its history. If you see `comparison approval
-conflict`, your decision was not saved. Review the current decisions before
-retrying. LouiseLM never retries a conflicting approval automatically.
+- `:LouiselmApproveComparison {report-file}` records approval.
+- `:LouiselmRejectComparison {report-file}` removes eligibility for that scope.
 
-An interrupted writer can leave an empty `.lock` directory beside the JSON
-file. If conflicts persist, stop all writers using that store, check the last
-recorded revision and remove only the empty lock directory before retrying.
+These commands pass only the action and report. Neither starts a trial,
+submits a prompt, enables Auto or grants disclosure permission.
+**Approval alone can leave Auto on the baseline.** To authorize an economical
+choice, include separate economics with the headless decision below.
 
-The report has this version 1 shape (the values below are synthetic):
+## Report format
+
+Use version 1. This example uses synthetic data.
 
 ```json
 {
@@ -45,32 +42,23 @@ The report has this version 1 shape (the values below are synthetic):
 }
 ```
 
-`workload.kind` is `main` or `reader`; its `id` is an exact workload key. Each
-route names the configured Agent, resolved Provider, advertised Model, Model
-option ID, and the complete supported option tuple. Each explicitly selected
-fixture needs a source description, SHA-256 digest, and at least one acceptance
-check. Check results are `pass`, `fail`, or `pending`. Set
-`human_review_required` for fixtures that need human judgment; a missing or
-pending human result prevents approval. Both baseline and candidate results
-must be complete, and every candidate result must pass. A completed turn or
-Good feedback is not an acceptance check. Unknown fields are rejected.
+Use `main` or `reader` and an exact workload ID. Each distinct route needs
+the configured Agent, resolved Provider, advertised Model, Model option ID
+and complete supported option tuple. Unknown fields fail validation.
 
-Headless callers use `require("louiselm.routing.qualification").new(path)` and
+Select at least one fixture. Give each a unique ID, source description,
+SHA-256 digest and at least one check. Results are `pass`, `fail` or `pending`.
+Set `human_review_required` on every fixture. Include a human result only
+when required. Approval requires complete results on both sides, including
+any required human review. Every candidate result must pass. Completion
+and Good feedback cannot replace checks.
+
+## Save economics with a decision
+
+Open `require("louiselm.routing.qualification").new(path)`. Use a nonempty
+path, preferably absolute. A report-only headless decision is
 `store:decide({ action = "approve", report = selected_report }, callback)`.
-Optional `economics` is a separate array of
-`{route, kind, metric, value, unit, provenance}` entries: `route` identifies
-`baseline` or `candidate`, `kind` is `estimated` or
-`measured`, `metric` is `api_cost`, `quota`, or `latency`, and an API cost uses a
-three-letter currency unit. `api_for_quota` is separate again:
-`{max_extra_cost = {value, currency}, provenance}`. Its presence is the
-explicit allowance to trade additional API spend for quota headroom. The
-selection check bounds the approved extra cost for the compared workload; it
-does not meter cumulative spending or enforce a Provider billing limit. Neither
-planning estimates nor these decisions edit factual usage history. Figures
-without a route remain descriptive and cannot justify automatic selection.
-
-For example, an operator may approve the report above with separate estimated
-API costs:
+To add economics, pass them alongside the report.
 
 ```lua
 store:decide({
@@ -84,6 +72,23 @@ store:decide({
   },
 }, callback)
 ```
+
+Each `economics` entry needs a finite nonnegative value, unit, provenance,
+kind (`estimated` or `measured`) and metric (`api_cost`, `quota` or `latency`).
+Use three uppercase currency letters for costs. Figures without a route
+(`baseline` or `candidate`) are descriptive only.
+
+- Supply at least one API cost comparison. Pair each currency and quota
+  unit exactly once per route with matching kinds. Missing, duplicate or
+  incompatible figures keep the baseline.
+- Reduce cost or quota use without worsening either. Only a quota gain can
+  justify extra cost. Explicitly approve
+  `api_for_quota = { max_extra_cost = { value = 1, currency = "USD" }, provenance = "operator allowance" }`
+  with a sufficient amount in the matching currency. This bounds only the
+  planned difference for this workload. It cannot cap cumulative billing.
+- Estimates can qualify but stay separate from actual usage. Tokens, output
+  size, context occupancy, unsupported Account limits and latency alone
+  cannot establish savings. No credential store or Provider API is consulted.
 
 ## Auto selection
 
@@ -104,60 +109,34 @@ auto = {
 }
 ```
 
-An Auto submission resolves its rule from the headless caller's explicit
-`workload`, then a selected Skill name with a matching rule, then an explicitly
-declared canonical phase. A headless example is
+Auto resolves an explicit `workload` first, then a matching selected Skill,
+then a declared canonical phase. For example, use
 `session:prompt(content, callback, { workload = "implementation" })`.
-Chat forwards the metadata of exactly one staged Skill, not prompt keywords,
-an old turn's phase, or a Skill bypassed by a direct slash command. Inferred
-phases and multiple selected Skills are uncertain. Helper `parent_turn_id`
-may share this metadata but never selects a rule by itself.
+Chat forwards exactly one staged Skill unless a direct slash command bypasses
+it. Prompt keywords, earlier phases, inferred phases, multiple selected Skills
+and a helper's `parent_turn_id` alone cannot select a rule.
 
-The rule requires an exact approved **main** workload comparison, current
-advertised baseline and candidate Model/effort choices, all other supported
-options, resolved Providers, and any declared Agent constraints. Capabilities
-are eligibility constraints, not Model-quality evidence. Reader approvals and
-legacy recommendations do not qualify a main turn. Omit `effort` only when the
-Agent advertises no thought-level option.
+Require an exact approved `main` comparison for the same Agent. Check current
+Model and effort choices, all other options, Providers and Agent constraints.
+Omit effort only without a thought-level option. Capabilities alone say
+nothing about quality. Reader approvals and legacy recommendations cannot
+qualify main turns.
 
-Economics must contain one comparable baseline/candidate API-cost pair per
-currency, with the same `kind`. Money, quota and latency stay separate; incomplete,
-duplicate or incompatible figures select the baseline. Explicitly approved
-estimates may qualify, but are never relabelled as measured usage. A candidate
-must improve cost or comparable quota without worsening either unless explicitly
-permitted to trade extra API cost for quota. Extra API cost
-additionally needs quota improvement and a matching, sufficient
-`api_for_quota.max_extra_cost` allowance. Tokens, output size, context occupancy,
-unsupported Account limits and latency alone cannot establish savings. No
-credential store or Provider API is consulted.
+Manual pairs bypass rules. Without `auto`, submission stays ordinary.
+Missing rules, qualification, economics or a workload keep the baseline.
+Admission confirms the requested pair, records the decision and commits
+the start row before dispatch. Stale approval or configuration stops
+dispatch without retry. Records include both pairs, rule, workload, approval
+revisions, economic basis and fallback reason, without prompt or Skill content.
 
-Without a classifier, missing metadata keeps the configured baseline. Missing
-rules, qualification or economic evidence always keep the baseline. A manual pair bypasses rule selection. The existing admission
-transaction confirms the requested Model and effort, persists the decision,
-and commits the prepared turn before dispatch. Approval/configuration changes
-during preparation reject stale admission without sending or retrying the
-prompt. Decisions record the selected and baseline pairs, resolved rule/workload,
-approval revisions, labelled economic basis and any fallback reason, never raw
-prompt or Skill content.
-
-The production qualification store is
-`$XDG_STATE_HOME/louiselm/routing-evidence.json.qualifications.json` (with the
-usual shared state-root fallback). Headless owners may supply an absolute
-`qualification_path` in `Session.new`'s third argument. Approvals do not enable
-Auto; rules are inactive in manual mode and absent `auto` retains ordinary
-submission behavior.
-
-Failed economical attempts set Session-local recovery intent. The next
-authorized Auto submission uses confirmed baseline and records
-`fallback_reason = "economical_failure"`; its admission decision names the
-failed turn and reason. Recovery survives supported resume and stays pending
-through unsent, cancelled or failed continuations until one completes. A later
-manual pin wins. A failed turn pauses separately queued follow-ups; after review,
-Continue can release one when the Session is safe, but never replays the failed prompt, reruns tools, undoes
-workspace changes, restarts an Agent or creates a Handoff automatically.
-Unavailable baseline or a dead Session retains input for operator action.
-Operational failures never rewrite qualification approvals; completed turns
-remain observations rather than correctness evidence.
+After an economical failure the next authorized Auto submission confirms
+the baseline with `fallback_reason = "economical_failure"`. The decision
+identifies the failed turn and reason. A manual pin wins. Recovery survives
+supported resume and stays pending until completion. Review paused follow-ups
+before Continue. If the baseline or Session is unavailable, keep the input
+for operator action. Nothing retries, undoes work, restarts an Agent, creates
+a Handoff or changes approval automatically. See
+[turn recovery](turn-recording.md#recovery-after-an-economical-attempt).
 
 ## Optional classification
 
@@ -182,13 +161,12 @@ classifier = {
 }
 ```
 
-Rules run first. A pin, recovery, explicit workload, matching rule or
-helper parent ID skips classification. An unresolved Skill or phase can use it
-only if at least one distinct main pair already passes the same advertised
-options, comparison and economic checks. The classifier receives a sorted
-list of those workload names. It can select one index or decline with zero.
-Uncertain, invalid and stale answers leave the baseline in force. If authority
-changes during main configuration, admission stops and preserves unsent input.
+Pins, recovery, explicit workloads, matching rules and helper parent IDs
+skip classification. An unresolved Skill or phase may use a classifier
+only with a distinct eligible main pair. The helper sees sorted workload
+names and returns one index or zero to decline. Uncertain, invalid and stale
+answers keep the baseline. Authority changes during configuration stop
+admission and preserve unsent input.
 
 One fresh Session must acknowledge the maintained adapter's tool-less
 `selectedContent` version 1 contract and confirm the exact Provider and all
@@ -209,44 +187,48 @@ than 32 trimmed bytes needs at least one remaining exchange. Otherwise it stays
 on baseline, as does a prompt too large to fit. Queued work uses the context
 and current approvals at release.
 
-Open `:LouiselmSessionOptions` to review the standing classifier approval
-separately from Reader. The read-only rows show the approved Provider, helper
-Model, disclosure limits and latest decision. The winbar summarizes progress
-when space permits. A main pin bypasses classification even with Reader on.
-The main request is the chosen Model and effort. ACP options show the currently
-confirmed pair, which can differ while configuration is pending or after a
-refusal. A classifier timeout, unsupported route or invalid answer leaves Auto
-on baseline. Cancellation ends admission without sending the main prompt.
+In `:LouiselmSessionOptions`, review the classifier separately from Reader.
+Read-only rows show Provider, Model, limits and latest decision. The winbar
+shows progress when space permits. Confirmed ACP options can differ from
+the requested pair while pending or after refusal. Timeouts and unsupported
+routes keep the baseline. Cancellation ends admission without main dispatch.
 
-`session:inspect().routing_decision` mirrors the current attempt's published
-`admission_decided` data. A new attempt clears it. Refresh
-`session:inspect().classifier` on `classifier_changed` for pending work and
-asynchronous usage. Its byte and exchange counts are configured maxima.
-Only `selection.classifier.disclosure` records dispatch to the approved helper
-Provider and Model, with the actual encoded bytes and complete exchange count.
-Local dispatch cannot prove remote receipt or billing. A helper turn ID alone
-can mean preparation stopped before dispatch.
+### Audit a classification
 
-On `admission_decided`, a qualified `selection` without `classifier` came from
-rules. For classification inspect `selection.classifier.outcome` (including
-`selected`, `uncertain`, `missing_context`, `no_candidate`, `deadline` and
-`stale`), `elapsed_ms` and `deadline_ms`. Join its optional `turn_id` to the
-helper decision's `parent_turn_id`, prepared route and ordinary cost and usage
-observations. Count each helper turn once, including failures. Missing usage
-and final billing after cancellation remain unknown. Receipts omit raw input
-and answers. The read-only `classifier.usage` snapshot uses the same exact-turn
-usage query as the explorer. Token fields appear only when measured. Cost
-requires a valid cumulative delta in one currency with complete observations.
-Unknown includes pending and unavailable readings. Include classifier overhead
-when comparing whole-task savings, even if main dispatch fails.
+- `session:inspect().routing_decision` mirrors `admission_decided` until the
+  next attempt. Qualified `selection` without `classifier` means rules.
+  Inspect `selection.classifier.outcome` (`selected`, `uncertain`,
+  `missing_context`, `no_candidate`, `deadline`, `stale` and other outcomes),
+  `elapsed_ms` and `deadline_ms`.
+- Refresh `session:inspect().classifier` on `classifier_changed`. Counts here
+  are maxima. Only `selection.classifier.disclosure` records dispatch, with
+  Provider, Model, actual encoded bytes and complete exchanges. No raw inputs
+  or answers enter the receipt. Dispatch proves neither receipt nor billing.
+- Join the optional `turn_id` to the helper's `parent_turn_id`, route and
+  usage observations. Preparation alone may allocate an ID. Count each
+  helper once, even after failure or absent main dispatch.
+  `classifier.usage` uses the explorer's exact-turn query. Tokens require
+  measurements. Cost requires a complete cumulative delta in one currency.
+  Pending or unavailable readings and final charges after cancellation can
+  remain unknown. Include this overhead in savings comparisons.
 
 ## Lookup and revision checks
 
-`store:lookup({workload, baseline, candidate, policy_revision}, expected_revision, callback)`
-returns a matching approved report with its report ID, policy revision, and
-durable approval revision. The scope must exactly match both routes and the
-workload and current policy revision. Read `store:revision(callback)` during preparation and pass that
-revision at the final admission check; any intervening decision refuses the
-stale lookup. An invalid or corrupt approval file fails closed. A matching
-decision's revision may be older than the current global revision; admission
-records both and rechecks the global revision immediately before dispatch.
+The default store is
+`$XDG_STATE_HOME/louiselm/routing-evidence.json.qualifications.json`, with
+the shared state fallback. Headless owners can set `qualification_path` in
+the third argument to `Session.new`.
+
+Each saved decision adds one revision. Writers lock the store before reading
+and validating it. Lookup alone takes no lock. A `comparison approval conflict`
+leaves the decision unsaved. Review before retrying. There is no automatic
+retry. If a stale `.lock` directory remains, stop all writers, check the last
+revision and remove only the empty sibling lock directory.
+
+Read `store:revision(callback)` during preparation. Pass that global revision
+to `store:lookup({workload, baseline, candidate, policy_revision}, expected_revision, callback)`.
+The latest exact match wins. Approval returns the report, ID, policy revision
+and approval revision, which may predate the global revision. Rejection or
+absence gives no eligibility. Invalid history fails closed. Admission records
+both revisions and rechecks the global one just before dispatch. Any intervening
+decision invalidates the lookup.
