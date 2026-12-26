@@ -477,7 +477,7 @@ Online local builds use `LOUISELM_DEMO_PACKAGE_TOKEN` with GitLab package-read
 access; CI uses its same-project job token. With dependencies, the pinned MyST
 theme and exact demo assets already staged, use
 `npm run site:build -- --offline-assets /private/demo-assets` without a token.
-The existing demo promotion guide describes the required offline inputs.
+The [demo promotion guide](https://github.com/euri10/louiselm/blob/main/demo/promotion.md) describes the required offline inputs.
 
 ## License and project policies
 
