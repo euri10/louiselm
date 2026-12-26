@@ -10393,6 +10393,15 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    fun multipleDenialsAreCountedWithoutFailures() {
+        PhoneScreenFixture.latest = (1L..2L).map { seq ->
+            PhoneControlEntry.Tool(seq, "request-$seq", "Run command", "failed", "", false, "Permission rule")
+        }
+        openRotationSession()
+        assertEquals("Show 2 tools · 2 denied", shownButtonText("2 tools · 2 denied").contentDescription)
+    }
+
+    @Test
     fun sharedToolLabelsAreReadableInsideAFailedGroup() {
         val tools = sharedFacts().getJSONObject("tools")
         val statuses = tools.keys().asSequence().toList()

@@ -289,13 +289,16 @@
         <item quantity="one">%1$s · %2$d failed</item>
         <item quantity="other">%1$s · %2$d failed</item>
     </plurals>
+    <plurals name="phone_tools_denied">
+        <item quantity="one">%1$s · %2$d denied</item>
+        <item quantity="other">%1$s · %2$d denied</item>
+    </plurals>
     <string name="phone_tool_status">%1$s · %2$s</string>
     <string name="phone_tool">Tool</string>
     <string name="phone_tool_pending">Pending</string>
     <string name="phone_tool_failed">Failed</string>
     <string name="phone_tool_icon">%1$s %2$s</string>
     <string name="phone_tool_denied">Denied · %1$s</string>
-    <string name="phone_tools_denied">%1$s · %2$d denied</string>
     <string name="phone_tool_completed">Completed</string>
     <string name="phone_tool_cancelled">Cancelled</string>
     <string name="phone_tool_unknown">Unknown</string>

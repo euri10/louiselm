@@ -522,7 +522,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         val failed = tools.count { it.status == "failed" && it.denialReason == null }
         val denied = tools.count { it.denialReason != null }
         if (failed > 0) title = activity.resources.getQuantityString(R.plurals.phone_tools_failed, failed, title, failed)
-        if (denied > 0) title = activity.getString(R.string.phone_tools_denied, title, denied)
+        if (denied > 0) title = activity.resources.getQuantityString(R.plurals.phone_tools_denied, denied, title, denied)
         for (tool in tools) {
             if (tool.status == "in_progress" || tool.status == "pending") {
                 val status = if (tool.status == "pending") R.string.phone_tool_pending else R.string.phone_tool_running
