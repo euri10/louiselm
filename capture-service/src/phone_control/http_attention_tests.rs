@@ -780,14 +780,20 @@ async fn notification_resolution_requires_fresh_signed_read_and_exact_generation
         "stale_subject"
     );
     let check = [&[2_u8][..], &unhex(&reference)].concat();
+    let delivery = pairing.notification_status().unwrap();
+    let waiting = store.snapshot().unwrap();
     assert_eq!(resolve(&period, 0, 20, &check).await["cleared"], json!([]));
+    assert_eq!(store.snapshot().unwrap(), waiting);
     store.set_eligible(&key, false).unwrap();
     assert_eq!(resolve(&period, 0, 21, &check).await["cleared"], json!([]));
     store.clear(&key).unwrap();
     store.set_eligible(&permission, false).unwrap();
     assert_eq!(resolve(&period, 0, 26, &check).await["cleared"], json!([]));
     store.clear(&permission).unwrap();
+    let empty = store.snapshot().unwrap();
     let cleared = resolve(&period, 0, 22, &check).await;
+    assert_eq!(store.snapshot().unwrap(), empty);
+    assert_eq!(pairing.notification_status().unwrap(), delivery);
     assert_eq!(
         cleared,
         json!({"v":1,"type":"notification_check","request_id":format!("{:032x}",22),
