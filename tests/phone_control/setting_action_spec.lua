@@ -235,6 +235,51 @@ T["Close needs current review, operate permission and the original work at gate 
   assert(not permission.respond({ outcome = { outcome = "selected", optionId = "allow-once" } }))
 end
 
+---Deliver ordinary Agent output through the Session's own update path.
+local function stream(session, text)
+  local before = session.history.revision
+  assert(session.client).options.on_notification({
+    method = "session/update",
+    params = {
+      sessionId = session.acp_session_id,
+      update = { sessionUpdate = "agent_message_chunk", content = { type = "text", text = text } },
+    },
+  })
+  assert(session.history.revision > before)
+end
+
+T["Close accepts new output but refuses a new request after the review"] = function()
+  local session, request, read, commit = registered_session()
+  request.grant.groups = { "read", "operate_sessions" }
+  local signed = request.request
+  local function review()
+    signed.action, request.type, signed.payload, signed.expected_revision = 1, "read_session", "00000000000000000001", 0
+    local page = read(request)
+    signed.action, request.type, signed.payload, signed.expected_revision = 14, "close_session", "01", page.revision
+    signed.payload_hash = nvim.fn.sha256(string.char(1))
+  end
+  assert(session:prompt("write for a long time"))
+  assert(nvim.wait(6000, function()
+    return session:inspect().status == "waiting_permission"
+  end))
+  review()
+  stream(session, "one ")
+  session.interactions[1] = { event = { type = "interaction_requested", data = {} } }
+  MiniTest.expect.equality(read(request).type, "action_prepared")
+  MiniTest.expect.equality(commit(signed.operation_id, "06").state, "fenced_no_effect")
+  MiniTest.expect.equality(session:inspect().status, "waiting_permission")
+  session.interactions[1] = nil
+  signed.operation_id = string.rep("0a", 16)
+  review()
+  stream(session, "two ")
+  MiniTest.expect.equality(read(request).type, "action_prepared")
+  stream(session, "three ")
+  MiniTest.expect.equality(commit(signed.operation_id, "07").state, "accepted")
+  assert(nvim.wait(6000, function()
+    return session:inspect().status == "disposed"
+  end))
+end
+
 for _, failure in ipairs({ "queue", "shutdown" }) do
   T["Close retains unknown after failed " .. failure] = function()
     local session, request, read, commit, directory = registered_session()

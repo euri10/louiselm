@@ -461,9 +461,9 @@ Action `14`, `close_session`, requires both `read` and `operate_sessions`,
 a registered writer and an Act signature. Use exactly payload `01`,
 `interaction=1`, nonzero operation, controller and subject IDs and the
 nonzero revision of a fresh newest action-1 page. Reading for Close never
-sends action 89. The revision binds the exact work, requests and queue,
-including replacements. The owner remembers the reviewed turn and queue
-revision and checks them again at gate use. Refuse incomplete request
+sends action 89. The revision selects that review. The owner remembers its
+turn, status, requests and queue revision, including replacements, and
+compares them again at gate use. New Agent output alone does not refuse Close. Refuse incomplete request
 facts, unsettled queue changes, stale reviews and a second Disposal.
 Confirm once for work, requests or queued instructions. Unread alone is quiet.
 

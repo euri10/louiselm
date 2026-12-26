@@ -396,6 +396,41 @@ local function receipt_current(subject, state, turn, revision)
     and state.unread_turn_id == turn
 end
 
+---Facts a Close review consents to end. Streamed output is not one of them:
+---it advances the page revision, so a working Session could never be closed.
+local function close_facts(session)
+  local state, requests = session:inspect(), {}
+  for index, pending in ipairs(session.interactions) do
+    requests[index] = pending.event
+  end
+  return {
+    turn = state.turn_id,
+    status = state.status,
+    queue = session:queue_inspect().revision,
+    permission = session.permission_event,
+    requests = requests,
+  }
+end
+
+local function close_unchanged(review, session)
+  local now = close_facts(session)
+  if
+    #review.requests ~= #now.requests
+    or review.turn ~= now.turn
+    or review.status ~= now.status
+    or review.queue ~= now.queue
+    or review.permission ~= now.permission
+  then
+    return false
+  end
+  for index, event in ipairs(now.requests) do
+    if review.requests[index] ~= event then
+      return false
+    end
+  end
+  return true
+end
+
 -- The receiver confirms the verified operation on this same connection
 -- after checking its live read lease again. Consume that confirmation once.
 local function confirm_answer(self, pending, message, line)
@@ -1642,16 +1677,12 @@ function Controller:read(line, callback)
                   if
                     not review
                     or review.revision ~= expected
-                    or session.history.revision ~= expected
-                    or review.turn ~= state_now.turn_id
-                    or review.status ~= state_now.status
-                    or review.queue ~= queue.revision
+                    or not close_unchanged(review, session)
                     or queue.pending
                     or queue.uncertain
                     or session.disposal_callbacks
                     or state_now.status == "disposing"
                     or #session.permission_queue > 0
-                    or session.permission_event ~= review.permission
                   then
                     return false, "stale_subject"
                   end
@@ -1813,7 +1844,6 @@ function Controller:read(line, callback)
                 if #nvim.json.encode(page) + 1 > MAX_LINE then
                   finish(error_result("unavailable"))
                 else
-                  -- History advances on every request, transition and published queue change.
                   -- Refuse a review that omitted live requests or unresolved queue state.
                   if before == 0 then
                     subject.close_review = nil
@@ -1824,13 +1854,8 @@ function Controller:read(line, callback)
                       and not (page.current_permission and page.current_permission.incomplete)
                       and (state_now.status ~= "waiting_permission" or page.current_permission)
                     then
-                      subject.close_review = {
-                        revision = page.revision,
-                        turn = state_now.turn_id,
-                        status = state_now.status,
-                        queue = page.queue.revision,
-                        permission = subject.session.permission_event,
-                      }
+                      subject.close_review = close_facts(subject.session)
+                      subject.close_review.revision = page.revision
                     end
                   end
                   if page.answer_seq then

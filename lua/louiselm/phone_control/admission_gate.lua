@@ -487,6 +487,7 @@ function M.check_stop(gate, session, turn_id)
 end
 
 ---Consume a Close gate once, immediately before Session Disposal.
+---The owner compares the reviewed work, requests and queue in the same step.
 ---@param gate table
 ---@param session table
 ---@return boolean valid
@@ -495,10 +496,7 @@ function M.check_close(gate, session)
     return false
   end
   gate.used = true
-  return gate.closing == true
-    and gate.session == session
-    and rawget(gate.projection, "revision") == gate.expected_revision
-    and consume(gate)
+  return gate.closing == true and gate.session == session and consume(gate)
 end
 
 ---Consume the signed Answer gate at the native response boundary.
