@@ -58,6 +58,7 @@ open class PhoneControlActivity : Activity() {
     internal lateinit var sessionMenu: LinearLayout
     internal lateinit var sessionDock: LinearLayout
     internal lateinit var sendDock: LinearLayout
+    internal lateinit var sessionNotices: LinearLayout
     private lateinit var shade: FrameLayout
     private var sheetScroll: ScrollView? = null
     internal val sheetVisible get() = sheetScroll != null
@@ -248,6 +249,8 @@ open class PhoneControlActivity : Activity() {
         sessionMenu = menuPanel()
         sessionDock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         sendDock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sessionNotices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sendDock.addView(sessionNotices)
         val page = contentView()
         scroll = page
         // Resize the actual scroll viewport so native focus scrolling keeps the editor above the IME.
@@ -267,6 +270,12 @@ open class PhoneControlActivity : Activity() {
                 WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             shade.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            // With a keyboard, wrapped notices must scroll instead of squeezing out the editor.
+            val parent = if (insets.getInsets(WindowInsetsCompat.Type.ime()).bottom > 0) workspaceContent else sendDock
+            if (sessionNotices.parent !== parent) {
+                (sessionNotices.parent as ViewGroup).removeView(sessionNotices)
+                parent.addView(sessionNotices, if (parent === sendDock) 0 else parent.childCount)
+            }
             insets
         }
         root.addView(safeArea)
@@ -903,7 +912,7 @@ open class PhoneControlActivity : Activity() {
         sessionMenuButton.visibility = if (live) View.VISIBLE else View.GONE
         sessionDock.visibility = if (live && !sessionScreen.replying) View.VISIBLE else View.GONE
         sendDock.visibility = workspaceContent.visibility
-        queueControls.renderStopResult(live)
+        sessionNotices.isVisible = live
         if (!live) clearSessionLayout()
         body.gravity = when {
             sessionSelection.showingSelection -> body.gravity
@@ -915,8 +924,10 @@ open class PhoneControlActivity : Activity() {
     }
 
     private fun clearSessionLayout() {
+        sessionNotices.visibility = View.GONE
         if (sheetVisible && sessionMenu.parent === sheetScroll) hideSheet()
         if (sessionScreen.sessionPage == null) {
+            queueControls.clearStopResult()
             sessionMenu.removeAllViews()
             sessionDock.removeAllViews()
         }

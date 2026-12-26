@@ -364,7 +364,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             setText(R.string.phone_send_choices)
             visibility = View.GONE
         }
-        activity.sendDock.addView(choiceHint)
+        activity.sessionNotices.addView(choiceHint)
         stopControls.addDock(sendButton)
         draftDiscardButton = Button(activity).apply {
             setText(R.string.phone_draft_discard)

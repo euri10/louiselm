@@ -37,7 +37,7 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
             pad(16, 0)
             visibility = View.GONE
         }
-        activity.sendDock.addView(stopResult)
+        activity.sessionNotices.addView(stopResult)
         queueEditButton = Button(activity).apply {
             setText(R.string.phone_queue_recover)
             setOnClickListener { activity.textDrafts.recoverQueue() }
@@ -50,12 +50,10 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
             activity.textDrafts.hasQueueEdits) View.VISIBLE else View.GONE
     }
 
-    fun renderStopResult(live: Boolean) {
-        if (sessionScreen.sessionPage == null) {
-            lastTurn = null
-            stopResult.removeAllViews()
-        }
-        stopResult.visibility = if (live && stopResult.childCount > 0) View.VISIBLE else View.GONE
+    fun clearStopResult() {
+        lastTurn = null
+        stopResult.removeAllViews()
+        stopResult.visibility = View.GONE
     }
 
     fun addQueue(page: PhoneControlReply.SessionPage) {

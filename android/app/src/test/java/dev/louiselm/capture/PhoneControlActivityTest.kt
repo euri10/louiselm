@@ -20,7 +20,6 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
@@ -6496,8 +6495,10 @@ class PhoneControlActivityTest {
         activity.savedPicture("composer", bottom = true)
         val root = activity.findViewById<ViewGroup>(android.R.id.content)
         fun layout() {
-            root.dispatchApplyWindowInsets(WindowInsets.Builder()
-                .setInsets(WindowInsets.Type.ime(), android.graphics.Insets.of(0, 0, 0, 280)).build())
+            ViewCompat.dispatchApplyWindowInsets(root, WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 24, 0, 48))
+                .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, 280))
+                .setVisible(WindowInsetsCompat.Type.ime(), true).build())
             root.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY))
             root.layout(0, 0, 320, 640)
@@ -6513,12 +6514,12 @@ class PhoneControlActivityTest {
         assertEquals("Stop current work", stop.createAccessibilityNodeInfo().contentDescription)
         assertTrue(stop.createAccessibilityNodeInfo().isClickable)
         val before = bounds(send)
-        assertTrue(before.top >= bounds(hint).bottom && before.bottom <= 360)
+        assertTrue(before.top >= bounds(activity.scroll).bottom && before.bottom <= 360)
         assertTrue(bounds(stop).right < before.left && bounds(stop).height() >= 48)
         assertTrue(stop.lineCount == 1 && send.lineCount == 1)
-        assertTrue(activity.scroll.height > 0)
-        val order = visibleLabels(activity.sendDock)
-        assertTrue(order.indexOf(hint.text.toString()) < order.indexOf("Stop") && order.indexOf("Stop") < order.indexOf("Send"))
+        assertTrue("The whole editor fits above the keyboard", bounds(activity.scroll).contains(bounds(replyInput())))
+        val order = visibleLabels(root)
+        assertTrue(order.indexOf(hint.text.toString()) in 0 until order.indexOf("Stop") && order.indexOf("Stop") < order.indexOf("Send"))
         PhoneScreenFixture.sessionStatus = "ready"
         PhoneScreenFixture.stopTurnId = null
         PhoneScreenFixture.sessionQueue = null
