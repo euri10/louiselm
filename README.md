@@ -91,7 +91,7 @@ helper** check. The check runs the helper's help command. A warning does
 not block local chat. Neither the connection nor the check grants phone access.
 
 Run `:LouiselmPhone` to pair a phone and manage its Session access. This
-uses the configured local capture command. See the [phone setup steps](android/README.md#phone-control-workspace)
+uses the configured local capture command. See the [phone setup steps](https://github.com/euri10/louiselm/blob/main/android/README.md#phone-control-workspace)
 for the receiver requirements, comparison and recovery.
 
 Every Agent must declare its access/quota `provider`, independently of the Model
