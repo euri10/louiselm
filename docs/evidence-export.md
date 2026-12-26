@@ -1,102 +1,87 @@
 # Evidence export
 
-`:LouiselmForensicsExport` creates a new private JSON artifact from explicit
-selections in one Forensics record. It works without an open chat. Nothing is
-uploaded or attached automatically; the record and its source files stay unchanged.
-
-To include JSONL evidence, collect Forensics for a named live Session with one
-explicit source pointer:
-
-```vim
-:LouiselmForensics AGENT ACP_SESSION_ID acp_log:/absolute/session.jsonl
-```
-
-Use `agent_transcript:/absolute/session.jsonl` for an Agent's native transcript.
-The source path must be absolute, at most 4096 bytes, and contain no NUL. Escape
-spaces with a backslash. Collection checks file metadata asynchronously and
-records whether the selected regular file is present, missing, or inaccessible;
-symlinks and nonregular files are inaccessible. It never reads source content,
-searches for logs, or verifies that the file belongs to the named Session. The
-record and view explicitly label this as a caller-declared source. A later
-export rechecks and reads only its bounded selections, so presence at collection
-does not guarantee later availability or valid JSONL.
-
-The headless `collect_forensics` options accept the same single pointer as
-`source = { kind = "acp_log", path = "/absolute/session.jsonl" }`, with
-`"agent_transcript"` as the other supported kind. Omit it to retain ordinary
-collection without a log pointer. An explicit ACP log replaces the omitted
-ACP entry; a native transcript follows the existing ACP and Git entries.
-
-First inspect the record with `:LouiselmForensicsView /path/to/record.json`.
-Choose observation fields or inclusive line ranges from its `evidence_sources`
-array (indices start at 1), then supply a new output path:
+Open `:LouiselmForensicsView /path/to/record.json`. Choose observations or
+line ranges from one record. Write a new private JSON file, then inspect
+each item's state before sharing. You can do this without an open chat.
+Nothing uploads automatically. The record and sources stay unchanged.
 
 ```vim
 :LouiselmForensicsExport /path/to/record.json /path/to/evidence.json observation:capabilities source:1:12:18
 ```
 
-Escape spaces in command paths with a backslash. The destination directory must
-already exist, be operator-owned, and exclude group/world writes. Keep it and
-its ancestor paths under your control throughout export. A symlink as the output
-directory is refused. Existing files, including the source record, are never overwritten.
-The artifact is published through a private temporary file with mode `0600`.
-Inspect its item states before attaching it to an external issue.
+This requests capabilities and lines 12 through 18 of the first entry in
+`evidence_sources`. Escape spaces in paths with a backslash. Keep paths
+within 4096 bytes and free of NUL. Use an existing directory you own with
+no group or world write access. Keep its ancestors under your control.
+Export refuses a symlink directory and never overwrites a file. It publishes
+through a private temporary file with mode `0600`.
 
-The artifact also carries `output_provenance`. Ordinary Sessions report
-`not_managed`. Missing or unverifiable bindings, including historical ones,
-report `unknown`. Export leaves the collection-time observation in the private
-record unchanged.
+## Select a source at collection
 
-Selectors are `observation:FIELD` and `source:INDEX:FIRST:LAST`. Observation fields
-are `agent`, `agent_version`, `cwd`, `model`, `options`, `capabilities`,
-`neovim_version`, `louiselm_version`, `git_commit`, `git_branch`, and `dirty_files`.
+For JSONL ranges, collect Forensics for a live Session with one explicit
+source. Use an absolute path of at most 4096 bytes without NUL.
+Verify the file belongs to that Session yourself.
 
-Forensics records the local branch name in `git_branch`, including periods
-as in `release/0.1.0`, without the upstream or ahead/behind counts. Before
-the first commit it records the branch name. A detached HEAD appears as
-`HEAD (no branch)`. The snapshot limits branch names to 256 bytes and
-`dirty_files` to 100 entries. Selecting only `observation:capabilities`
-omits Git evidence.
+```vim
+:LouiselmForensics AGENT ACP_SESSION_ID acp_log:/absolute/session.jsonl
+```
 
-Source ranges support indexed `acp_log` and `agent_transcript` regular JSONL files.
-Collection without an explicit source has no log pointer: export reports that
-selection as missing; it does not discover or load another Session's logs. Use
-observation selections for recorded Git state; export does not execute Git or
-follow source symlinks.
+Use `agent_transcript:/absolute/session.jsonl` for a native transcript.
+Headless `collect_forensics` accepts
+`source = { kind = "acp_log", path = "/absolute/session.jsonl" }` or kind
+`"agent_transcript"`. An ACP pointer replaces the omitted ACP entry.
+A native pointer follows the ACP and Git entries.
 
-The versioned artifact uses `kind: evidence_export`, `schema_version: 1`, and
-`redaction: structure-only-v1`. Each item carries its selection and a state:
-`exported`, `missing`, `unreadable`, `unsupported`, `invalid_json`, `changed`, or
-`limit_exceeded`. A range is exported only if every selected line was read and
-decoded. Other states contain no partial line payloads. A successful command can
-therefore produce an artifact containing only unavailable selections.
+Collection checks metadata asynchronously. It labels the absolute path as
+caller-declared and records present, missing or inaccessible. Symlinks and
+nonregular files are inaccessible. Collection never searches for logs or
+reads their content. Without a pointer the log is missing. Export rechecks
+availability and never follows source symlinks.
 
-Redaction is a conservative structural projection. It retains fixed protocol
-field names, a small allowlist of protocol enums, booleans, array order, and
-selected line numbers. All other scalar values become `[redacted]`; unknown
-object keys are replaced with a count. This removes free-form messages, prompts,
-tool arguments, secrets, numeric identifiers, host paths, and Session identities
-without relying on secret-pattern matching. Version/model/branch strings are
-also redacted. Operator profile bytes embedded in selected ACP or native
-transcript content are excluded by this same projection. It is useful for event
-shape and ordering, not verbatim content or request-ID correlation.
-Protocol-shaped fields remain untrusted observations,
-not claims that a valid ACP exchange occurred.
+## Select observations and ranges
 
-Bounds are fixed: 16 selections, 200 selected lines total, line numbers at most
-10,000, source indices at most 100, 64 KiB per selected line, and a 1 MiB scan
-prefix per range. Records and final artifacts are each limited to 256 KiB.
-Projection replaces subtrees beyond depth 8 or width 128 with `[redacted:limit]`;
-exceeding 2,048 visited nodes replaces the entire value. If the complete artifact exceeds its bound,
-export fails without publishing; select less evidence. Repeated ranges each read
-their own bounded snapshot. Detected in-place changes during a read refuse that
-selection; export does not freeze source writers or guarantee a cross-file instant.
+- `observation:FIELD` accepts `agent`, `agent_version`, `cwd`, `model`, `options`,
+  `capabilities`, `neovim_version`, `louiselm_version`, `git_commit`, `git_branch`
+  and `dirty_files`. The registry leaves both Agent and LouiseLM versions
+  unset. Selecting capabilities alone omits Git evidence.
+- Git observations come from collection. Export runs no Git command. The
+  local branch name retains periods, omits upstream and ahead/behind counts
+  and exists even before the first commit. A detached HEAD gives
+  `HEAD (no branch)`. Limits are 256 branch bytes and 100 dirty files.
+- `source:INDEX:FIRST:LAST` accepts source indices 1–100 and inclusive lines
+  1–10,000. Select up to 200 lines total and 64 KiB per selected line.
+  **Each range can read from byte zero through a 1 MiB prefix plus one
+  sentinel byte**, even for a short selection. Only selected lines enter
+  the output. Repeated ranges read independently. Detected changes during
+  a read invalidate that range. Writers can continue between reads.
 
-The internal asynchronous entrypoint is
-`require('louiselm.forensics.export').write(record_path, output_path, selectors, callback)`.
-It returns a cancellation function, or `nil, error` for invalid arguments. The
-callback receives `path, error` once on the editor loop. A returned path with an
-error means publication succeeded but temporary cleanup failed; do not describe
-the artifact as rolled back. Cancellation prevents publication until that operation
-is admitted and cannot undo a completed write. Re-registering the UI commands
-cancels their pending export and suppresses late notifications.
+Use 1–16 distinct selectors of at most 80 bytes each. The record and artifact
+each have a 256 KiB limit. Oversize output fails before publication. Select less.
+
+## Inspect the result
+
+Look for `kind: evidence_export`, `schema_version: 1` and
+`redaction: structure-only-v1`. Each item carries its selector and state.
+Only `exported` contains data. A range must decode in full. Even a successful
+command can yield only `missing`, `unreadable`, `unsupported`, `invalid_json`,
+`changed` or `limit_exceeded` items.
+
+The export keeps fixed protocol keys, selected protocol enums, booleans,
+array order and line numbers. Unknown keys become counts. Other scalars
+become `[redacted]`, including free text, tool arguments, secrets, IDs,
+paths, versions, Models and branches. Depth beyond 8 or width beyond 128
+replaces a subtree with `[redacted:limit]`. Over 2,048 visited nodes replace
+the whole value. Use the result for shape and order only. It cannot prove
+protocol validity or correlate request IDs.
+
+`output_provenance` reports `not_managed` for ordinary Sessions and `unknown`
+for missing or unverifiable bindings, including historical ones.
+
+## Asynchronous API
+
+`require('louiselm.forensics.export').write(record_path, output_path, selectors, callback)`
+returns a cancellation function or `nil, error` for invalid arguments.
+The callback receives `path, error` once on the editor loop. Both together
+mean publication succeeded and temporary cleanup failed. Cancellation can
+stop publication only before admission. Re-registering UI commands cancels
+pending export and suppresses late notifications.
