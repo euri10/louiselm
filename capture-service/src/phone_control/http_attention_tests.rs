@@ -727,9 +727,18 @@ fn bind_notification(
     (key, permission, generation, reference)
 }
 
+fn enable_notifications(pairing: &PairingRegistry, credential: &str) {
+    use crate::NotificationHealth;
+    pairing
+        .register_notification_installation(credential, "cphonetoken00000000000")
+        .unwrap();
+    pairing
+        .configure_notifications(NotificationHealth::Ready)
+        .unwrap();
+}
+
 #[tokio::test]
 async fn notification_resolution_requires_fresh_signed_read_and_exact_generation() {
-    use crate::NotificationHealth;
     let root = tempfile::tempdir().unwrap();
     let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
     let receiver = "01".repeat(32);
@@ -737,12 +746,7 @@ async fn notification_resolution_requires_fresh_signed_read_and_exact_generation
         .issue("https://192.168.1.2:7391", &receiver, 1_000, 10_000)
         .unwrap();
     let phone = pairing.consume(&offer.token, "phone", 1_001).unwrap();
-    pairing
-        .register_notification_installation(&phone.credential, "cphonetoken00000000000")
-        .unwrap();
-    pairing
-        .configure_notifications(NotificationHealth::Ready)
-        .unwrap();
+    enable_notifications(&pairing, &phone.credential);
     let store = AttentionStore::new(root.path().join("attention")).unwrap();
     let service = Service::open(
         &root.path().join("phone/grants"),
