@@ -1,3 +1,4 @@
+local Display = require("louiselm.permission.display")
 local Diff = require("louiselm.ui.diff")
 local DecisionPrompt = require("louiselm.ui.decision_prompt")
 local Gates = require("louiselm.permission.gates")
@@ -112,11 +113,9 @@ end
 local function permission_prompt(data)
   local operation = data.operation
   local kind = type(operation) == "table" and operation.kind or "unknown"
-  if kind == "command" and type(operation.command) == "table" then
-    local encoded_ok, encoded_command = pcall(nvim.json.encode, operation.command)
-    if encoded_ok and type(encoded_command) == "string" then
-      return "louiselm permission (command): " .. encoded_command .. " "
-    end
+  local command = Display.command(data)
+  if command then
+    return "louiselm permission (command): " .. command .. " "
   end
   local tool_call = data.toolCall or data.tool_call
   local title = field(tool_call, "title")
@@ -129,24 +128,12 @@ local function permission_prompt(data)
   return "louiselm permission (" .. kind .. ", details unavailable): "
 end
 
----@param data table ACP permission request.
----@return string? reason Agent-provided explanation, never inferred from the tool input.
-local function permission_reason(data)
-  local meta = type(data._meta) == "table" and data._meta or {}
-  local jetbrains = type(meta.jetbrains) == "table" and meta.jetbrains or {}
-  local air = type(jetbrains.air) == "table" and jetbrains.air or {}
-  local permission = type(air.permission) == "table" and air.permission or {}
-  if air.version == 1 and permission.version == 1 then
-    return field(permission, "description")
-  end
-end
-
 ---@param session louiselm.session.Session
 ---@param data table ACP permission request.
 ---@return string[] lines Display-only explanation and tool details.
 local function permission_details(session, data)
   local lines = {}
-  local reason = permission_reason(data)
+  local reason = Display.reason(data)
   if reason ~= nil then
     lines[#lines + 1] = "Agent requested approval"
     for _, option in ipairs(session:inspect().config_options or {}) do
@@ -312,7 +299,7 @@ local function prompt_permission(self, decision, prompt, respond)
   end
   local tool_call = data.toolCall or data.tool_call
   local details = {}
-  if type(tool_call) == "table" or permission_reason(data) ~= nil then
+  if type(tool_call) == "table" or Display.reason(data) ~= nil then
     options[#options + 1] = details
   end
   return prompt:select(options, {
@@ -361,7 +348,7 @@ local function open_decision(self, decision)
   end
   local respond = decision_responder(self, decision)
   local data = decision.data
-  if decision.interaction == nil and not decision.explanation_seen and permission_reason(data) ~= nil then
+  if decision.interaction == nil and not decision.explanation_seen and Display.reason(data) ~= nil then
     local options = permission_options(data.options)
     if options == nil or #options == 0 then
       respond(cancellation(decision))

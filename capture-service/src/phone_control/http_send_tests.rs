@@ -1178,7 +1178,7 @@ async fn unlock_advertises_only_a_live_registered_controller_and_reconnects() {
         .unwrap();
     let frame: Value = serde_json::from_str(&line).unwrap();
     let request = &frame["request"];
-    let page = json!({"v":4,"type":"session_page","controller_id":first_id,"subject_id":request["subject_id"],
+    let page = json!({"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":first_id,"subject_id":request["subject_id"],
         "operation_id":request["operation_id"],"revision":1,"status":"ready","entries":[],"next_before":0,"complete":true,
         "source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
     first

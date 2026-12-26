@@ -324,7 +324,9 @@ async fn process_http(
             .unwrap_or(Err(Refusal::Unavailable));
             match (checked, response) {
                 (Ok(operate), Ok(mut page)) if session_page => {
-                    page["v"] = json!(4);
+                    if request.action == 49 {
+                        page["v"] = json!(4);
+                    }
                     page["operate_sessions"] = json!(operate);
                     if serde_json::to_vec(&page)
                         .map_err(|_| Refusal::Unavailable)?
@@ -1249,7 +1251,7 @@ mod tests {
                 reader.read_line(&mut line).await.unwrap();
                 let frame: Value = serde_json::from_str(&line).unwrap();
                 let request = &frame["request"];
-                let page = json!({"v":4,"type":"session_page","controller_id":request["controller_id"],
+                let page = json!({"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":request["controller_id"],
                 "subject_id":request["subject_id"],"operation_id":request["operation_id"],"revision":1,
                 "status":"ready","entries":[{"kind":"message","seq":1,"role":"assistant","text":"dummy","truncated":false}],
                 "next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
@@ -1316,7 +1318,7 @@ mod tests {
             }
             let frame: Value = serde_json::from_str(&line).unwrap();
             let request = &frame["request"];
-            let page = json!({"v":4,"type":"session_page","controller_id":request["controller_id"],"subject_id":request["subject_id"],
+            let page = json!({"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":request["controller_id"],"subject_id":request["subject_id"],
             "operation_id":request["operation_id"],"revision":1,"status":"ready","entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
             let page = if receipt {
                 json!({"v":1,"type":"answer_seen_prepared","controller_id":controller,"operation_id":request["operation_id"]})
@@ -1702,7 +1704,7 @@ mod tests {
         assert_eq!(page["controller_id"], replacement_controller);
         assert_eq!(page["subject_id"], replacement_subject);
         assert_eq!(page["operate_sessions"], false);
-        assert_eq!(page["v"], 4);
+        assert_eq!(page["v"], 5);
         let turn = page["unread_turn_id"].as_str().unwrap();
         let revision = page["revision"].as_u64().unwrap();
         assert!(page["answer_seq"].as_u64().is_some());
@@ -2831,7 +2833,7 @@ mod tests {
             assert_ne!(first_period, second_period);
             assert!(service.controllers.contains(controller));
             let request = &frame["request"];
-            let page = json!({"v":4,"type":"session_page","controller_id":request["controller_id"],"subject_id":request["subject_id"],
+            let page = json!({"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":request["controller_id"],"subject_id":request["subject_id"],
                 "operation_id":request["operation_id"],"revision":1,"status":"ready","entries":[],"next_before":0,"complete":true,
                 "source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
             stream
@@ -2896,7 +2898,7 @@ mod tests {
                 .unwrap();
             let frame: Value = serde_json::from_str(&line).unwrap();
             let request = &frame["request"];
-            let page = json!({"v":4,"type":"session_page","controller_id":request["controller_id"],"subject_id":request["subject_id"],
+            let page = json!({"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":request["controller_id"],"subject_id":request["subject_id"],
                 "operation_id":request["operation_id"],"revision":1,"status":"ready","entries":[],"next_before":0,"complete":true,
                 "source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
             stream

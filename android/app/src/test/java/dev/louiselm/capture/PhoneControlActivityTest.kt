@@ -98,6 +98,7 @@ internal object PhoneScreenFixture {
     var sessionRows = emptyList<PhoneControlSessionSummary>()
     var controllerId = "aa".repeat(16)
     var anotherWindow = false
+    var otherRows = emptyList<PhoneControlSessionSummary>()
     var selectionLimit = 50
     var selectionProjects = emptyList<PhoneSelectionProject>()
     var selectionAgents = emptyList<String>()
@@ -113,6 +114,7 @@ internal object PhoneScreenFixture {
     var exchangeUser: PhoneControlEntry.Message? = null
     var latest = listOf<PhoneControlEntry>(PhoneControlEntry.Message(1, "assistant", "private session text", false))
     var currentInteractions: PhoneCurrentInteractions? = null
+    var facts: PhoneControlReply.SessionPage? = null
     var permission: PhoneCurrentPermission? = null
     var failure: String? = null
     var answerSeq: Long? = null
@@ -185,11 +187,12 @@ internal object PhoneScreenFixture {
         editorState = PhoneEditorState.RUNNING; listFailure = null; discovery.clear(); pageSize = 50
         endReason = null; enrollmentFailure = null; enrollments = 0; offerLifetimeMs = 120_000L
         loseEnrollmentReply = false; lastPeriod = null; lastActPeriod = null; reads = 0; lastTarget = null; sessionRows = emptyList(); unchecked = false; hiddenCount = 0; staleRead = false; pairingBinding = "fixture"
-        permission = null; failure = null; answerSeq = null
+        facts = null; permission = null; failure = null; answerSeq = null
         unreadTurn = "ab".repeat(16); operateSessions = true; loseReceipt = false; receipts.clear()
         sessionReadTargets.clear(); unavailableReadTargets.clear()
         controllerId = "aa".repeat(16)
         anotherWindow = false
+        otherRows = emptyList()
         selectionLimit = 50
         selectionProjects = emptyList(); selectionAgents = emptyList()
         selectionInteractions.clear()
@@ -373,6 +376,8 @@ class PhoneScreenClientFixture {
             if (before == 0L) PhoneScreenFixture.nextBefore else PhoneScreenFixture.olderNextBefore, complete, source,
             settings = PhoneScreenFixture.liveSettings, currentInteractions = PhoneScreenFixture.currentInteractions, queue = PhoneScreenFixture.sessionQueue,
             stopTurnId = PhoneScreenFixture.stopTurnId, operateSessions = PhoneScreenFixture.operateSessions,
+            context = PhoneScreenFixture.facts?.context, limits = PhoneScreenFixture.facts?.limits,
+            projectPath = PhoneScreenFixture.facts?.projectPath,
             currentPermission = PhoneScreenFixture.permission, failure = PhoneScreenFixture.failure,
             unreadTurnId = PhoneScreenFixture.answerSeq?.let { PhoneScreenFixture.unreadTurn },
             exchangeUser = PhoneScreenFixture.exchangeUser.takeIf { before == 0L },
@@ -397,8 +402,9 @@ class PhoneScreenClientFixture {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         PhoneScreenFixture.discovery.add(interaction)
         PhoneScreenFixture.listFailure?.let { return PhoneControlResult.Failure(it, transportFailure = it == PhoneControlOutcome.UNAVAILABLE) }
-        val remaining = if (PhoneScreenFixture.anotherWindow && controllerId != PhoneScreenFixture.controllerId) emptyList()
-            else PhoneScreenFixture.sessionRows.filter { after == null || it.subjectId > after }
+        val editor = if (PhoneScreenFixture.anotherWindow && controllerId != PhoneScreenFixture.controllerId)
+            PhoneScreenFixture.otherRows else PhoneScreenFixture.sessionRows
+        val remaining = editor.filter { after == null || it.subjectId > after }
         val rows = remaining.take(minOf(limit, PhoneScreenFixture.pageSize))
         val next = if (remaining.size > rows.size) rows.last().subjectId else ""
         return PhoneControlResult.Value(PhoneControlReply.SessionList(controllerId, "88".repeat(16), rows, next, 1, PhoneScreenFixture.unchecked, PhoneScreenFixture.hiddenCount))
@@ -1149,8 +1155,11 @@ class PhoneControlActivityTest {
         assertEquals(PhoneControlTarget("aa".repeat(16), "02".repeat(16)), PhoneScreenFixture.lastTarget)
         shownButtonText("Session menu").performClick()
         shownButtonText("Details and settings").performClick()
-        assertTrue("The opened Session must show both full IDs", views(activity.window.decorView).filterIsInstance<TextView>()
-            .any { it.isShown && it.text.toString().contains("aa".repeat(16)) && it.text.toString().contains("02".repeat(16)) })
+        assertTrue(visibleText("Session ID\nUnavailable"))
+        assertFalse(shownButtonText("Copy Session ID").isEnabled)
+        assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any {
+            it.isShown && (it.text.contains("aa".repeat(16)) || it.text.contains("02".repeat(16)))
+        })
     }
 
     @Test
@@ -1387,7 +1396,7 @@ class PhoneControlActivityTest {
         for (project in projects) assertTrue(choice("${project.path.substringAfterLast('/')}. ${project.path}").isFocusable)
         choice("atlas. ${projects.last().path}").performClick()
         choice("Agent. Choose an Agent").performClick()
-        assertEquals(9, agents.count { visibleText(it.agentLabel()) })
+        assertEquals(9, agents.count { visibleText(it) })
         shownButtonText(agents.last()).performClick()
         assertTrue(choice("Project. atlas. ${projects.last().path}").isFocusable)
         assertTrue(shownButtonText("Create Session").isEnabled)
@@ -1430,13 +1439,13 @@ class PhoneControlActivityTest {
         choice("Project. Choose a project").performClick()
         choice("atlas. ${projects.first().path}").performClick()
         choice("Agent. Choose an Agent").performClick()
-        shownButtonText("Codex").performClick()
+        shownButtonText("codex").performClick()
         shownButtonText("Create Session").performClick()
         repeat(8) { drainBackground() }
         assertEquals("bb".repeat(16), PhoneScreenFixture.lastTarget?.subjectId)
         openNewSession()
         assertTrue(choice("Project. atlas. ${projects.first().path}").isShown)
-        assertTrue(choice("Agent. Codex").isShown)
+        assertTrue(choice("Agent. codex").isShown)
         assertTrue(shownButtonText("Create Session").isEnabled)
         openNewSession(agents.drop(1))
         assertTrue(choice("Project. Choose a project").isShown)
@@ -1520,7 +1529,7 @@ class PhoneControlActivityTest {
         choice("Project. Choose a project").performClick()
         choice("atlas. ${projects.first().path}").performClick()
         choice("Agent. Choose an Agent").performClick()
-        shownButtonText("Codex").performClick()
+        shownButtonText("codex").performClick()
         val create = shownButtonText("Create Session")
         create.performClick()
         drainBackground()
@@ -1851,7 +1860,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.answerSeq = 1
         val tap = notificationIntent()
         PhoneScreenFixture.sessionRows = listOf(
-            PhoneControlSessionSummary("cd".repeat(16), "From notification", "mock", "/project", "ready", false, false),
+            PhoneControlSessionSummary("cd".repeat(16), "From notification", "mock", "/project", "ready", false, false, localId = "session-7"),
         )
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         controller.close()
@@ -1865,7 +1874,7 @@ class PhoneControlActivityTest {
         openFixtureAccess(act = false)
         assertEquals(PhoneControlTarget("ab".repeat(16), "cd".repeat(16)), PhoneScreenFixture.lastTarget)
         assertEquals(0, PhoneScreenFixture.sends)
-        assertTrue(visibleText("From notification"))
+        assertTrue(visibleText("session-7 (From notification)"))
         assertTrue(visibleText("Reply"))
         assertTrue(PhoneScreenFixture.attentionSeen.isEmpty())
         finishReceipts()
@@ -7677,6 +7686,157 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h860dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun sameFactsNormal() = sameFacts(1f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h860dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun sameFactsLargest() = sameFacts(2f)
+
+    private fun sameFacts(scale: Float) {
+        RuntimeEnvironment.setFontScale(scale)
+        val wire = factsPage()
+        val page = parsePhoneControlReply(wire.toString().toByteArray()) as PhoneControlReply.SessionPage
+        PhoneScreenFixture.facts = page
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(1, "user", "Check my changes.", false))
+        PhoneScreenFixture.sessionStatus = "waiting_permission"
+        PhoneScreenFixture.permission = page.currentPermission
+        openRotationSession()
+        PhoneScreenFixture.sessionRows = listOf(PhoneScreenFixture.sessionRows.last().copy(name = "Tests",
+            localId = "session-3", sessionId = "codex/example", agent = "codex", project = "/work/tests"))
+        fun refresh() {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+            repeat(6) { drainBackground() }
+        }
+        refresh()
+        val permission = wire.getJSONObject("current_permission")
+        assertTrue(visibleText("session-3 (Tests)"))
+        assertTrue(visibleText("tests · codex"))
+        assertTrue(visibleText("Command\n" + permission.getString("command")))
+        assertTrue(visibleText("Reason\n" + permission.getString("reason")))
+        assertFalse(shownButtonText("Answer").isEnabled)
+        activity.scroll.scrollTo(0, 0)
+        activity.savedPicture("conversation")
+        activity.savedPicture("permission", bottom = true)
+        val context = "Context used 42% · 84,000 of 200,000 tokens"
+        val limits = "Account limits\n" + wire.getJSONObject("limits").getString("summary")
+        assertFalse(visibleText(context))
+        fun details(name: String, usage: String, windows: String) {
+            shownButtonText("Session menu").performClick()
+            val toggle = shownButtonText("Details and settings")
+            if (!visibleText("Copy Session ID")) toggle.performClick()
+            assertTrue(visibleText(usage))
+            assertTrue(visibleText(windows))
+            assertTrue(visibleText("Session ID\ncodex/example"))
+            activity.savedPicture(name)
+            activity.closeMenu()
+        }
+        details("details", context, limits)
+        PhoneScreenFixture.facts = page.copy(context = page.context?.copy(stale = true),
+            limits = page.limits?.copy(status = "stale"))
+        refresh()
+        details("stale", "$context · Stale", "$limits · Stale")
+        PhoneScreenFixture.facts = page.copy(context = null, limits = PhoneAccountLimits("unknown", null))
+        refresh()
+        details("missing", "Context unavailable", "Account limits\nUnknown")
+        PhoneScreenFixture.facts = page.copy(context = PhoneContextUsage(1, 1, 100, false))
+        refresh()
+        shownButtonText("Session menu").performClick()
+        assertTrue(visibleText("Context used 100% · 1 of 1 token"))
+        activity.closeMenu()
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.permission = requireNotNull(page.currentPermission).copy(command = "[\"echo \\\"done\\\" | cat\"]")
+        refresh()
+        assertTrue(visibleText("Command\necho \"done\" | cat"))
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.permission = requireNotNull(page.currentPermission).copy(command = null, incomplete = true)
+        refresh()
+        assertTrue(visibleText("This request is incomplete. Decide in Neovim."))
+        val answer = shownButtonText("Answer")
+        assertFalse(answer.isEnabled)
+        activity.savedPicture("incomplete", bottom = true)
+        answer.performClick()
+        assertEquals(0, PhoneScreenFixture.answerCalls)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun identicalNamesAndSubjectsStayWithTheirEditorAcrossRotation() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.anotherWindow = true
+        val first = PhoneControlSessionSummary("cc".repeat(16), "Tests", "claude", "/one/tests", "ready",
+            false, false, sessionId = "claude/first", localId = "session-3")
+        val second = first.copy(project = "/two/tests", sessionId = "claude/second")
+        PhoneScreenFixture.sessionRows = listOf(first)
+        PhoneScreenFixture.otherRows = listOf(second)
+        PhoneScreenFixture.liveSettings = PhoneSessionSettings("Test Model", "High", "Review")
+        controller.close()
+        create()
+        val store = disposablePendingStore()
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        openFixtureAccess(act = false)
+        val chosen = cardViews().single { it.contentDescription.contains("/two/tests") }
+        val target = chosen.target
+        chosen.performClick()
+        repeat(6) { drainBackground() }
+        assertTrue(visibleText("session-3 (Tests)"))
+        PhoneScreenFixture.otherRows = listOf(first.copy(subjectId = "11".repeat(16)), second.copy(name = "Renamed"))
+        rotateSession(Configuration.ORIENTATION_LANDSCAPE, store)
+        repeat(10) { drainBackground() }
+        assertEquals(target, PhoneScreenFixture.lastTarget)
+        assertTrue(visibleText("session-3 (Renamed)"))
+        shownButtonText("Session menu").performClick()
+        shownButtonText("Details and settings").performClick()
+        assertTrue(visibleText("/two/tests · claude"))
+        assertTrue(visibleText("Session ID\nclaude/second"))
+        assertTrue(visibleText("Model: Test Model"))
+        assertTrue(visibleText("Reasoning effort: High"))
+        assertTrue(visibleText("Agent access mode: Review"))
+    }
+
+    @Test
+    fun exactLiveRowFollowsRenameAndForgetsRemovedIds() {
+        openRotationSession()
+        val chosen = PhoneScreenFixture.sessionRows.last().copy(name = "Tests", localId = "session-3",
+            agent = "MyAgent", sessionId = "MyAgent/full-identifier", project = "/one/tests")
+        fun refresh(row: PhoneControlSessionSummary) {
+            PhoneScreenFixture.sessionRows = listOf(row, row.copy(subjectId = "cc".repeat(16),
+                project = "/two/tests", sessionId = "MyAgent/other"))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+            repeat(6) { drainBackground() }
+        }
+        refresh(chosen)
+        assertEquals("session-3 (Tests)", shownText("session-3 (Tests)").createAccessibilityNodeInfo().text.toString())
+        assertTrue(visibleText("tests · MyAgent"))
+        shownButtonText("Session menu").performClick()
+        shownButtonText("Details and settings").performClick()
+        assertTrue(visibleText("/one/tests · MyAgent"))
+        val copy = shownButtonText("Copy Session ID")
+        copy.performClick()
+        assertEquals(chosen.sessionId, activity.getSystemService(ClipboardManager::class.java)
+            .primaryClip?.getItemAt(0)?.text?.toString())
+        activity.closeMenu()
+        refresh(chosen.copy(name = "session-3", sessionId = null))
+        assertTrue(visibleText("session-3"))
+        shownButtonText("Session menu").performClick()
+        assertFalse(shownButtonText("Copy Session ID").isEnabled)
+        assertFalse(visibleText("MyAgent/full-identifier"))
+        activity.closeMenu()
+        val long = "🌱".repeat(128)
+        refresh(chosen.copy(name = long, localId = null, nameTruncated = true, truncated = true))
+        assertTrue(visibleText("$long…"))
+        val path = "/work".repeat(104) + "/nested"
+        val response = factsPage().put("project_path", path)
+        PhoneScreenFixture.facts = parsePhoneControlReply(response.toString().toByteArray()) as PhoneControlReply.SessionPage
+        refresh(chosen.copy(project = path.take(512), truncated = true))
+        assertTrue(visibleText("nested · MyAgent"))
+        shownButtonText("Session menu").performClick()
+        assertTrue(visibleText("$path · MyAgent"))
+    }
+
+    @Test
     fun changedRequestCannotBeAnsweredByTheOldChoice() {
         PhoneScreenFixture.sessionStatus = "waiting_permission"
         PhoneScreenFixture.permission = PhoneCurrentPermission("Old request", listOf("Allow", "Reject"), false)
@@ -9593,7 +9753,7 @@ class PhoneControlActivityTest {
             """{"kind":"message","seq":$seq,"role":"assistant","text":"$text","truncated":false}"""
         }
         val id = "01".repeat(16)
-        val json = """{"v":4,"type":"session_page","controller_id":"$id","subject_id":"$id","operation_id":"$id",
+        val json = """{"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":"$id","subject_id":"$id","operation_id":"$id",
             "revision":1,"status":"running","entries":[$entries],"next_before":0,"complete":true,
             "source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
         val bytes = json.padEnd(262_144).toByteArray()
@@ -9611,6 +9771,21 @@ class PhoneControlActivityTest {
         for ((i, answer) in answers.withIndex()) {
             assertEquals(expected[i], answer.text.toString())
             assertEquals(answer.length(), answer.layout.getLineEnd(answer.lineCount - 1))
+        }
+    }
+
+    @Test
+    fun sharedToolLabelsAreReadableInsideAFailedGroup() {
+        val tools = sharedFacts().getJSONObject("tools")
+        val statuses = tools.keys().asSequence().toList()
+        PhoneScreenFixture.latest = statuses.mapIndexed { index, status ->
+            PhoneControlEntry.Tool(index + 1L, status, "Action $index", status, "", false)
+        }
+        openRotationSession()
+        views(activity.conversation).filterIsInstance<Button>().single { it.text.startsWith("6 tools · 1 failed") }.performClick()
+        statuses.forEachIndexed { index, status ->
+            val title = "Action $index · " + tools.getString(status)
+            assertEquals("Show $title", shownButtonText(title).contentDescription)
         }
     }
 

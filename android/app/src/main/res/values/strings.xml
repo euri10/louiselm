@@ -204,7 +204,25 @@
     <string name="phone_saved_session_state">Session state when saved: %1$s</string>
     <string name="phone_current_permission">Current permission request: %1$s</string>
     <string name="phone_permission_option">Offered choice: %1$s</string>
-    <string name="phone_permission_incomplete">Some permission information is unavailable or shortened.</string>
+    <string name="phone_permission_incomplete">This request is incomplete. Decide in Neovim.</string>
+    <string name="phone_permission_command">Command\n%1$s</string>
+    <string name="phone_permission_reason">Reason\n%1$s</string>
+    <string name="phone_live_title">%1$s (%2$s)</string>
+    <string name="phone_shortened_name">%1$s…</string>
+    <string name="phone_live_session_id">Session ID\n%1$s</string>
+    <string name="phone_copy_session_id">Copy Session ID</string>
+    <plurals name="phone_context">
+        <item quantity="one">Context used %1$d%% · %2$,d of %3$,d token</item>
+        <item quantity="other">Context used %1$d%% · %2$,d of %3$,d tokens</item>
+    </plurals>
+    <string name="phone_context_missing">Context unavailable</string>
+    <string name="phone_stale_reading">%1$s · Stale</string>
+    <string name="phone_limits">Account limits\n%1$s</string>
+    <string name="phone_limits_unknown">Unknown</string>
+    <string name="phone_limits_unsupported">Unsupported</string>
+    <string name="phone_limits_unlimited">Unlimited</string>
+    <string name="phone_limits_loading">Loading</string>
+    <string name="phone_limits_refreshing">%1$s · Refreshing</string>
     <string name="phone_current_interactions">Awaiting a response</string>
     <string name="phone_answer">Answer</string>
     <string name="phone_answer_checking">Checking your answer…</string>
@@ -388,7 +406,7 @@
     <string name="phone_voice_row_action">%1$s for %2$s, recording %3$s</string>
     <string name="phone_voice_details">Details</string>
     <string name="phone_voice_details_title">Recording details</string>
-    <string name="phone_voice_details_text">Recording UUID: %1$s\nSession: %2$s\nAgent: %3$s\nProject: %4$s\nReceiver: %5$s\nController ID: %6$s\nSession ID: %7$s</string>
+    <string name="phone_voice_details_text">Recording UUID: %1$s\nSession: %2$s\nAgent: %3$s\nProject: %4$s\nReceiver: %5$s\nController key: %6$s\nSubject key: %7$s</string>
     <string name="phone_voice_request">Request transcription when available</string>
     <string name="phone_voice_keep">Keep without transcription</string>
     <string name="phone_voice_permission_denied">Microphone permission denied. The Session remains available.</string>

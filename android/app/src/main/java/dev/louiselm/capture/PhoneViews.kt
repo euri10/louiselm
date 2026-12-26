@@ -136,12 +136,6 @@ internal fun TextView.placeholder(icon: Int) {
     pad(8, 12)
 }
 
-internal fun String.agentLabel() = when (this) {
-    "codex" -> "Codex"
-    "claude" -> "Claude"
-    else -> this
-}
-
 /** Build long output only on first expansion. The caller owns the expansion state. */
 internal fun LinearLayout.disclosure(
     title: String, expanded: Boolean, changed: (Boolean) -> Unit, populate: (LinearLayout) -> Unit,

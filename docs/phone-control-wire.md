@@ -23,7 +23,7 @@ All network traffic uses the existing paired-device bearer and receiver-key-pinn
 HTTPS. A bearer is necessary but insufficient for protected access. All messages
 below are UTF-8 JSON objects, including nested objects. `v` is integer `1`
 unless the object below specifies another version. The live Session page
-uses version 4. `type` is the exact string shown.
+uses version 5. `type` is the exact string shown.
 Require exactly the listed fields unless marked optional. Reject duplicate
 or unknown fields, implicit defaults, coercions and trailing
 values. Accept null only where specified. Reject one-key grants and frames.
@@ -368,7 +368,8 @@ cannot identify it.
   (at most 2^53-1).
 - For an ordinary ACP permission, set `question_seq` to the page revision.
   The owner must still be waiting for this permission. It checks the
-  subject, revision, complete title and options, selected response and
+  subject, revision, complete command when applicable, explanation, title,
+  options, selected response and
   one-use gate. Verification alone cannot answer. The first valid response
   from either device wins.
 
@@ -1025,7 +1026,7 @@ delivery or admission.
 
 ### Session pages
 
-Success for `read_session` is the version-4 object `{v:4,type:"session_page",controller_id:hex16,subject_id:hex16,operation_id:hex16,revision:integer,status:string,unread_turn_id?:hex16,answer_seq?:integer,failure?:string,stop_turn_id?:hex16,settings?:Settings,current_permission?:CurrentPermission,current_interactions?:CurrentInteractions,queue?:Queue,exchange_user?:Entry,entries:[Entry],next_before:integer,complete:boolean,source:HistorySource}`.
+Success for `read_session` is the version-5 object `{v:5,type:"session_page",controller_id:hex16,subject_id:hex16,operation_id:hex16,revision:integer,status:string,unread_turn_id?:hex16,answer_seq?:integer,failure?:string,stop_turn_id?:hex16,settings?:Settings,project_path?:string,context?:Context,limits:Limits,current_permission?:CurrentPermission,current_interactions?:CurrentInteractions,queue?:Queue,exchange_user?:Entry,entries:[Entry],next_before:integer,complete:boolean,source:HistorySource}`.
 The receiver validates the local object and rechecks authority before delivery.
 The closed HTTPS reply adds `operate_sessions:boolean` with the same meaning as
 in `selection_list`. It can change independently of the Session revision.
@@ -1068,8 +1069,9 @@ format. Draft selections exclude thinking and the extra prompt field.
 
 For deployment, pause phone reads, update the receiver first, then the
 plugin and restart Neovim, then update the phone before resuming reads.
-Deploy all three from the same build. A v3/v4 mismatch refuses the page
-even on Agents without thinking. Roll back all three together. Older apps
+Deploy all three from the same build. This rollout combines HTTPS list v4 (local list v3)
+with page v5 on both transports. Build 82cf30f3 already uses page v4.
+Reject mismatches even on direct opens and pages without permissions. Roll back all three together. Older apps
 cannot read the new encrypted page variant.
 
 For action 89 the receiver forwards the same signed frame as for action 1
@@ -1102,7 +1104,35 @@ means unavailable. Labels are at most 256 UTF-8 bytes with no ASCII control
 characters. No other configuration option, configuration choice list or config metadata is projected.
 The owner updates these values from confirmed config events and advances the
 page revision when options change. A mode label is not a permission grant.
-`CurrentPermission` is exactly `{title:string,options:[string],incomplete:boolean}`.
+Use the exact action-49 row for this controller and subject on every
+live read, including notification entry and refresh. Never use saved metadata
+as live identity. For a canonical project path longer than the 512-byte
+list label, send the full authorized absolute path in `project_path`
+(up to 8192 UTF-8 bytes). Never treat a shortened prefix as a folder.
+Only an intact `session_id` may be copied as the Session ID.
+
+`Context` is exactly `{used:integer,size:integer,percent:integer,stale:boolean}`.
+Size is positive. Neovim supplies its rounded occupancy from 0 to 100.
+Omit unavailable readings. `Limits` is exactly
+`{status:string,summary?:string}`. Use `unknown`, `unsupported`, `unavailable`,
+`unlimited`, `loading`, `fresh` or `stale`. Only fresh, stale and loading
+may have a nonblank summary (at most 2048 bytes). Fresh requires one.
+The owner selects and formats the windows from the configured Agent's
+existing report. Label stale and refreshing snapshots explicitly. Readings
+are observations at read time, like write availability. Refresh them even
+at the same history revision. Never save them or use them for admission.
+
+`CurrentPermission` is exactly `{kind:string,title:string,options:[string],incomplete:boolean,command?:string,reason?:string}`.
+Kind is `command` for command, execute or shell. Treat command arguments
+without a recognized kind as an incomplete command. Otherwise use `other`. Only
+a command can carry `command`, the editor's exact JSON display of 1–50
+nonempty argv strings with a nonblank executable. Keep quotes, escapes and argument boundaries intact.
+An absent, invalid or oversized command on a command request requires
+`incomplete=true`. Omit malformed or overlong command or reason in full
+and require a decision in Neovim. The optional nonblank reason is the
+Agent's explanation. Neither it nor the command belongs in notifications,
+logs or saved copies. Recheck completeness at Answer. See the
+[shared examples](../android/app/src/test/resources/phone-session-facts.json).
 It is present only for the Session's active ordinary ACP permission request and
 only while `status` is `waiting_permission`. It contains the displayed tool
 title and offered choice labels, not raw tool input, option identifiers or a

@@ -1000,8 +1000,12 @@ function Buffer:render(event, replay_active, continuing_prompt)
     end
     local completion_text
     local started = event.type == "tool_call_started"
-    local label = started and "started" or (status or "finished")
-    view.tool_statuses[id] = status or label
+    if type(event.data) == "table" and event.data.status == nil then
+      status = view.tool_statuses[id]
+    end
+    local wire, label = Status.tool_status(status)
+    status = wire
+    view.tool_statuses[id] = status
     local line_text = view.tool_indent .. "[tool] " .. detail .. " (" .. label .. ")"
     if not started and status == "completed" then
       completion_text = terminal_completion_text(event.data, title)

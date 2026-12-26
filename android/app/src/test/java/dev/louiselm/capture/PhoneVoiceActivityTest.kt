@@ -1189,9 +1189,9 @@ class PhoneVoiceActivityTest {
 
     @Test fun compactRowsReviewAndActOnTheExactRecording() {
         val firstSource = PhoneOfflineSource(VoiceScreenFixture.grant.receiverIdentity,
-            PhoneControlTarget("12".repeat(16), "13".repeat(16)), "same named Session", "first agent", "/long/project/first")
+            PhoneControlTarget("12".repeat(16), "13".repeat(16)), "same named Session", "codex", "/long/project/first")
         val secondSource = PhoneOfflineSource("bb".repeat(32),
-            PhoneControlTarget("14".repeat(16), "15".repeat(16)), firstSource.name, "second agent", "/long/project/second")
+            PhoneControlTarget("14".repeat(16), "15".repeat(16)), firstSource.name, "myAgent", "/long/project/second")
         val first = retainedVoice(firstSource, 12_000)
         val second = retainedVoice(secondSource, 65_000)
         button("Saved").performClick()
@@ -1201,7 +1201,10 @@ class PhoneVoiceActivityTest {
         val defaultText = views(activity.conversation).filterIsInstance<TextView>().filter { it.isShown }
             .joinToString("\n") { it.text.toString() }
         for ((original, source) in listOf(first to firstSource, second to secondSource)) {
-            assertTrue(cards.any { it.contentDescription.contains(original.id.take(8)) })
+            assertTrue(cards.any {
+                val spoken = it.createAccessibilityNodeInfo().contentDescription.toString()
+                spoken.contains(original.id.take(8)) && spoken.contains(source.agent)
+            })
             for (identity in listOf(original.id, source.receiver, source.project, source.target.controllerId, source.target.subjectId)) {
                 assertFalse("Full identity belongs in details, not the default row: $identity", defaultText.contains(identity))
             }
@@ -1231,6 +1234,8 @@ class PhoneVoiceActivityTest {
         val details = requireNotNull(dialog.findViewById<TextView>(android.R.id.message))
         assertTrue(details.isShown)
         val detailText = details.createAccessibilityNodeInfo().text.toString()
+        assertFalse(detailText.contains("Session ID"))
+        assertTrue(detailText.contains("Subject key: ${secondSource.target.subjectId}"))
         for (identity in listOf(second.id, secondSource.name, secondSource.agent, secondSource.project, secondSource.receiver,
                 secondSource.target.controllerId, secondSource.target.subjectId)) {
             assertTrue("Exact association must be available to TalkBack: $identity", detailText.contains(identity))

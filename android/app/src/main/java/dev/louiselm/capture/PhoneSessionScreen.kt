@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 private data class PhoneTargetRead(
     val refresh: PhoneSessionRefresh, val pages: List<PhoneControlReply.SessionPage>, val saveMessage: Int?,
-    val source: PhoneOfflineSource?,
+    val source: PhoneOfflineSource, val summary: PhoneControlSessionSummary?,
 )
 /** Navigation only: never retain a page or its decrypted source across an Activity recreation. */
 internal data class PhoneHistoryPosition(
@@ -68,6 +68,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     var target: PhoneControlTarget? = null
         set(value) {
             if (value != field) {
+                liveRow = null
                 attemptedTurns = ConcurrentHashMap.newKeySet()
                 replying = false
                 contextButtons.clear()
@@ -78,6 +79,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             }
             field = value
         }
+    private var liveRow: PhoneControlSessionSummary? = null
     var selectedSource: PhoneOfflineSource? = null
         private set
     private var openedPages = emptyList<PhoneControlReply.SessionPage>()
@@ -119,6 +121,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     }
 
     fun clearOpenedSource() {
+        liveRow = null
         selectedSource = null
         clearOpenedPages()
     }
@@ -173,6 +176,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     fun clearBrowseForReview() {
         forgetHistoryPosition()
         target = null
+        liveRow = null
         selectedSource = null
         openedPages = emptyList()
         sessionPage = null
@@ -183,6 +187,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         forgetHistoryPosition()
         leaveList()
         target = selected
+        liveRow = null
         selectedSource = source
         openedPages = emptyList()
         sessionOpenedAtMs = null
@@ -195,9 +200,44 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         forgetHistoryPosition()
         leaveList()
         target = selected
+        liveRow = null
         selectedSource = source
         sessionPage = null
         openedPages = emptyList()
+    }
+
+    /** The latest authorized row supplies labels only. The target still owns routing. */
+    fun liveTitle(): String {
+        val row = liveRow ?: return activity.getString(R.string.phone_open_session)
+        val local = row.localId
+        val name = row.name.takeUnless { it.isBlank() || it == local }?.let {
+            if (row.nameTruncated) activity.getString(R.string.phone_shortened_name, it) else it
+        }
+        return if (local != null && name != null) activity.getString(R.string.phone_live_title, local, name)
+            else local ?: name ?: activity.getString(R.string.phone_open_session)
+    }
+
+    fun liveProject(): String {
+        sessionPage?.projectPath?.let { return it }
+        // A 512-byte prefix can end up to three bytes early at a UTF-8 boundary.
+        val row = liveRow
+        if (row != null && (!row.truncated || row.project.toByteArray().size < 509)) return row.project
+        return activity.getString(R.string.phone_setting_unavailable)
+    }
+
+    private fun limitsText(limits: PhoneAccountLimits?): String {
+        val summary = limits?.summary
+        val unavailable = activity.getString(R.string.phone_setting_unavailable)
+        return when (limits?.status) {
+            "unknown" -> activity.getString(R.string.phone_limits_unknown)
+            "unsupported" -> activity.getString(R.string.phone_limits_unsupported)
+            "unlimited" -> activity.getString(R.string.phone_limits_unlimited)
+            "loading" -> if (summary == null) activity.getString(R.string.phone_limits_loading)
+                else activity.getString(R.string.phone_limits_refreshing, summary)
+            "stale" -> activity.getString(R.string.phone_stale_reading, summary ?: unavailable)
+            "fresh" -> summary ?: unavailable
+            else -> unavailable
+        }
     }
 
     private fun addSessionMenu(page: PhoneControlReply.SessionPage) {
@@ -212,11 +252,28 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             setTextIsSelectable(true)
             details.addView(this)
         }
-        selectedSource?.let {
-            detail(it.name)
-            detail(activity.getString(R.string.phone_session_project, it.project, it.agent))
+        liveRow?.let {
+            detail(liveTitle())
+            detail(activity.getString(R.string.phone_session_project, liveProject(), it.agent))
         }
-        detail(activity.getString(R.string.phone_session_identity, page.controllerId, page.subjectId))
+        val sessionId = liveRow?.sessionId
+        detail(activity.getString(R.string.phone_live_session_id, sessionId ?: activity.getString(R.string.phone_setting_unavailable)))
+        details.addView(Button(activity).apply {
+            setText(R.string.phone_copy_session_id)
+            pill(outline = true)
+            isEnabled = sessionId != null
+            setOnClickListener {
+                if (sessionId != null && isShown && activity.foreground && activity.deviceUsable() &&
+                    authority.period?.isActive(SystemClock.elapsedRealtime()) == true &&
+                    sessionPage === page && liveRow?.sessionId == sessionId) activity.copySessionField(sessionId)
+            }
+        })
+        detail(page.context?.let {
+            val text = activity.resources.getQuantityString(R.plurals.phone_context,
+                it.size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), it.percent, it.used, it.size)
+            if (it.stale) activity.getString(R.string.phone_stale_reading, text) else text
+        } ?: activity.getString(R.string.phone_context_missing))
+        detail(activity.getString(R.string.phone_limits, limitsText(page.limits)))
         if (page.queue == null) detail(activity.getString(R.string.phone_queue_unavailable))
         if (page.source.archive == "unavailable" && page.complete && !page.source.missing) {
             detail(activity.getString(R.string.phone_archive_unavailable))
@@ -389,7 +446,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         } else {
             row.pad(0, 12, 0, 6)
             row.addView(TextView(activity).apply {
-                text = source?.agent?.agentLabel()?.ifBlank { null } ?: activity.getString(R.string.home_agent)
+                text = source?.agent?.ifBlank { null } ?: activity.getString(R.string.home_agent)
                 label(16, true)
             }, LinearLayout.LayoutParams(0, -2, 1f))
             if (contextButton != null) row.addView(contextButton)
@@ -527,7 +584,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             parent.addView(this)
         }
         val live = !offline.showingOffline
-        val source = if (live) selectedSource ?: composer.draftSource else offline.selectedOffline?.source
+        val source = if (live) selectedSource else offline.selectedOffline?.source
         val dock = activity.sessionDock
         dock.removeAllViews()
         dock.pad(20, 12, 20, 16)
@@ -660,6 +717,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         offline.clearSelectedCopy()
         actionHistory.closeHistory()
         target = null
+        liveRow = null
         selectedSource = null
         openedPages = emptyList()
         sessionOpenedAtMs = null
@@ -955,8 +1013,6 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         val local = offline.offlineKey
         val receiver = current.grant.receiverIdentity
         val selected = selectedSource?.takeIf { it.target == requested && it.receiver == receiver }
-        val needsSummary = selected == null && (activity.notification.viewingOrigin() || restoringHistory)
-        val fallback = PhoneOfflineSource(receiver, requested, activity.getString(R.string.phone_open_session), "", "")
         if (interaction && !older) sessionOpenedAtMs = System.currentTimeMillis()
         val openedAt = sessionOpenedAtMs
         val priorPages = openedPages
@@ -977,30 +1033,19 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         authority.task({ maySend ->
             fun permitted() = activity.foreground && maySend() && pairing.binding() == binding &&
                 current.isActive(SystemClock.elapsedRealtime())
-            // A notification carries only the target. Ask for the one row starting at
-            // this unsigned 128-bit subject, never a similarly named replacement.
-            val summary = if (needsSummary) {
+            // Names and copy IDs can change without advancing the history revision.
+            val summary = run {
                 val after = BigInteger(requested.subjectId, 16).subtract(BigInteger.ONE).toString(16).padStart(32, '0')
                 when (val result = activity.client.listSessions(current, SystemClock.elapsedRealtime(),
                     requested.controllerId, after, limit = 1, interaction = false, maySend = ::permitted)) {
                     is PhoneControlResult.Failure -> return@task result
                     is PhoneControlResult.Value -> result.value.sessions.singleOrNull { it.subjectId == requested.subjectId }
                 }
-            } else null
-            // Recreation keeps only navigation. Recover the exact row from encrypted
-            // metadata without marking the copy opened or retaining a decrypted page.
-            val saved = if (selected == null && previous == null && local != null) offlineResult {
-                val key = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-                PhoneControlResult.Value(activity.offlineStore.savedSource(fallback, key))
-            } else null
-            val source = summary?.let { PhoneOfflineSource(receiver, requested, it.name, it.agent, it.project) } ?: when (saved) {
-                is PhoneControlResult.Value -> saved.value
-                is PhoneControlResult.Failure -> null // Keep the live read usable, but do not overwrite unreadable metadata.
-                null -> selected
             }
-            val storedSource = source ?: fallback
-            val fence = if (interaction && local != null && saved !is PhoneControlResult.Failure) offlineResult {
-                PhoneControlResult.Value(activity.offlineStore.sourceFence(storedSource))
+            val source = summary?.let { PhoneOfflineSource(receiver, requested, it.name, it.agent, it.project) }
+                ?: PhoneOfflineSource(receiver, requested, activity.getString(R.string.phone_open_session), "", "")
+            val fence = if (interaction && local != null) offlineResult {
+                PhoneControlResult.Value(activity.offlineStore.sourceFence(source))
             } else null
             fun read(cursor: Long, revision: Long, limit: Int, userInteraction: Boolean): PhoneControlResult<PhoneControlReply.SessionPage> {
                 return activity.client.readSession(current, requested, SystemClock.elapsedRealtime(), before = cursor,
@@ -1030,10 +1075,10 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                                         val key = local.key()
                                             ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                                         if (!activity.foreground || !maySend() || fence !is PhoneControlResult.Value ||
-                                            !activity.offlineStore.allowSource(storedSource, fence.value)) {
+                                            !activity.offlineStore.allowSource(source, fence.value)) {
                                             return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
                                         }
-                                        PhoneControlResult.Value(activity.offlineStore.save(storedSource, pages.asSequence(), false, openedAt,
+                                        PhoneControlResult.Value(activity.offlineStore.save(source, pages.asSequence(), false, openedAt,
                                             System.currentTimeMillis(), offline.offlineBudget(), key) {
                                             permitted() && local.isAvailable()
                                         })
@@ -1044,7 +1089,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                                     }
                                 }
                             }
-                            PhoneControlResult.Value(PhoneTargetRead(refresh.value, pages, message, source))
+                            PhoneControlResult.Value(PhoneTargetRead(refresh.value, pages, message, source, summary))
                         }
                     }
                 }
@@ -1079,9 +1124,11 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 return@task
             }
             // A retained gap warning is not a new gap. Each authenticated read has its own operation ID.
-            val unchanged = !older && !interaction && previous != null && page.revision == previous.revision &&
+            val sameHistory = !older && !interaction && previous != null && page.revision == previous.revision &&
                 page.operateSessions == previous.operateSessions &&
                 (!refresh.missingOlder || historyChanged && page.copy(operationId = previous.operationId) == previous)
+            val unchanged = sameHistory && page.context == previous.context &&
+                page.limits == previous.limits && page.projectPath == previous.projectPath && result.summary == liveRow
             if (older) {
                 if (previous == null || !page.sameSnapshot(previous) || page.answerSeq != null ||
                     page.entries.any { it.seq >= before } || (page.nextBefore != 0L && page.nextBefore >= before) ||
@@ -1101,7 +1148,9 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 sessionPage = page.copy(entries = combined.take(HISTORY_WINDOW),
                     exchangeUser = previous.exchangeUser?.takeIf { it.seq < page.nextBefore }, complete = page.complete && previous.complete, source = source)
                 historyChanged = false
-            } else if (!unchanged) {
+            } else if (sameHistory) {
+                if (!unchanged) sessionPage = previous.copy(context = page.context, limits = page.limits, projectPath = page.projectPath)
+            } else {
                 historyChanged = if (interaction) false else refresh.missingOlder
                 sessionPage = page
                 newerOmitted = false
@@ -1110,6 +1159,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 page.currentInteractions == null && page.status !in setOf("waiting_permission", "disposing")) {
                 activity.notification.reconcile(current, setOf(requested))
             }
+            liveRow = result.summary
             selectedSource = result.source
             if (!page.operateSessions) replying = false
             if (interaction) openedPages = result.pages
@@ -1126,10 +1176,11 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             activity.render(result.saveMessage)
             activity.conversation.visibility = View.VISIBLE
             if (!unchanged) {
-                val anchor = displayPage(requireNotNull(sessionPage))
+                val displayed = requireNotNull(sessionPage)
+                val anchor = displayPage(displayed)
                 if (previous == null && restoring == null) activity.showConversationStart(anchor)
                 if (position != null) activity.scroll.doOnNextLayout {
-                    if (activity.foreground && sessionPage === page) restorePosition(position)
+                    if (activity.foreground && sessionPage === displayed) restorePosition(position)
                 }
             }
             if (restoring != null && lockedHistory === restoring) {

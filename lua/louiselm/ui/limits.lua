@@ -13,26 +13,37 @@ local function percent(value)
 end
 
 ---@param minutes integer
+---@param expanded? boolean Use full labels in Session Details.
 ---@return string
-local function duration(minutes)
+local function duration(minutes, expanded)
+  local divisor, unit = 1, "minute"
   if minutes % 1440 == 0 then
-    return string.format("%gd", minutes / 1440)
+    divisor, unit = 1440, "day"
+  elseif minutes % 60 == 0 then
+    divisor, unit = 60, "hour"
   end
-  if minutes % 60 == 0 then
-    return string.format("%gh", minutes / 60)
+  local count = minutes / divisor
+  if expanded then
+    return tostring(count) .. " " .. unit .. (count == 1 and "" or "s")
   end
-  return string.format("%gm", minutes)
+  return string.format("%g%s", count, unit:sub(1, 1))
 end
 
 ---@param timestamp number
 ---@param now integer
+---@param expanded? boolean Use full labels in Session Details.
 ---@return string
-local function relative_reset(timestamp, now)
+local function relative_reset(timestamp, now, expanded)
   local seconds = math.max(0, timestamp - now)
   if seconds < 3600 then
     return string.format("%dm", math.max(1, math.ceil(seconds / 60)))
   end
   if seconds < 86400 then
+    if expanded then
+      local minutes = math.ceil(seconds / 60)
+      return string.format("%dh", math.floor(minutes / 60))
+        .. (minutes % 60 > 0 and string.format(" %dm", minutes % 60) or "")
+    end
     return string.format("%dh", math.ceil(seconds / 3600))
   end
   return string.format("%dd %dh", math.floor(seconds / 86400), math.floor(seconds % 86400 / 3600))
@@ -71,9 +82,10 @@ local function plain(value)
 end
 
 ---@param meter louiselm.session.LimitMeter
+---@param expanded? boolean Use full labels in Session Details.
 ---@return string?
-local function period(meter)
-  return meter.duration_mins and duration(meter.duration_mins) or meter.window
+local function period(meter, expanded)
+  return meter.duration_mins and duration(meter.duration_mins, expanded) or meter.window
 end
 
 ---@param meter louiselm.session.LimitMeter
@@ -143,29 +155,38 @@ end
 
 ---@param meter louiselm.session.LimitMeter
 ---@param now integer
+---@param expanded? boolean Use full labels in Session Details.
 ---@return string
-local function meter_summary(meter, now)
+local function meter_summary(meter, now, expanded)
   local text = meter.used_percent and remaining_percent(100 - meter.used_percent) or amounts(meter)
+  if expanded and meter.used_percent then
+    text = text .. " left"
+  end
   if meter.status == "exceeded" or meter.status == "warning" then
     text = meter.status .. (text ~= "" and " " .. text or "")
   elseif text == "" then
     text = meter.status or "unknown"
   end
-  local length = period(meter)
+  local length = period(meter, expanded)
   if length then
-    text = text .. "/" .. length
+    text = expanded and (length .. " · " .. text) or text .. "/" .. length
   end
   if meter.resets_at then
-    text = text .. " ↻" .. relative_reset(meter.resets_at, now)
+    if expanded and meter.resets_at <= now then
+      text = text .. " · reset time passed"
+    else
+      text = text .. (expanded and " · resets in " or " ↻") .. relative_reset(meter.resets_at, now, expanded)
+    end
   end
   return text
 end
 
 ---@param state louiselm.session.LimitsState
 ---@param now? integer
+---@param expanded? boolean Use full labels in Session Details.
 ---@return string? text
 ---@return string? highlight_group
-function M.summary(state, now)
+function M.summary(state, now, expanded)
   if state.quota_exceeded then
     local reset = state.quota_exceeded.resets_at
     local suffix = reset and reset > (now or os.time()) and " ↻" .. relative_reset(reset, now or os.time()) or ""
@@ -203,24 +224,24 @@ function M.summary(state, now)
     end)
   end
   local label = plain(bucket.label or bucket.id)
-  local fields = { "limits" }
+  local fields = expanded and {} or { "limits" }
   if bucket.id ~= state.snapshot.default_bucket_id or label:lower() ~= state.agent:lower() then
-    fields[1] = fields[1] .. " " .. label
+    fields[1] = expanded and label or fields[1] .. " " .. label
   end
   local repeated = bucket.state == "exhausted" and #windows == 1 and windows[1].status == "exceeded"
   if bucket.state and not repeated and (bucket.state ~= "available" or #windows == 0) then
     fields[#fields + 1] = bucket.state
   end
   for index = 1, math.min(2, #windows) do
-    fields[#fields + 1] = meter_summary(windows[index], now or os.time())
+    fields[#fields + 1] = meter_summary(windows[index], now or os.time(), expanded)
   end
   if #windows > 2 then
     fields[#fields + 1] = "+" .. (#windows - 2)
   end
   if exhausted then
-    fields[#fields + 1] = "· " .. plain(exhausted.label or exhausted.id) .. " exhausted"
+    fields[#fields + 1] = (expanded and "" or "· ") .. plain(exhausted.label or exhausted.id) .. " exhausted"
   end
-  if state.status == "stale" or state.status == "loading" then
+  if not expanded and (state.status == "stale" or state.status == "loading") then
     fields[#fields + 1] = state.status
   end
   -- A usable plan sets the colour; an exhausted extra pool is noted, not alarmed.
@@ -229,7 +250,7 @@ function M.summary(state, now)
   if state.status == "stale" or state.status == "loading" or bucket.state == "unavailable" then
     group = "LouiselmStatusWarning"
   end
-  return table.concat(fields, " "), group
+  return table.concat(fields, expanded and " · " or " "), group
 end
 
 ---@class louiselm.ui.LimitsAlert

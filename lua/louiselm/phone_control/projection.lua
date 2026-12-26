@@ -2,6 +2,10 @@
 
 ---@diagnostic disable-next-line: undefined-global -- Neovim provides JSON and UTF-8 facilities.
 local nvim = vim
+local Display = require("louiselm.permission.display")
+local Gates = require("louiselm.permission.gates")
+local Limits = require("louiselm.ui.limits")
+local Status = require("louiselm.ui.chat.status")
 local M = {}
 local Projection = {}
 Projection.__index = Projection
@@ -109,12 +113,79 @@ function M.queue(state)
   return result
 end
 
+---Project a validated Session reading without inferring missing counts.
+---@param context? louiselm.session.ContextUsage Current Session context.
+---@return table? reading Absent for invalid or unrepresentable counts.
+function M.context(context)
+  local function count(value)
+    return type(value) == "number" and value >= 0 and value <= 9007199254740991 and value % 1 == 0
+  end
+  if not context or not count(context.used) or not count(context.size) or context.size == 0 then
+    return nil
+  end
+  return {
+    used = context.used,
+    size = context.size,
+    percent = Status.context_percent(context.percentage),
+    stale = context.stale,
+  }
+end
+
+---Read only the selected account summary. Never fetch a report on a phone read.
+---@param state? louiselm.session.LimitsState Existing Agent observation.
+---@param now? integer Unix seconds for relative reset times.
+---@return table limits Unknown without an observation, unavailable if too large.
+function M.limits(state, now)
+  if not state or state.status == "not_observed" or state.status == "empty" then
+    return { status = "unknown" }
+  end
+  local status = state.status
+  if status == "fresh" or status == "stale" or status == "loading" then
+    if state.snapshot or state.quota_exceeded then
+      local text, invalid = bounded(Limits.summary(state, now, true))
+      if invalid or #text > 2048 or not text:find("%S") then
+        return { status = "unavailable" }
+      end
+      return { status = status, summary = text }
+    elseif status == "fresh" then
+      return { status = "unavailable" }
+    end
+  end
+  return { status = status }
+end
+
 ---Select display-only fields from the Session's active permission event.
 ---@param data louiselm.session.PermissionData Active request owned by the Session.
 ---@return louiselm.session.CurrentPermission permission Bounded display fields; no response authority.
 function M.permission(data)
   local tool = data.toolCall or data.tool_call
   local title, incomplete = bounded(type(tool) == "table" and tool.title or nil)
+  local command
+  local is_command = Gates.is_command(tool) or data.operation.kind == "command" or Gates.command_input(tool) ~= nil
+  if is_command then
+    local argv = Display.argv(data)
+    if type(argv) == "table" and #argv <= 50 then
+      local size = 0
+      for _, arg in ipairs(argv) do
+        size = size + (type(arg) == "string" and #arg or STRING_LIMIT + 1)
+      end
+      if size <= STRING_LIMIT then
+        local text, invalid = bounded(Display.command(data))
+        if not invalid then
+          command = text
+        end
+      end
+    end
+    incomplete = incomplete or command == nil
+  end
+  local reason, invalid = Display.reason(data)
+  if reason then
+    reason, invalid = bounded(reason)
+    if invalid then
+      reason = nil
+    end
+  end
+  incomplete = incomplete or invalid
   local options, size = {}, 0
   if type(data.options) ~= "table" then
     incomplete = true
@@ -139,12 +210,19 @@ function M.permission(data)
         break
       end
       options[#options + 1] = label
-      incomplete = incomplete or shortened or label == ""
+      incomplete = incomplete or shortened or not label:find("%S") or Gates.select_response(option) == nil
     end
     incomplete = incomplete or count ~= #options
   end
-  incomplete = incomplete or title == "" or #options == 0
-  return { title = title, options = options, incomplete = incomplete }
+  incomplete = incomplete or not title:find("%S") or #options == 0
+  return {
+    kind = is_command and "command" or "other",
+    command = command,
+    reason = reason,
+    title = title,
+    options = options,
+    incomplete = incomplete,
+  }
 end
 
 -- Only these Agent-advertised categories belong in the phone status view.
@@ -346,8 +424,7 @@ local function tool(self, data)
     entry.truncated = entry.truncated or truncated
   end
   if data.status ~= nil then
-    local statuses = { pending = true, in_progress = true, completed = true, failed = true, cancelled = true }
-    entry.status = statuses[data.status] and data.status or "unknown"
+    entry.status = Status.tool_status(data.status)
     if entry.status == "unknown" then
       self.omitted = true
     end

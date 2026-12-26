@@ -530,8 +530,11 @@ louiselm.session.HistoryMessage|louiselm.session.HistoryPlan|louiselm.session.Hi
 
 ### louiselm.session.CurrentPermission
 
+- `command: string?` -- JSON-encoded normalized arguments for the current request.
 - `incomplete: boolean` -- Some display information was unavailable or shortened.
+- `kind: "command"|"other"` -- Whether an intact command is required to answer.
 - `options: string[]` -- Offered labels, without response identifiers.
+- `reason: string?` -- Agent explanation when supplied intact.
 - `title: string` -- Bounded tool title, or empty when unavailable.
 
 ### louiselm.session.CurrentInteractions
@@ -607,6 +610,7 @@ louiselm.session.TranscriptEntryKind:
 - `break_text: boolean` -- A structured interaction or answer boundary separates adjacent text blocks.
 - `dispatched: table<string|number, louiselm.session.TranscriptEntry>` -- Dispatched prompts indexed for Handoff provenance.
 - `entries: louiselm.session.TranscriptEntry[]` -- Recorded blocks, in arrival order.
+- `finished_tool_calls: table<string, louiselm.session.TranscriptEntry>` -- Completed calls that can still receive partial updates.
 - `mark_handoff: fun(self: louiselm.session.Transcript, turn_id: string|number, source_session_id: string)` -- Attach Handoff provenance to an already-dispatched prompt.
 - `open_tool_calls: table<string, louiselm.session.TranscriptEntry>` -- Tool calls awaiting a terminal status, by ACP tool call id.
 - `record: fun(self: louiselm.session.Transcript, event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.AnswerSeenEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent...(+17)):integer?` -- Ingest an event and return the entry index for new assistant text.

@@ -64,7 +64,18 @@ local function read(controller, request)
   return result
 end
 
-T["v4 reports the shared failure and unread cases without guessing a sequence"] = function()
+T["long project labels have an intact authorized path on the live page"] = function()
+  local root = nvim.fn.tempname()
+  local directory = root .. string.rep("/nested", 80)
+  nvim.fn.mkdir(directory, "p")
+  MiniTest.finally(function()
+    nvim.fn.delete(root, "rf")
+  end)
+  local controller, _, frame = fixture({ working_dir = directory })
+  MiniTest.expect.equality(read(controller, frame).project_path, nvim.uv.fs_realpath(directory))
+end
+
+T["v5 reports the shared failure and unread cases without guessing a sequence"] = function()
   local cases = nvim.json.decode(table.concat(nvim.fn.readfile("tests/fixtures/session_status.json"), "\n"))
   local controller, session, frame = fixture()
   for _, case in ipairs(cases) do
@@ -79,7 +90,7 @@ T["v4 reports the shared failure and unread cases without guessing a sequence"] 
     if case.colour == "absent" then
       MiniTest.expect.equality(page.code, "stale_subject")
     else
-      MiniTest.expect.equality(page.v, 4)
+      MiniTest.expect.equality(page.v, 5)
       MiniTest.expect.equality(page.failure, case.failure)
       MiniTest.expect.equality(page.unread_turn_id, case.unread_turn_id)
       MiniTest.expect.equality(page.answer_seq, nil)

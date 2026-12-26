@@ -250,6 +250,17 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                 contentDescription = activity.getString(R.string.phone_current_permission, text)
                 label(21, true)
             }
+            permission.command?.let {
+                // Agents usually send one shell string. Quoting only matters between arguments.
+                val arguments = JSONArray(it)
+                val shown = if (arguments.length() == 1) arguments.getString(0) else it
+                note(activity.getString(R.string.phone_permission_command, shown)).apply {
+                    typeface = android.graphics.Typeface.MONOSPACE
+                    textDirection = View.TEXT_DIRECTION_LTR
+                    setHorizontallyScrolling(false)
+                }
+            }
+            permission.reason?.let { note(activity.getString(R.string.phone_permission_reason, it)) }
             activity.conversation.addView(panel)
             val selected = sessionScreen.target
             if (page.operateSessions && selected != null && !permission.incomplete &&
@@ -286,7 +297,14 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             } else for (option in permission.options) note(value(option)).apply {
                 contentDescription = activity.getString(R.string.phone_permission_option, text)
             }
-            if (permission.incomplete) note(activity.getString(R.string.phone_permission_incomplete))
+            if (permission.incomplete) {
+                note(activity.getString(R.string.phone_permission_incomplete))
+                if (page.operateSessions) activity.sessionDock.addView(Button(activity).apply {
+                    setText(R.string.phone_answer)
+                    pill()
+                    isEnabled = false
+                })
+            }
         }
         page.currentInteractions?.let { current ->
             line(activity.getString(R.string.phone_current_interactions))

@@ -1896,7 +1896,11 @@ function Controller:read(line, callback)
                     page.complete = page.complete and not queue.replacement.entry.truncated
                   end
                 end
-                page.v, page.type = 4, "session_page"
+                page.v, page.type = 5, "session_page"
+                page.project_path = Discovery.long_project_path(canonical)
+                page.context = Projection.context(state_now.context)
+                local owner = subject.session.owner
+                page.limits = Projection.limits(owner.inspect_agent_limits and owner:inspect_agent_limits(agent) or nil)
                 page.failure = Discovery.failure_kind(state_now.session_failure)
                 page.unread_turn_id = state_now.unread_turn_id
                 page.answer_seq = answer_sequence(subject.session, state_now, page, before)

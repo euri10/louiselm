@@ -21,6 +21,16 @@ import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.roundToInt
 
+/** Copy only an intact, currently authorized field. */
+internal fun Context.copySessionField(value: String) {
+    val clip = ClipData.newPlainText(null, value)
+    clip.description.extras = PersistableBundle().apply {
+        putBoolean("android.content.extra.IS_SENSITIVE", true)
+    }
+    getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+    if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, R.string.phone_card_copied, Toast.LENGTH_SHORT).show()
+}
+
 internal enum class CardColour(val surface: Int, val badge: Int, val ink: Int) {
     RED(0xffffdddd.toInt(), 0xffd62c3f.toInt(), 0xffa90e22.toInt()),
     YELLOW(0xfffff0b8.toInt(), 0xffffce19.toInt(), 0xff704e00.toInt()),
@@ -110,12 +120,7 @@ internal class PhoneSessionCard(
         button.alpha = if (value == null) 0.4f else 1f
         button.setOnClickListener {
             if (value == null || !isShown || !current()) return@setOnClickListener
-            val clip = ClipData.newPlainText(null, value)
-            clip.description.extras = PersistableBundle().apply {
-                putBoolean("android.content.extra.IS_SENSITIVE", true)
-            }
-            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-            if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, R.string.phone_card_copied, Toast.LENGTH_SHORT).show()
+            context.copySessionField(value)
         }
     }
 

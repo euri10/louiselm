@@ -54,7 +54,7 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
                 }
                 card.addView(TextView(activity).apply {
                     label(18, true)
-                    text = listOf(row.project.trimEnd('/').substringAfterLast('/'), row.agent.agentLabel())
+                    text = listOf(row.project.trimEnd('/').substringAfterLast('/'), row.agent)
                         .filter { it.isNotBlank() }.joinToString(activity.getString(R.string.saved_metadata_separator))
                 })
                 card.addView(note(when (row.state) {

@@ -249,7 +249,7 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
                 }
             }
             Picker.AGENT -> for (choice in checkNotNull(page).agents) {
-                ui.row(choice.agentLabel(), selected = choice == agent) {
+                ui.row(choice, selected = choice == agent) {
                     selectionAgent = choice
                     notice = null
                     showPicker(null)
@@ -265,7 +265,7 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
                         project?.path ?: activity.getString(R.string.phone_selection_projects), project?.folder(),
                         action = if (page == null) null else ({ showPicker(Picker.PROJECT) }))
                     ui.row(activity.getString(R.string.phone_selection_agent),
-                        agent?.agentLabel() ?: activity.getString(R.string.phone_selection_agents),
+                        agent ?: activity.getString(R.string.phone_selection_agents),
                         action = if (page == null) null else ({ showPicker(Picker.AGENT) }))
                 }
             }

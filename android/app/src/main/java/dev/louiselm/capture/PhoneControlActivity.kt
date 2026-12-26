@@ -860,12 +860,12 @@ open class PhoneControlActivity : Activity() {
     private fun renderHeader(home: Boolean) {
         val live = sessionScreen.sessionPage != null && !offline.showingOffline && !composer.showingDrafts && !voice.showingVoice &&
             workspaceContent.isVisible && foreground && deviceUsable()
-        val source = sessionScreen.selectedSource.takeIf { live }
+        val source = sessionScreen.selectedSource?.takeIf { live && it.agent.isNotBlank() }
         val title = saved.title ?: when {
             home -> getString(R.string.phone_sessions)
             showingSettings -> getString(setup.title)
             composer.showingSaved -> getString(R.string.phone_saved)
-            live -> source?.name?.ifBlank { null } ?: getString(R.string.phone_open_session)
+            live -> sessionScreen.liveTitle()
             else -> ""
         }
         homeTitle.label(if (home) 34 else 23, true)
@@ -877,7 +877,7 @@ open class PhoneControlActivity : Activity() {
             else View.ACCESSIBILITY_LIVE_REGION_NONE
         if (homeTitle.text != title) homeTitle.text = title
         val sub = saved.subtitle ?: when {
-            source != null -> getString(R.string.phone_session_project, source.project.substringAfterLast('/'), source.agent.agentLabel())
+            source != null -> getString(R.string.phone_session_project, sessionScreen.liveProject().substringAfterLast('/').ifEmpty { "/" }, source.agent)
             composer.showingSaved -> getString(R.string.home_on_phone)
             else -> ""
         }

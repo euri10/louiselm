@@ -340,6 +340,11 @@ enum ReadResponse {
         settings: Box<ReadSettings>,
         #[serde(default, deserialize_with = "deserialize_permission")]
         current_permission: Option<Box<ReadPermission>>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        context: Option<Box<ReadContext>>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        project_path: Option<String>,
+        limits: Box<ReadLimits>,
         #[serde(default, deserialize_with = "deserialize_current_interactions")]
         current_interactions: Option<Box<ReadCurrentInteractions>>,
         #[serde(default, deserialize_with = "deserialize_present")]
@@ -495,7 +500,52 @@ impl ReadQueue {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ReadContext {
+    used: u64,
+    size: u64,
+    percent: u64,
+    #[serde(rename = "stale")]
+    _stale: bool,
+}
+
+impl ReadContext {
+    fn valid(&self) -> bool {
+        self.used <= MAX_INTEGER && (1..=MAX_INTEGER).contains(&self.size) && self.percent <= 100
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadLimits {
+    status: String,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    summary: Option<String>,
+}
+
+impl ReadLimits {
+    fn valid(&self) -> bool {
+        if let Some(text) = &self.summary {
+            matches!(self.status.as_str(), "fresh" | "stale" | "loading")
+                && valid_string(text)
+                && text.len() <= 2048
+                && !text.trim().is_empty()
+        } else {
+            matches!(
+                self.status.as_str(),
+                "unknown" | "unsupported" | "unavailable" | "unlimited" | "stale" | "loading"
+            )
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReadPermission {
+    kind: String,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    command: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    reason: Option<String>,
     title: String,
     options: Vec<String>,
     incomplete: bool,
@@ -548,14 +598,32 @@ where
 
 impl ReadPermission {
     fn valid(&self) -> bool {
-        valid_string(&self.title)
+        let valid_command = match (self.kind.as_str(), self.command.as_deref()) {
+            ("other", None) => true,
+            ("command", None) => self.incomplete,
+            ("command", Some(text)) => {
+                valid_string(text)
+                    && serde_json::from_str::<Vec<String>>(text).is_ok_and(|args| {
+                        (1..=50).contains(&args.len())
+                            && !args[0].trim().is_empty()
+                            && args.iter().all(|arg| !arg.is_empty() && valid_string(arg))
+                    })
+            }
+            _ => false,
+        };
+        valid_command
+            && self
+                .reason
+                .as_ref()
+                .is_none_or(|text| valid_string(text) && !text.trim().is_empty())
+            && valid_string(&self.title)
             && self.options.len() <= 50
             && self.options.iter().all(|label| valid_string(label))
             && self.options.iter().map(String::len).sum::<usize>() <= 16_384
             && (self.incomplete
-                || (!self.title.is_empty()
+                || (!self.title.trim().is_empty()
                     && !self.options.is_empty()
-                    && self.options.iter().all(|label| !label.is_empty())))
+                    && self.options.iter().all(|label| !label.trim().is_empty())))
     }
 }
 
@@ -830,7 +898,10 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
             serde_json::from_slice(bytes).map_err(|_| Refusal::Unavailable)
         }
         ReadResponse::SessionPage {
-            v: 4,
+            v: 5,
+            project_path,
+            context,
+            limits,
             exchange_user,
             unread_turn_id,
             answer_seq,
@@ -882,6 +953,11 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
                 || operation_id != request.operation_id
                 || revision == 0
                 || revision > MAX_INTEGER
+                || project_path.as_ref().is_some_and(|path| {
+                    path.len() <= 512 || !path.starts_with('/') || !valid_string(path)
+                })
+                || !limits.valid()
+                || context.is_some_and(|reading| !reading.valid())
                 || !settings.valid()
                 || stop_turn_id.as_ref().is_some_and(|turn| {
                     !matches!(fixed::<16>(turn), Ok(bytes) if bytes != [0; 16])
@@ -2942,7 +3018,7 @@ mod tests {
             "action":1, "payload":"00000000000000000032", "payload_hash":"07".repeat(32),
             "operation_id":"03".repeat(16), "expected_revision":0, "interaction":1, "signature":"3006020101020101"
         })).unwrap();
-        let mut page = json!({"v":4,"type":"session_page","controller_id":request.controller_id,
+        let mut page = json!({"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"running",
             "stop_turn_id":"aa".repeat(16),"entries":[],"next_before":0,"complete":true,
             "source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
@@ -2977,7 +3053,7 @@ mod tests {
             "active":{"entry":{"id":"22".repeat(16),"text":"active","truncated":false},"status":"dispatched"},
             "replacement":{"entry":{"id":"33".repeat(16),"text":"replacement","truncated":false},
                 "status":"unsent","cancellation":"unknown","target_turn_id":"44".repeat(16),"phone_operation_id":"55".repeat(16)}});
-        let mut page = json!({"v":4,"type":"session_page","controller_id":request.controller_id,
+        let mut page = json!({"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"prompting",
             "entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable",
                 "archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
@@ -3015,21 +3091,21 @@ mod tests {
             "action":1, "payload":"00000000000000000032", "payload_hash":"07".repeat(32),
             "operation_id":"03".repeat(16), "expected_revision":0, "interaction":1, "signature":"3006020101020101"
         })).unwrap();
-        let page = json!({"v":4,"type":"session_page","controller_id":request.controller_id,
+        let page = json!({"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"waiting_permission",
             "entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable",
                 "redaction":"unknown","missing":false,"truncated":false},
-            "current_permission":{"title":"Edit file","options":["Allow once","Reject"],"incomplete":false}});
+            "current_permission":{"kind":"other","title":"Edit file","options":["Allow once","Reject"],"incomplete":false}});
         assert_eq!(
             super::validate_read_response(&serde_json::to_vec(&page).unwrap(), &request).unwrap(),
             page
         );
         for invalid in [
-            json!({"title":"Edit file","options":["Allow"],"incomplete":false,"raw_input":{}}),
-            json!({"title":"Edit file","options":vec!["x"; 51],"incomplete":false}),
-            json!({"title":"x".repeat(8193),"options":["Allow"],"incomplete":false}),
-            json!({"title":"Edit file","options":["x".repeat(8192),"y".repeat(8192),"z"],"incomplete":false}),
-            json!({"title":"Edit file","options":[],"incomplete":true}),
+            json!({"kind":"other","title":"Edit file","options":["Allow"],"incomplete":false,"raw_input":{}}),
+            json!({"kind":"other","title":"Edit file","options":vec!["x"; 51],"incomplete":false}),
+            json!({"kind":"other","title":"x".repeat(8193),"options":["Allow"],"incomplete":false}),
+            json!({"kind":"other","title":"Edit file","options":["x".repeat(8192),"y".repeat(8192),"z"],"incomplete":false}),
+            json!({"kind":"other","title":"Edit file","options":[],"incomplete":true}),
             json!(null),
         ] {
             let mut bad = page.clone();
@@ -3039,6 +3115,44 @@ mod tests {
                 Err(super::Refusal::Unavailable)
             );
         }
+        let facts: Value = serde_json::from_str(include_str!(
+            "../../../android/app/src/test/resources/phone-session-facts.json"
+        ))
+        .unwrap();
+        let mut live = page.clone();
+        live["project_path"] = json!(format!("/{}", "p".repeat(512)));
+        live["context"] = facts["context"].clone();
+        live["limits"] = facts["limits"].clone();
+        live["current_permission"] = facts["permission"].clone();
+        let validate = |page: &Value| {
+            super::validate_read_response(&serde_json::to_vec(page).unwrap(), &request)
+        };
+        assert_eq!(validate(&live), Ok(live.clone()));
+        for (path, value) in [
+            ("/v", json!(4)),
+            ("/project_path", json!("relative")),
+            ("/context/size", json!(0)),
+            ("/context/percent", json!(101)),
+            ("/context/stale", json!(1)),
+            ("/limits/status", json!("unlimited")),
+            ("/limits/summary", json!("x".repeat(2049))),
+            ("/current_permission/kind", json!("other")),
+            ("/current_permission/command", json!("[]")),
+            ("/current_permission/command", json!(r#"[" "]"#)),
+            ("/current_permission/reason", json!(null)),
+        ] {
+            let mut bad = live.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert_eq!(validate(&bad), Err(super::Refusal::Unavailable));
+        }
+        live["current_permission"]
+            .as_object_mut()
+            .unwrap()
+            .remove("command");
+        assert_eq!(validate(&live), Err(super::Refusal::Unavailable));
+        live["current_permission"]["incomplete"] = json!(true);
+        live["complete"] = json!(false);
+        assert_eq!(validate(&live), Ok(live.clone()));
         let mut stale = page;
         stale["status"] = json!("ready");
         assert_eq!(
@@ -3069,7 +3183,7 @@ mod tests {
         })).unwrap();
         let question = json!({"kind":"question","seq":1,"request_id":"7","question":"Choose?",
             "options":[{"label":"Yes","description":"Proceed","preview":"preview"}],"mode":"plan","multi_select":true,"truncated":false});
-        let page = json!({"v":4,"type":"session_page","controller_id":request.controller_id,
+        let page = json!({"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"prompting",
             "entries":[question.clone()],"next_before":0,"complete":true,"source":{"replay":"not_applicable",
                 "archive":"unavailable","redaction":"unknown","missing":false,"truncated":false},
@@ -3108,7 +3222,7 @@ mod tests {
             "operation_id":"03".repeat(16), "expected_revision":12, "interaction":0, "signature":"3006020101020101"
         })).unwrap();
         let turn = "af".repeat(16);
-        let page = json!({"v":4,"type":"session_page","controller_id":request.controller_id,
+        let page = json!({"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":12,"status":"ready",
             "failure":"usage_limit","unread_turn_id":turn,"answer_seq":4,
             "entries":[{"kind":"message","seq":4,"role":"assistant","text":"A","truncated":false}],
@@ -3209,7 +3323,7 @@ mod tests {
             "action":1, "payload":"00000000000000000032", "payload_hash":"07".repeat(32),
             "operation_id":operation, "expected_revision":0, "interaction":1, "signature":"3006020101020101"
         })).unwrap();
-        let page = json!({"v":4,"type":"session_page","controller_id":request.controller_id,
+        let page = json!({"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"ready",
             "entries":[{"kind":"message","seq":1,"role":"assistant","text":"hello","truncated":false}],
             "next_before":0,"complete":false,"source":{"replay":"unverified","archive":"unavailable",
