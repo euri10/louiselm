@@ -235,32 +235,41 @@ fn malformed_owner_commands_do_not_initialize_storage() {
 }
 
 #[test]
-fn interrupted_requires_direct_dispatch_and_never_proves_no_effect() {
+fn interrupted_requires_prompt_dispatch_and_never_proves_no_effect() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("owner");
     let owner = OwnerJournal::create_fixture(&path).unwrap();
     let interrupted: ActionOutcome =
         serde_json::from_value(serde_json::json!({"interrupted":{"evidence":"45".repeat(32)}}))
             .unwrap();
-    for queued in [true, false] {
-        let request = identity(temp.path(), u8::from(queued) + 1);
+    let accepted = ActionOutcome::Accepted {
+        evidence: "46".repeat(32),
+    };
+    let queued = ActionOutcome::Queued {
+        evidence: "46".repeat(32),
+    };
+    for (id, action, admission, allowed) in [
+        (1, 3, Some(&accepted), true),
+        (2, 3, Some(&queued), true),
+        (3, 11, None, true),
+        (4, 9, None, false),
+        (5, 3, None, false),
+        (6, 11, Some(&accepted), false),
+    ] {
+        let mut request = identity(temp.path(), id);
+        request.action = action;
         assert_eq!(owner.begin(&request), Ok(Begin::New));
         assert_eq!(
             owner.report(&request, &interrupted, 1100),
             Err(ActionEvidenceError::Conflict)
         );
-        let evidence = "46".repeat(32);
-        owner
-            .report(
-                &request,
-                &if queued {
-                    ActionOutcome::Queued { evidence }
-                } else {
-                    ActionOutcome::Accepted { evidence }
-                },
-                1200,
-            )
-            .unwrap();
+        if let Some(admission) = admission {
+            owner.report(&request, admission, 1200).unwrap();
+        }
+        assert_eq!(
+            owner.report(&request, &interrupted, 1250),
+            Err(ActionEvidenceError::Conflict)
+        );
         owner
             .report(
                 &request,
@@ -271,9 +280,7 @@ fn interrupted_requires_direct_dispatch_and_never_proves_no_effect() {
             )
             .unwrap();
         let result = owner.report(&request, &interrupted, 1400);
-        if queued {
-            assert_eq!(result, Err(ActionEvidenceError::Conflict));
-        } else {
+        if allowed {
             result.unwrap();
             assert_eq!(
                 owner.report(&request, &ActionOutcome::Unknown, 1500),
@@ -283,6 +290,8 @@ fn interrupted_requires_direct_dispatch_and_never_proves_no_effect() {
                 owner.begin(&request),
                 Ok(Begin::Existing(interrupted.clone()))
             );
+        } else {
+            assert_eq!(result, Err(ActionEvidenceError::Conflict));
         }
         assert_eq!(owner.fence(&request, 1600), Ok(Fence::Uncertain));
     }

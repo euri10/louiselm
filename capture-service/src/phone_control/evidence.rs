@@ -94,7 +94,7 @@ pub struct ReplacementLink {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ActionOutcome {
-    /// Direct Send ended with a matching cancellation reply. Past effects are unknown.
+    /// The Agent ended the dispatched prompt with cancellation or an error. Past effects are unknown.
     Interrupted {
         /// Digest of the terminal native observation.
         evidence: String,
@@ -1096,7 +1096,7 @@ impl ActionEvidenceStore {
                 }
                 record.phases.push(outcome.clone());
             } else if matches!(outcome, ActionOutcome::Interrupted { .. }) {
-                if !direct_dispatch(record) {
+                if !prompt_dispatch(record) {
                     return Err(ActionEvidenceError::Conflict);
                 }
             } else if matches!(outcome, ActionOutcome::Removed { .. }) {
@@ -1656,15 +1656,17 @@ pub(super) fn phase_evidence(record: &ActionEvidence) -> (&str, &str, &str) {
     (accepted, dispatched, completed)
 }
 
-fn direct_dispatch(record: &ActionEvidence) -> bool {
-    record.identity.action == 3
-        && matches!(
-            record.phases.as_slice(),
+fn prompt_dispatch(record: &ActionEvidence) -> bool {
+    matches!(
+        (record.identity.action, record.phases.as_slice()),
+        (
+            3,
             [
-                ActionOutcome::Accepted { .. },
+                ActionOutcome::Accepted { .. } | ActionOutcome::Queued { .. },
                 ActionOutcome::Dispatched { .. }
             ]
-        )
+        ) | (11, [ActionOutcome::Dispatched { .. }])
+    )
 }
 
 fn valid_phases(record: &ActionEvidence) -> bool {
@@ -1692,7 +1694,7 @@ fn valid_phases(record: &ActionEvidence) -> bool {
     }
     match &record.outcome {
         ActionOutcome::Unknown => previous < 3,
-        ActionOutcome::Interrupted { .. } => direct_dispatch(record),
+        ActionOutcome::Interrupted { .. } => prompt_dispatch(record),
         ActionOutcome::DetailsRemoved => {
             removable_action(record.identity.action) && record.phases.is_empty()
         }

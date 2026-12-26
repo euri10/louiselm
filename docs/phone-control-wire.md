@@ -455,10 +455,14 @@ cancellation acknowledgement, action `11`, `dispatch_replacement`, carries
 The owner matches all three identities and the original grant, Act period,
 receiver, controller and Session; a fresh one-use gate is consumed at the
 replacement's transport boundary. A lost reply is reconciled, never replayed.
-The second action reports dispatched only after the replacement reaches that
-boundary; this does not claim that the Agent completed it.
-Older waiting entries stay paused and a Stop can veto the replacement before
-dispatch. Both actions require `operate_sessions`. Action 10 uses the
+Action 11 reports dispatch at that boundary. Only its own replacement turn
+can then establish completion or interruption. Action 10 records the target's
+cancellation separately. A Stop can veto the replacement before dispatch.
+
+After normal replacement completion, release the pause if the queue is
+empty and certain. The next Send can go straight to the Agent. Older entries
+and entries added during the pause still need Continue. Keep failures and
+unresolved delivery paused for review. Both actions require `operate_sessions`. Action 10 uses the
 [busy Send review](#send). Action 11 requires the exact current page revision.
 
 ### Session settings
@@ -877,11 +881,20 @@ queue before dispatch; its admission evidence remains present. Acceptance does n
 local transport acceptance, not peer receipt. For a prompt, completion requires a
 successful native callback with a recognized non-cancelled stop reason.
 
-`interrupted` means the Agent itself ended this direct action 3 after
-acceptance and dispatch, with a cancellation or an error such as a usage limit,
-and its Session is still live. Both evidence fields and the
-interruption digest are required. Completion evidence must be empty. This
-operation cannot execute again. Earlier effects remain unknown. Show the
+`interrupted` requires a confirmed cancellation or error reply such as a
+usage limit from the Agent for this exact dispatched turn in a live Session.
+Keep the interruption digest and dispatch evidence. Leave completion evidence
+empty. Require the following earlier phases in order.
+
+| Action | Required owner phases | `accepted_evidence` |
+| --- | --- | --- |
+| 3, direct Send | accepted, dispatched | acceptance digest |
+| 3, queued Send | queued, dispatched | queue admission digest |
+| 11, replacement | dispatched | empty |
+
+Action 11 has no acceptance phase of its own. Never borrow evidence from
+action 10 or from another turn. The operation cannot execute again.
+Earlier effects remain unknown. Allow a new Send. Show the
 retained instruction and warn that it may have run. Send again restores it
 for review in an empty composer. Only an explicit Send with fresh authority,
 revision and operation ID can submit it. Drop it removes the local copy after
@@ -895,9 +908,21 @@ instruction may still run and withhold both choices.
 If a report fails or no callback arrives, keep the last proven phase.
 Unknown outcomes never erase earlier evidence. A live owner retries
 unconfirmed reports or fences on reattachment with the original evidence.
-For queued Sends, commit payload-free reports with queue changes. Retry
-journal delivery even after editor restart. Unsettled dispatch remains
-unknown. Never resend the instruction.
+For queued Sends and replacements, commit payload-free reports with queue
+changes. Bind dispatch and terminal digests to the operation and its own
+turn. Retry journal delivery even after editor restart. An unfinished
+dispatch recovered from a dead owner stays unknown and blocks dependent
+actions. Never resend the instruction.
+
+For upgrades from fd9bc8ee, keep action history v2. Pause phone actions.
+Update capture-service and its journal helper together, then Android, then
+the plugin and restart Neovim. The new readers accept existing records.
+A reader update alone leaves the old owner's behavior unchanged. The old
+helper rejects the new interruptions and the old receiver can reject a
+journal containing them. An old phone understands interrupted action 3
+but rejects history containing interrupted action 11. Update readers before
+enabling the new owner. Keep older unknown or dispatched records as written
+unless exact owner evidence arrives. Never infer an end from an empty queue.
 
 `fenced_no_effect` may be archived only after the native owner has proved no
 effect and durably fenced late execution. The receiver tracks delivery before
