@@ -4568,7 +4568,7 @@ T["new"]["cancel settles an unfinished mock tool across Chat, transcript, histor
   local transcript = session.transcript:snapshot()
   local projected = assert(phone:page(0, 10, 0))
   MiniTest.expect.equality({
-    nvim.tbl_contains(lines, "[tool] t: Read (cancelled)"),
+    nvim.tbl_contains(lines, "[tool] t: Read (Cancelled)"),
     transcript[2].raw.status,
     history.entries[2].status,
     projected.entries[2].status,
@@ -4601,6 +4601,7 @@ T["new"]["only unfinished tools of the cancelling prompt need a finish"] = funct
   respond(process, prior, { stopReason = "end_turn" })
   local request = assert(submit(session, "cancel"))
   tool("done", "completed")
+  tool("done", nil, "After completion")
   tool("pending", "pending")
   -- Claude ~/.local/state/acp-llm-adapter/proxy/sessions/c41cf028-4996-4e2e-961f-44e5a5b44ba3/log.jsonl:19104-19109.
   tool("peer", "in_progress")
@@ -5231,7 +5232,7 @@ T["new"]["history follows queued permission replacement"] = function()
       method = "session/request_permission",
       params = {
         sessionId = "agent-acp",
-        toolCall = { title = title },
+        toolCall = { title = title, kind = "execute", rawInput = id == 9 and { command = { "make", "test" } } or {} },
         options = { { optionId = "allow", name = "Allow", kind = "allow_once" } },
       },
     })) .. "\n")
@@ -5253,11 +5254,15 @@ T["new"]["history follows queued permission replacement"] = function()
   request(10, "Second")
   local first = assert(read())
   MiniTest.expect.equality(first.current_permission.title, "First")
+  MiniTest.expect.equality(first.current_permission.command, '["make","test"]')
   assert(events[1].respond({ outcome = { outcome = "selected", optionId = "allow" } }))
   local _, stale = read(first.revision, first.subject)
   MiniTest.expect.equality(stale, "stale_subject")
   local second = assert(read())
   MiniTest.expect.equality(second.current_permission.title, "Second")
+  MiniTest.expect.equality(second.current_permission.incomplete, true)
+  local result, reason = session:answer_phone(second.subject, second.revision, second.revision, 1, {})
+  MiniTest.expect.equality({ result, reason }, { "not_sent", "stale_subject" })
   assert(events[2].respond({ outcome = { outcome = "selected", optionId = "allow" } }))
   MiniTest.expect.equality(assert(read()).current_permission, nil)
   api:dispose()

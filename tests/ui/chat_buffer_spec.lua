@@ -31,6 +31,27 @@ local function new_buffer(options)
   return owner
 end
 
+T["tool labels use the latest known status during replay"] = function()
+  local facts =
+    nvim.json.decode(table.concat(nvim.fn.readfile("android/app/src/test/resources/phone-session-facts.json"), "\n"))
+  local owner = new_buffer()
+  for status, label in pairs(facts.tools) do
+    owner:render({
+      type = "tool_call_started",
+      session_id = "buffer-test",
+      data = { toolCallId = status, status = status ~= "unknown" and status or nil },
+    }, true)
+    owner:render(
+      { type = "tool_call_finished", session_id = "buffer-test", data = { toolCallId = status, title = "Updated" } },
+      true
+    )
+    MiniTest.expect.equality(
+      nvim.tbl_contains(buffer_lines(owner.buffer), "[tool] " .. status .. ": Updated (" .. label .. ")"),
+      true
+    )
+  end
+end
+
 T["Markdown source"] = MiniTest.new_set({ parametrize = { { true }, { false } } })
 T["Markdown source"]["keeps narrow and wide pipe tables literal as rows stream in"] = function(highlighting)
   local owner = new_buffer({ markdown_highlighting = highlighting })
@@ -114,7 +135,7 @@ T["reply navigation skips actual tools and preserves indented examples in prose"
     session_id = "buffer-test",
     data = { toolCallId = "read", title = "Read", status = "completed" },
   })
-  local example = "    [tool] read: Read (completed)"
+  local example = "    [tool] read: Read (Completed)"
   owner:render({ type = "chunk", session_id = "buffer-test", data = { text = example } })
   nvim.api.nvim_win_set_cursor(0, { 1, 0 })
   nvim.api.nvim_feedkeys("]x", "mx", false)
@@ -205,7 +226,7 @@ T["replay displays NUL in tool previews and folds without changing the original 
   owner:render({ type = "tool_call_finished", session_id = "buffer-test", data = data })
   -- The following statusless update reuses the cached title.
   owner:render({ type = "tool_call_started", session_id = "buffer-test", data = { toolCallId = "nul" } })
-  MiniTest.expect.equality(buffer_lines(owner.buffer)[6], "[tool] nul: " .. prefix .. "␀界… (started)")
+  MiniTest.expect.equality(buffer_lines(owner.buffer)[6], "[tool] nul: " .. prefix .. "␀界… (Completed)")
   owner:render({
     type = "tool_call_finished",
     session_id = "buffer-test",
@@ -281,7 +302,7 @@ T["tool and compaction updates retain their rows after transcript edits"] = func
     data = { toolCallId = "read", status = "completed" },
   })
   MiniTest.expect.equality(owner:compaction({ id = "compact", status = "completed" }), false)
-  MiniTest.expect.equality(buffer_lines(owner.buffer)[6], "[tool] read: Read (completed)")
+  MiniTest.expect.equality(buffer_lines(owner.buffer)[6], "[tool] read: Read (Completed)")
   MiniTest.expect.equality(owner:prompt_text(), "draft\nstill draft")
 end
 
@@ -394,7 +415,7 @@ T["preserves multiline prompts and drafts while prose streams between tool and r
     "hello",
     "world",
     "",
-    "[tool] read: Read (completed)",
+    "[tool] read: Read (Completed)",
     "[thinking]",
     "consider",
     "this",
@@ -452,9 +473,9 @@ T["updates one completed tool row across replay notifications and late payloads"
     end
   end
   MiniTest.expect.equality(rows, {
-    "[tool] one: Read one (completed)",
-    "[tool] two: Read two (completed)",
-    "[tool] three: Read three (completed)",
+    "[tool] one: Read one (Completed)",
+    "[tool] two: Read two (Completed)",
+    "[tool] three: Read three (Completed)",
   })
   local before = #buffer_lines(owner.buffer)
   owner:render({
@@ -464,7 +485,7 @@ T["updates one completed tool row across replay notifications and late payloads"
   })
   MiniTest.expect.equality(#buffer_lines(owner.buffer), before)
   MiniTest.expect.equality(
-    table.concat(buffer_lines(owner.buffer), "\n"):find("Updated read (failed)", 1, true) ~= nil,
+    table.concat(buffer_lines(owner.buffer), "\n"):find("Updated read (Failed)", 1, true) ~= nil,
     true
   )
 end
@@ -544,7 +565,7 @@ T["coalesces repeated nonterminal tool_call_started frames into one row"] = func
   local tool_lines = nvim.tbl_filter(function(line)
     return line:find("exec-1", 1, true) ~= nil
   end, lines)
-  MiniTest.expect.equality(tool_lines, { "[tool] exec-1: Run tests (completed)" })
+  MiniTest.expect.equality(tool_lines, { "[tool] exec-1: Run tests (Completed)" })
 end
 
 return T

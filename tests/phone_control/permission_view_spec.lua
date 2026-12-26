@@ -90,7 +90,7 @@ T["a late phone read follows the desktop permission responder"] = function()
   MiniTest.expect.equality(page.type, "session_page")
   MiniTest.expect.equality(
     page.current_permission,
-    { title = "Edit mock file", options = { "Allow once", "Reject" }, incomplete = false }
+    { kind = "other", title = "Edit mock file", options = { "Allow once", "Reject" }, incomplete = false }
   )
   local encoded = nvim.json.encode(page)
   MiniTest.expect.equality(encoded:find("mock.txt", 1, true), nil)
@@ -239,7 +239,7 @@ T["permission display bounds and marks missing fields"] = function()
       policy_decision = "ask",
       options = { {} },
     }),
-    { title = "", options = { "" }, incomplete = true }
+    { kind = "other", title = "", options = { "" }, incomplete = true }
   )
   MiniTest.expect.equality(
     Projection.permission({
@@ -249,7 +249,7 @@ T["permission display bounds and marks missing fields"] = function()
       toolCall = { title = "title" },
       options = {},
     }),
-    { title = "title", options = {}, incomplete = true }
+    { kind = "other", title = "title", options = {}, incomplete = true }
   )
 end
 

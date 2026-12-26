@@ -3,6 +3,24 @@ local nvim = vim
 
 local M = {}
 
+local TOOL_LABELS = {
+  pending = "Pending",
+  in_progress = "Running",
+  completed = "Completed",
+  failed = "Failed",
+  cancelled = "Cancelled",
+  unknown = "Unknown",
+}
+
+---Use only the reported tool status, including during replay.
+---@param value unknown Last reported status.
+---@return string status
+---@return string label
+function M.tool_status(value)
+  local status = type(value) == "string" and TOOL_LABELS[value] and value or "unknown"
+  return status, TOOL_LABELS[status]
+end
+
 ---@param value string
 ---@return string line
 local function single_line(value)
@@ -58,6 +76,13 @@ local function format_number(value)
     return string.format("%.0f", value)
   end
   return tostring(value)
+end
+
+---Round the Session's derived context percentage for display.
+---@param percentage number Validated, clamped percentage.
+---@return integer percent
+function M.context_percent(percentage)
+  return tonumber(string.format("%.0f", percentage)) --[[@as integer]]
 end
 
 ---@param agent string
@@ -163,7 +188,7 @@ local function session_cells(state)
       "context=%s/%s (%.0f%%%s)",
       format_number(state.context.used),
       format_number(state.context.size),
-      state.context.percentage,
+      M.context_percent(state.context.percentage),
       stale
     )
   end
@@ -287,7 +312,7 @@ local function context_display(state)
     return "", ""
   end
   local raw = "context=" .. format_number(context.used) .. "/" .. format_number(context.size)
-  local derived = string.format("%.0f%%", context.percentage)
+  local derived = M.context_percent(context.percentage) .. "%"
   if context.stale then
     derived = derived .. " stale"
   end

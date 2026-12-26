@@ -70,6 +70,9 @@ local MAX_BYTES = 245760
 ---@alias louiselm.session.HistoryEntry louiselm.session.HistoryMessage|louiselm.session.HistoryThinking|louiselm.session.HistoryTool|louiselm.session.HistoryQuestion|louiselm.session.HistoryPlan
 
 ---@class louiselm.session.CurrentPermission
+---@field kind "command"|"other" Whether an intact command is required to answer.
+---@field command? string JSON-encoded normalized arguments for the current request.
+---@field reason? string Agent explanation when supplied intact.
 ---@field title string Bounded tool title, or empty when unavailable.
 ---@field options string[] Offered labels, without response identifiers.
 ---@field incomplete boolean Some display information was unavailable or shortened.

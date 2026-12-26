@@ -85,6 +85,16 @@ function M.agents(controller, grant, request, callback)
   })
 end
 
+---Return a full authorized path only when the discovery label is too short.
+---@param canonical string Canonical authorized working directory.
+---@return string? path
+function M.long_project_path(canonical)
+  if #canonical > LABEL_LIMIT and #canonical <= ID_LIMIT then
+    local path = label(canonical, ID_LIMIT)
+    return path
+  end
+end
+
 local function copy_id(state)
   local acp = state.acp_session_id
   if type(acp) ~= "string" or acp == "" or #state.agent + 1 + #acp > ID_LIMIT then

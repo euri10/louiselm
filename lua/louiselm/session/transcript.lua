@@ -50,6 +50,7 @@
 
 ---@class louiselm.session.Transcript
 ---@field entries louiselm.session.TranscriptEntry[] Recorded blocks, in arrival order.
+---@field finished_tool_calls table<string, louiselm.session.TranscriptEntry> Completed calls that can still receive partial updates.
 ---@field open_tool_calls table<string, louiselm.session.TranscriptEntry> Tool calls awaiting a terminal status, by ACP tool call id.
 ---@field dispatched table<string|number, louiselm.session.TranscriptEntry> Dispatched prompts indexed for Handoff provenance.
 ---@field break_text boolean A structured interaction or answer boundary separates adjacent text blocks.
@@ -120,6 +121,10 @@ local function merge_tool_call(self, data)
     return
   end
   local entry = self.open_tool_calls[id]
+  -- A late title or output must not reopen a terminal tool for cancellation.
+  if not entry and type(data) == "table" and data.sessionUpdate == "tool_call_update" and data.status == nil then
+    entry = self.finished_tool_calls[id]
+  end
   if entry == nil then
     entry = { kind = "tool_call", id = id, raw = {} }
     self.entries[#self.entries + 1] = entry
@@ -219,6 +224,7 @@ function Transcript:record(event)
     if event.type == "tool_call_finished" then
       local id = tool_call_id(event.data)
       if id ~= nil then
+        self.finished_tool_calls[id] = self.open_tool_calls[id]
         self.open_tool_calls[id] = nil
       end
     end
@@ -277,7 +283,10 @@ end
 ---Create an empty transcript recorder.
 ---@return louiselm.session.Transcript transcript
 function M.new()
-  return setmetatable({ entries = {}, open_tool_calls = {}, dispatched = {}, break_text = false }, Transcript)
+  return setmetatable(
+    { entries = {}, open_tool_calls = {}, finished_tool_calls = {}, dispatched = {}, break_text = false },
+    Transcript
+  )
 end
 
 ---Collapse a value onto one line so it can be interpolated into a single-line

@@ -156,6 +156,36 @@ function M.select_response(option)
   return { outcome = { outcome = "selected", optionId = identifier } }
 end
 
+---Identify command requests even when their arguments are missing.
+---@param tool_call unknown ACP tool descriptor.
+---@return boolean command
+function M.is_command(tool_call)
+  local kind = type(tool_call) == "table" and lower(tool_call.kind)
+  return kind == "command" or kind == "execute" or kind == "shell"
+end
+
+local function input(tool_call)
+  local raw = tool_call.rawInput or tool_call.raw_input
+  return type(raw) == "table" and raw or tool_call
+end
+
+---Read only this tool's arguments, even if its kind is missing or unfamiliar.
+---@param tool_call unknown ACP tool descriptor.
+---@return unknown command
+function M.command_input(tool_call)
+  if type(tool_call) ~= "table" then
+    return nil
+  end
+  local raw_input = input(tool_call)
+  if raw_input.command ~= nil then
+    return raw_input.command
+  end
+  if raw_input.argv ~= nil then
+    return raw_input.argv
+  end
+  return raw_input.CommandLine
+end
+
 ---Extract a gate operation from an ACP permission payload.
 ---@param data table ACP permission request parameters.
 ---@return louiselm.permission.Request request Normalized operation; unknown operations remain askable.
@@ -164,12 +194,9 @@ function M.from_acp(data)
   if type(tool_call) ~= "table" then
     return { kind = "unknown" }
   end
-  local raw_input = tool_call.rawInput or tool_call.raw_input
-  if type(raw_input) ~= "table" then
-    raw_input = tool_call
-  end
   local kind = lower(tool_call.kind)
   if kind == "edit" or kind == "file_edit" or kind == "write" then
+    local raw_input = input(tool_call)
     local path = raw_input.path or raw_input.filePath or raw_input.file_path
     if path == nil or path == "" then
       return { kind = "unknown" }
@@ -180,14 +207,8 @@ function M.from_acp(data)
       diff = raw_input.diff,
     }
   end
-  if kind == "command" or kind == "execute" or kind == "shell" then
-    local command = raw_input.command
-    if command == nil then
-      command = raw_input.argv
-    end
-    if command == nil then
-      command = raw_input.CommandLine
-    end
+  if M.is_command(tool_call) then
+    local command = M.command_input(tool_call)
     -- ACP execute also covers MCP calls without shell argv. Keep them askable,
     -- but leave explicitly malformed commands for check() to reject.
     if command == nil then
