@@ -1,43 +1,58 @@
-# Plugin releases (GitHub)
+# LouiseLM releases
 
-The core Lua plugin is independently installable. Capture and Android are
-optional companions. Capture has its own Cargo release and Linux download. GitHub
-[`euri10/louiselm`](https://github.com/euri10/louiselm) is public and is the
-release authority. The release workflow can copy published release commits and
-tags to the existing GitLab repository; hosted synchronization has not yet been
-accepted with its dedicated credentials.
+Choose a [plugin pin](#installation-and-pinning) or check the
+[Capture download and interfaces](#capture-releases-and-compatibility).
+Capture and Android are optional. For a stalled release, inspect
+[CI eligibility](#component-eligibility) before [retrying](#publication-and-retry-contract).
+[GitLab synchronization](#gitlab-release-synchronization) runs after publication.
+
+[GitHub](https://github.com/euri10/louiselm/releases) is authoritative.
+The source here declares plugin **0.3.0** and Capture **0.1.0**. Those
+numbers do not tell you whether downloads are available. Check the exact tag and commit.
+Never select the repository-wide “latest” release or publish a global
+`v0.1.0` tag.
+
+## Installation and pinning
+
+Use an exact published component tag. A wildcard SemVer selector may miss
+the prefix. This lazy.nvim example pins the historical first alpha
+[`plugin-v0.1.0`](https://github.com/euri10/louiselm/releases/tag/plugin-v0.1.0)
+at `096c25d2f7cb845e4af73d997f91ae81871d1b59`.
+
+```lua
+{
+  url = "https://github.com/euri10/louiselm.git",
+  tag = "plugin-v0.1.0",
+  config = function()
+    require("louiselm").setup({
+      agents = { codex = { command = "codex-acp", provider = "OpenAI" } },
+    })
+  end,
+}
+```
+
+For development, **replace** `tag` with `commit = "<reviewed full SHA>"`.
+Public source needs no access grant. Never put a personal token in a URL
+or plugin configuration. With an authenticated GitHub CLI you can also run
+`gh release download plugin-v0.1.0 --repo euri10/louiselm --archive tar.gz`.
+Core chat needs Neovim, SQLite and a configured ACP Agent.
 
 ## Status and first release
 
-The first alpha release, [`plugin-v0.1.0`](https://github.com/euri10/louiselm/releases/tag/plugin-v0.1.0),
-was published on 2026-09-18 at 10:29:29 UTC and is immutable. Its tag targets
-`096c25d2f7cb845e4af73d997f91ae81871d1b59`; `VERSION`, the manifest and the
-consumed Lua version are `0.1.0`. Hosted acceptance in
-`louiselm-component-releases-oa0d.1` records the maintainer-merged release PR,
-successful CI on its exact head and merge commit, and publication/retry run
-`35334925205`. Companion releases remain separate work.
+The first plugin release is immutable. Its hosted checks are recorded in
+`louiselm-component-releases-oa0d.1`. Each plugin release PR updates `VERSION`,
+the `.` entry of `.release-please-manifest.json`, `CHANGELOG.md` and
+the marked line in `lua/louiselm/version.lua`. Regenerate the Lua module
+with `scripts/generate-plugin-version`. Its `--check` gate compares the
+manifest and the entire module with `VERSION`. ACP initialize reads that
+module without Git, filesystem or process discovery. ACP `protocolVersion`
+is separate. Unreleased commits can share a package version.
 
-For bootstrap, `VERSION` and the manifest initially contained `0.0.0`, meaning
-unreleased; the older ACP `0.1.0` literal was not a release. Release Please
-selected the explicit initial version `0.1.0` from the entire history, including
-the root commit, subject to the component and commit type filters below.
-No `bootstrap-sha` is set. `commit-search-depth` is JavaScript's
-maximum safe integer (9007199254740991), avoiding the upstream 500-commit cutoff;
-the scan ends at repository inception or the previous real plugin release.
-There is no fake historical tag or release. The separate commit-policy audit
-boundary does not restrict release notes or the complete source tree shipped.
-The full first-release history can exceed GitHub's PR-description limit: the
-pinned tool clips that preview at 65,536 characters. Review the generated
-`CHANGELOG.md` for the complete notes, not just the PR description.
-
-`VERSION` is the plugin version source. Release Please updates it, the plugin's
-entry in `.release-please-manifest.json`, `CHANGELOG.md`, and the marked line in
-`lua/louiselm/version.lua` in the same PR. `scripts/generate-plugin-version`
-reproduces that Lua projection; its `--check` gate checks both the manifest and
-the complete generated file. ACP initialize consumes the module. Lua import
-does no Git, filesystem or process discovery. ACP `protocolVersion` stays a
-separate wire-protocol value. Unreleased commits between releases retain the
-last packaged version, so use a full commit pin when identifying development code.
+The initial version is `0.1.0` (`0.0.0` means unreleased). No
+`bootstrap-sha` limits the scan. Keep `commit-search-depth` at
+9007199254740991 to avoid the 500-commit default. Scan back to the last
+release or the root commit, subject to component and commit filters.
+Check `CHANGELOG.md` for full notes. The PR preview clips at 65,536 characters.
 
 ## Changes and proposals
 
@@ -58,20 +73,14 @@ vice versa. Both jobs use the same release manifest and target `main`.
 | Site/companion tooling files outside their directories | Use `build:`, `chore:`, `ci:`, `docs:`, `style:` or `test:`, without breaking/Release-As trailers; CI enforces the enumerated file list |
 | Mixed plugin and companion changes | Plugin participates; companions will classify their own paths |
 
-The last convention is necessary because the pinned tool's `exclude-paths`
-matches directories, **not individual files**. `scripts/check-release-commits.py`
-lists the exceptions, including site npm metadata and companion installers,
-and checks commits after its `AUDIT_BASELINE`
-(`c905fdafa60370d1a07e6853bba741cce9da9870`, exclusive) before proposals run.
-That is when the convention took effect; older commits are not retroactively
-rejected and remain eligible for the first release notes. Keep
-such changes in separate non-release commits; fix their commit message before
-merging. Do not squash them under a release-driving title. Directory exclusions
-and the exception list must be reviewed when adding a new component or tooling
-file. Keep Conventional Commits on main (squash with the reviewed PR title).
-
-The old exception for `5865438` covered a deleted VM script. The audit now
-checks every commit after the baseline.
+The pinned tool’s `exclude-paths` matches directories only. Keep the individual tooling files
+in `scripts/check-release-commits.py` separate from release-driving changes.
+CI checks all commits after `AUDIT_BASELINE`
+(`c905fdafa60370d1a07e6853bba741cce9da9870`, exclusive). This boundary
+does not limit release notes or shipped files. Review both lists when
+adding tooling or components. Fix commit messages before merging. Squash
+with the reviewed Conventional Commit title. Never squash tooling alone
+under a release-driving title.
 
 Breaking notes must explain the upgrade and name required enabled-companion
 updates. They do not authorize compatibility shims. The version gate refuses
@@ -80,54 +89,44 @@ must deliberately change the policy and gate. A breaking commit cannot infer 1.0
 
 ## Activation and hosted acceptance
 
-The following setup and hosted acceptance were completed for the first release.
-Keep these requirements when reviewing or reconfiguring the workflow; this
-procedure does not authorize changing credentials or publishing another release.
+Only the maintainer decides to publish by merging the checked release PR.
+These checks grant no permission to change credentials or publish.
 
-1. Register a dedicated GitHub App and install it only on `euri10/louiselm` with
-   Contents and Pull requests read/write, plus Issues read/write for Release
-   Please labels/comments, and Administration **read-only** for the immutable
-   releases settings check. Approve permission changes on the App installation
-   as well as saving them on the App. Disable webhooks and user authorization; the App
-   only authenticates automation. Generate a private key and store the complete
-   PEM as repository Actions secret `RELEASE_PLEASE_APP_PRIVATE_KEY`. Store its
-   numeric App ID as repository Actions secret `RELEASE_PLEASE_APP_ID` too.
-   Neither value belongs in a commit or chat. The pinned
-   `actions/create-github-app-token` v3.2.0 action creates a short-lived token
-   scoped to this repository and the three release-writing permissions, plus
-   a separate token with only Administration read. Both are revoked when the
-   job ends. The publisher receives the latter as `GH_IMMUTABILITY_TOKEN` and
-   uses it only for the immutable-releases settings GET; all other reads and
-   publication retain the job's `GITHUB_TOKEN`. No Administration write is
-   needed. `RELEASE_PLEASE_TOKEN` is not used. Do not reuse personal CLI
-   credentials, protected bundle-signing keys, or a signing environment.
-   The App does not need Actions write or Workflows write.
-   If GitHub refuses preparation for an older commit
-   whose workflow files differ from main, retry after reviewing that restriction;
-   do not silently broaden the token. Ordinary PR CI uses read-only `GITHUB_TOKEN`.
-   Release PRs are authored by the App, so the maintainer can approve them.
-   A personal token would author PRs as its owner, who cannot self-approve.
-2. Enable GitHub **immutable releases**. The publisher refuses to proceed while
-   the repository's immutable-releases API reports disabled. This locks published
-   tags/assets through GitHub, including against accidental manual replacement.
-3. Protect `main` with maintainer review, no automatic bot merging, and required
-   CI checks (including Plugin release contract and stable Lua gates). Retain
-   existing checks for the other components. Review the first release history/version.
-4. Set repository variable `PLUGIN_RELEASES_ENABLED=true`, then allow a normal
-   main-push CI run to finish. The release workflow is disabled without this opt-in.
-5. Inspect the resulting plugin-only bot PR. Confirm **pull_request** CI ran on
-   its exact head SHA, including version/generator, stable Lua, and release
-   fixtures. Record the PR URL, head SHA, run URL and results in
-   `louiselm-component-releases-oa0d.1`. This is required before calling automation
-   operational; fixtures alone do not prove GitHub credentials/event delivery.
-6. The maintainer chooses publication by merging the checked release PR. Inspect
-   CI for the resulting main commit, then the immutable `plugin-v0.1.0` release
-   and tag. The implementation Agent must not perform this first merge/publication.
+1. Restrict a dedicated GitHub App to `euri10/louiselm`. Grant Contents,
+   Pull requests and Issues read/write (including labels and comments).
+   Grant Administration **read-only** to check immutable releases. Approve
+   changes on the installation too. Disable webhooks and user authorization.
+   The App needs no Actions or Workflows write access.
+2. Store the complete private PEM in repository Actions secret
+   `RELEASE_PLEASE_APP_PRIVATE_KEY`. The workflow passes secret
+   `RELEASE_PLEASE_APP_ID` as `client-id`. Keep both out of commits and chat.
+   Never reuse personal CLI credentials, bundle-signing keys or a signing
+   environment. The workflow does not use `RELEASE_PLEASE_TOKEN`.
+3. Enable **immutable releases**. The publisher refuses a disabled setting.
+   Protect `main` with maintainer review and required CI, including Plugin
+   release contract, stable Lua and the existing component checks.
+   Prohibit automatic bot merging.
+4. Set `PLUGIN_RELEASES_ENABLED=true` to opt in. Wait for main-push CI.
+   Check the component-only App PR, version and history. Record PR URL,
+   exact head SHA, `pull_request` CI URL and job results. Include the
+   applicable generator, stable Lua and release fixtures.
+5. After the maintainer merges, verify CI at the exact merge commit and
+   the immutable release and tag. Local tests cannot prove event delivery.
 
-The default `GITHUB_TOKEN` suppresses ordinary downstream PR workflows; the
-App installation token avoids that suppression. Publication independently
-checks the applicable jobs in CI on the exact `pull_request` head.
-Enabling Actions' ability to approve PRs is not a substitute for that token.
+Both uses of `actions/create-github-app-token` pin v3.4.0 at
+`f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc`. Each job revokes both
+short-lived repository tokens at exit.
+
+- The App's three writing permissions cover drafts and proposals. App
+  authorship allows maintainer approval and triggers PR CI. The default
+  `GITHUB_TOKEN` suppresses ordinary downstream PR workflows. Enabling
+  Actions approvals cannot replace the App. Ordinary PR CI stays read-only.
+- The Administration token (`GH_IMMUTABILITY_TOKEN`) serves only the
+  immutable-releases settings GET. The publisher uses the job's
+  `GITHUB_TOKEN` for other reads and publication.
+
+If older workflow files prevent preparation, review that restriction before
+retrying. Never silently broaden access.
 
 ## Component eligibility
 
@@ -195,19 +194,18 @@ version metadata, release notes, an approved release PR and GitHub immutability.
 The publisher rechecks both attempts after asset preparation. Privileged code
 comes from reviewed main. PR artifacts and PR checkout never supply it.
 
-The plugin ships the complete approved Git tree through its immutable tag and
-GitHub's full source archives. It has no compiled asset upload or signing stage.
-No source filtering or runtime build step is used. The tag points to the exact
-remote commit; untracked or dirty local files cannot enter it. A failed gate
-leaves a draft unpublished. Dispatch on `main` with `ci_run_id` set to the
-completed main-push CI run for that release commit. Both jobs recheck
-eligibility on every dispatch. Recovery runs first so an interrupted draft
-or label update can be retried. Already
-published immutable releases are verified and left untouched; tags are never
-moved and assets are never overwritten. An unexpected tag target fails closed.
-An unchecked newer draft waits for its own main CI. An outstanding draft
-suppresses new proposals for its component alone. Old runs may recover their
-own release. Only a checked current main can propose the next version.
+The plugin tag and GitHub source archives cover the whole approved remote
+Git tree. No local changes, compiled assets, signing or runtime build
+step enter the release. Failed gates leave drafts unpublished.
+
+For recovery, dispatch on `main` with `ci_run_id` set to the completed
+main-push CI run for the release commit. Both jobs check eligibility again.
+Recover interrupted drafts and label updates first. Verify published
+immutable releases without moving tags or replacing assets. Stop on a
+wrong tag target. An unchecked newer draft waits for its own main CI.
+An outstanding draft suppresses proposals only for that component.
+Old runs can recover their own release. Only checked current main can
+propose the next version.
 
 Component proposals retry once on failure, including a closed connection
 during history scanning. Each attempt rechecks main and component CI and
@@ -222,24 +220,17 @@ operator stops, concurrent events, peer failures, retry limits and the
 published identities sent to synchronization. Leave unobserved cases open.
 Never break main for a test.
 
-Companion and GitLab-sync slices consume GitHub release metadata:
-`tag_name=plugin-v<version>`, `target_commitish=<full SHA>`, release `id`,
-`immutable=true`, and VERSION plus the plugin `.` manifest entry at that SHA.
-The publisher also emits JSON `{component, version, tag, sha, release_id}` records.
-Reserve distinct prefixes for companions; do not publish a global `v0.1.0` tag
-or rely on GitHub's repository-wide “latest” release for plugin selection.
+For the plugin verify `tag_name=plugin-v<version>`, `target_commitish=<full SHA>`,
+release `id`, `immutable=true`, `VERSION` and the manifest's `.` entry at that SHA.
 
 ## GitLab release synchronization
 
-Each component job passes the publisher's `{component, version, tag, sha,
-release_id}` records to a separate **GitLab release synchronization** job. It
-runs only when publication returned records, including already-published
-releases recovered for that exact CI run. A failed peer or later proposal
-failure does not discard published identities. Plugin and Capture emit records today.
-A future Android publisher must pass its records through the same output. The sync accepts
-the component-prefixed `-v0.x.y` format and checks each tag against its record;
-it does not choose a component's name or version. Empty publication results
-skip synchronization.
+Hosted acceptance is blocked on `louiselm-component-releases-oa0d.6`.
+The separate job consumes JSON `{component, version, tag, sha, release_id}`
+from Plugin and Capture. Include recovered releases for that CI run even
+if the peer job or a later proposal fails. Empty results skip synchronization.
+Check each component-prefixed `-v0.x.y` tag against its record. Any future
+Android publisher must supply the same records.
 
 The job fetches each named tag from GitHub, checks that it resolves to the
 approved commit, and compares the complete tag object ID with GitLab. It checks
@@ -251,15 +242,12 @@ that history are preserved. The job rechecks destination refs after the push.
 GitLab must support atomic pushes. Synchronization creates no GitLab Release or
 artifact and never changes either repository's visibility.
 
-For future activation, provision a dedicated GitLab deploy key with only the
-write access needed for `oss-public/louiselm`, including the existing protected
-`main` and release-tag rules. Store its private key in the GitHub Actions secret
-`GITLAB_RELEASE_SYNC_SSH_KEY`; put the independently verified SSH host-key entry
-for `gitlab.bartab.fr` in the Actions variable
-`GITLAB_RELEASE_SYNC_KNOWN_HOSTS`. Review project protections and key access
-without changing visibility. The job fails explicitly if either setting is
-missing; neither value is printed. No credential provisioning or hosted sync is
-performed by the local implementation or its tests.
+Activation needs a dedicated GitLab deploy key with only the writes required
+for `oss-public/louiselm`, including protected `main` and release tags. Review
+access without changing visibility. Store the private key in Actions secret
+`GITLAB_RELEASE_SYNC_SSH_KEY` and the independently verified SSH host key
+entry for `gitlab.bartab.fr` in variable `GITLAB_RELEASE_SYNC_KNOWN_HOSTS`.
+The job fails if either is missing. Never print them.
 
 Use reviewed GitHub PRs and the existing protected `main` process for ordinary
 development. GitHub publication remains authoritative; the GitLab job runs
@@ -290,41 +278,15 @@ record the exact GitHub release ID, tag, commit, eligible CI run and release
 workflow run; compare both hosts' raw tag IDs and `main` ancestry, then confirm
 the existing GitLab pipeline behavior. A failed GitLab job is not hosted
 acceptance. Local disposable-repository checks prove no hosted credentials,
-event delivery, branch protection or pipeline behavior. The exact candidate
-retry and its authorization limits are recorded in
-`louiselm-component-releases-oa0d.6`.
-
-## Installation and pinning
-
-Use the public HTTPS repository and the exact published alpha tag:
-
-```lua
--- lazy.nvim example; no GitHub credential is required to clone public source.
-{
-  url = "https://github.com/euri10/louiselm.git",
-  tag = "plugin-v0.1.0",
-  config = function()
-    require("louiselm").setup({
-      agents = { codex = { command = "codex-acp", provider = "OpenAI" } },
-    })
-  end,
-}
-```
-
-This is an exact tag pin; a wildcard/automatic SemVer selector may not understand
-component prefixes. For development code, replace `tag` with a reviewed full
-commit SHA. An authenticated GitHub CLI can download the published source:
-`gh release download plugin-v0.1.0 --repo euri10/louiselm --archive tar.gz`.
-Public browsing and source downloads require no repository access grant. Never put a PAT
-in plugin configuration or a repository URL. Core chat still needs the documented
-Neovim, SQLite and configured ACP Agent prerequisites, but no companion binary.
+event delivery, branch protection or pipeline behavior. See the blocked issue for the exact
+candidate and retry authorization.
 
 ## Capture releases and compatibility
 
 Capture uses `capture-v0.x.y` tags and the Rust Release Please strategy. Its
-canonical version is `capture-service/Cargo.toml`; Cargo.lock and the
-`capture-service` release-manifest entry must agree. `0.0.0` means unpublished;
-the first proposed release is `0.1.0`. `python3 scripts/capture_release.py --check`
+canonical version is in `capture-service/Cargo.toml`. Cargo.lock and the
+`capture-service` release-manifest entry must agree. `0.0.0` means unpublished.
+Release Please starts at `0.1.0`. `python3 scripts/capture_release.py --check`
 enforces agreement and the alpha ceiling. Capture-only source commits never
 bump the plugin. Mixed interface/client changes may release both components.
 
@@ -343,10 +305,8 @@ existing remote asset must match the rebuilt bytes; incomplete uploads may add
 missing assets, but retries never replace assets or move tags. A mismatching
 draft stays unpublished for inspection. Published releases are immutable.
 
-After the maintainer reviews and merges the capture release PR, verify hosted
-CI/publication and download the exact tag. This implementation alone is not
-evidence that the first binary has been published. Example after `capture-v0.1.0`
-exists (run in an empty download directory):
+Verify hosted CI, publication and the exact tag after the maintainer merges.
+For example, if `capture-v0.1.0` is published, run in an empty download directory.
 
 ```sh
 gh release download capture-v0.1.0 --repo euri10/louiselm \
@@ -365,20 +325,21 @@ environment and data directories. For a user-owned installation, use
 the service is stopped. Root-owned deployments require the existing privileged
 installation procedure. No release command changes live dotfiles or services.
 
-Package versions do not decide compatibility. Current clients require interface
-1 for the capture CLI, Run socket and Attention socket. Every CLI operation
-passes `--require-interface=1`, checked before state discovery; initial socket
-snapshots carry the actual daemon's package identity and interfaces. Missing,
-malformed or unsupported metadata closes only that client before mutations.
-The existing receiver health response also advertises bounded interface metadata
-for Android's subsequent compatibility slice, without widening access.
+Check each enabled interface before reloading the plugin. Update the
+companion first if needed. Keep package pins, interfaces and persisted
+schemas separate. Bump an interface for incompatible changes to its contract.
 
-Update an enabled companion before reloading a plugin that requires these
-interfaces. An older binary without metadata is intentionally refused; core chat
-and disabled integrations remain usable, and refusals preserve recordings and
-durable Run/Attention state. Keep package pins separate from interface revisions
-and persisted schemas. Bump the affected interface when its consumed contract
-changes incompatibly.
+| Interface | Revision | Where to check |
+| --- | --- | --- |
+| Capture CLI | 1 | Plugin capture and pairing commands pass `--require-interface=1` before state discovery. |
+| Attention socket | 3 | Initial snapshots carry the running daemon's package identity and interfaces. |
+| Receiver | 2 | The health response advertises bounded metadata without granting access. |
+
+The phone helpers `phone-control verify` and `phone-control owner-journal`
+use their own [versioned messages](phone-control-wire.md#local-controller-channel)
+without the CLI flag. Missing, malformed or unsupported metadata stops
+the affected client before mutation. Core chat and disabled integrations
+remain usable. Recordings and durable Attention state survive refusal.
 
 Attention reports a repeated connection failure once until communication succeeds.
 Input and Session actions keep retrying; queued Attention mutations resume when
@@ -392,10 +353,16 @@ download and installed-service acceptance remain distinct.
 
 ## Checks and upstream references
 
-Run `./scripts/generate-plugin-version --check`,
-`python3 scripts/check-release-commits.py`, and
-`python3 scripts/test-plugin-release.py`. CI also checks out the action at its
-exact commit, installs only its locked production dependencies with scripts
+Run the local checks from the repository root.
+
+```sh
+./scripts/generate-plugin-version --check
+python3 scripts/check-release-commits.py
+python3 scripts/test-plugin-release.py
+python3 scripts/test-gitlab-release-sync.py
+```
+
+CI also checks out the Release Please action at its exact commit, installs only its locked production dependencies with scripts
 disabled into a temporary directory, then runs
 `NODE_PATH=<action-checkout>/node_modules node --test scripts/test-release-please.cjs`.
 These are the approved release tool's API fixtures, not another release framework
@@ -403,7 +370,7 @@ or a new application dependency. Run the full Lua/generator gates as documented
 in [testing](agent-testing.md).
 
 Upstream contracts: [Release Please configuration](https://github.com/googleapis/release-please/blob/v17.6.0/docs/manifest-releaser.md),
-[App token action](https://github.com/actions/create-github-app-token/tree/bcd2ba49218906704ab6c1aa796996da409d3eb1),
+[App token action](https://github.com/actions/create-github-app-token/tree/f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc),
 [directory exclusion implementation](https://github.com/googleapis/release-please/blob/v17.6.0/src/util/commit-exclude.ts),
 [action credentials](https://github.com/googleapis/release-please-action/tree/45996ed1f6d02564a971a2fa1b5860e934307cf7#github-credentials),
 [workflow triggering](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow),
