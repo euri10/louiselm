@@ -648,8 +648,10 @@ local function complete_turn(self, result, turn_error)
     end
   end
   if callback ~= nil and self.state.status ~= "disposed" then
-    -- Only an Agent reply reaches here with an error, so the turn is over.
-    callback(turn_error == nil and result or nil, turn_error, turn_error ~= nil or nil)
+    -- An error reply, or a result with a readable stop reason, proves that the
+    -- Agent ended the turn. A failure label on a malformed result does not.
+    local peer_ended = turn_error ~= nil and (type(result) ~= "table" or type(result.stopReason) == "string")
+    callback(turn_error == nil and result or nil, turn_error, peer_ended or nil)
   end
 end
 
@@ -1853,7 +1855,7 @@ local function handle_prompt_result(self, result, rpc_error)
     local message = "ACP session/prompt failed: " .. error_message(rpc_error)
     fail(self, message, true)
     return
-  elseif Validation.prompt_outcome(result) == "unknown" then
+  elseif type(result) ~= "table" then
     fail(self, "ACP session/prompt returned a malformed result", true)
     return
   else

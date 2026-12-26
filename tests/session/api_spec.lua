@@ -2115,6 +2115,22 @@ T["new"]["replaces Claude's empty read with event-only quota and clears exhauste
   MiniTest.expect.equality(recovered.buckets[1].windows[1].used_percent, 2)
 end
 
+T["new"]["a stop reason from a newer Agent ends the turn, not the Session"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
+  local session, process = start_ready_session(api, processes, "agent", "/tmp/project", {})
+  for _ = 1, 2 do
+    local completed = {}
+    assert(submit(session, "hello", function(result, err)
+      completed[#completed + 1] = { result = result, error = err }
+    end))
+    local request = assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2)))
+    respond(process, request.id, { stopReason = "future_reason" })
+    MiniTest.expect.equality(completed, { { result = { stopReason = "future_reason" } } })
+    MiniTest.expect.equality(session:inspect().status, "ready")
+  end
+end
+
 T["new"]["quota rejection ends only the turn and correlates the error with the current snapshot"] = function()
   -- Synthetic rejections from the SDK QuotaExceededErrorData shape. Claude
   -- v0.117.1 src/quota-status.ts:228-261 pushes before returning -32003.
