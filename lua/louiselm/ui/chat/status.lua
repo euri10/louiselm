@@ -186,6 +186,7 @@ local STATUS_LABELS = {
   preparing = "Preparing",
   admitting = "Preparing",
   prompting = "Model responding",
+  rewinding = "Rewinding conversation",
   running = "Model responding",
   configuring = "Starting",
   starting = "Starting",

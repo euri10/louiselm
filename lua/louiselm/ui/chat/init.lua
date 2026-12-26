@@ -10,6 +10,7 @@ local Decorations = require("louiselm.ui.chat.decorations")
 local ChatBuffer = require("louiselm.ui.chat.buffer")
 local Draft = require("louiselm.ui.chat.draft")
 local Handoffs = require("louiselm.ui.chat.handoff")
+local Edit = require("louiselm.ui.chat.edit")
 local Picker = require("louiselm.ui.picker")
 local Skills = require("louiselm.skills")
 local Transcript = require("louiselm.session.transcript")
@@ -54,6 +55,8 @@ local nvim = vim
 ---@field label string Display snapshot for this picker opening.
 
 ---@class louiselm.ui.ChatView
+---@field edit_buffer? integer Private prompt edit draft
+---@field edit_enabled? boolean Buffer-local command installed
 ---@field renderer louiselm.ui.ChatBuffer Buffer lifecycle and presentation coordinates.
 ---@field session louiselm.session.Session Attached session.
 ---@field source_buffer integer Fallback source for context commands invoked inside Chat.
@@ -1368,6 +1371,13 @@ local function handle_event(self, view, event, completed_state)
   end
 
   view.renderer:reconcile()
+  if event.type == "session_rewound" then
+    view.rendered_turn_id, view.workflow_phase = nil, nil
+    view.renderer:rewind(event.data.total - event.data.turn + 1)
+  end
+  if event.type == "state_changed" or event.type == "queue_changed" or event.type == "compaction_updated" then
+    Edit.refresh(self, view)
+  end
 
   if event.type == "state_changed" and (event.data.status == "disposed" or event.data.status == "error") then
     self.decisions:retire(view.session)
@@ -2074,6 +2084,7 @@ local function attach_session(self, session, background)
   end
   local buffer = view.renderer.buffer
   self.views[state.id] = view
+  Edit.refresh(self, view)
   session.chat_views = session.chat_views or {}
   session.chat_views[view] = self
   self.decisions.chat_owners = (self.decisions.chat_owners or 0) + 1
@@ -2625,6 +2636,7 @@ function Chat:to_markdown(session_id, path, callback)
 end
 
 local function release_view(self, view, defer_retire)
+  Edit.close(view)
   cancel_failure_timer(view)
   local views = view.session.chat_views or {}
   views[view] = nil

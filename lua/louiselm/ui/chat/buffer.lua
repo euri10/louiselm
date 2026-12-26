@@ -56,6 +56,7 @@ local nvim = vim
 ---@field usage fun(self: louiselm.ui.ChatBuffer, line: string)
 ---@field prompt_text fun(self: louiselm.ui.ChatBuffer): string
 ---@field replace_prompt fun(self: louiselm.ui.ChatBuffer, text: string)
+---@field rewind fun(self: louiselm.ui.ChatBuffer, count: integer)
 ---@field reconcile fun(self: louiselm.ui.ChatBuffer)
 ---@field close_reasoning fun(self: louiselm.ui.ChatBuffer)
 ---@field clear_queue_indicator fun(self: louiselm.ui.ChatBuffer)
@@ -1150,6 +1151,46 @@ function Buffer:render(event, replay_active, continuing_prompt)
     view.response_tail = nil
     view.response_started = false
   end
+end
+
+---Drop the rewound suffix at trusted prompt marks, including submitted context.
+---A late attachment may only have rendered the end of the conversation.
+---@param self louiselm.ui.ChatBuffer
+---@param count integer Number of removed prompts.
+function Buffer:rewind(count)
+  self:reconcile()
+  local prompts = navigation_targets(self, "prompt")
+  local first = prompts[#prompts - count + 1] or HEADER_LINE_COUNT + 1
+  for _, fold in ipairs(self.context_folds) do
+    if resolve_fold(self, fold) and fold.last + 1 == first then
+      first = fold.first
+    end
+  end
+  for _, folds in ipairs({ self.context_folds, self.tool_folds, self.thought_folds }) do
+    for i = #folds, 1, -1 do
+      if folds[i].first >= first then
+        table.remove(folds, i)
+      end
+    end
+  end
+  for win, n in pairs(self.fold_counts) do
+    self.fold_counts[win] = math.min(n, #self.context_folds)
+  end
+  for win, n in pairs(self.tool_fold_counts) do
+    self.tool_fold_counts[win] = math.min(n, #self.tool_folds)
+  end
+  for id, line in pairs(self.tool_lines) do
+    if line >= first then
+      self.tool_marks[id], self.tool_success[id], self.tool_titles[id] = nil, nil, nil
+      self.tool_labels[id], self.tool_names[id], self.tool_statuses[id] = nil, nil, nil
+    end
+  end
+  self.pending_terminal_completion, self.replay_prompt_mark = nil, nil
+  nvim.api.nvim_buf_clear_namespace(self.buffer, self.fold_namespace, first, self.prompt_line)
+  nvim.api.nvim_buf_clear_namespace(self.buffer, self.prompt_namespace, first, self.prompt_line)
+  nvim.api.nvim_buf_set_lines(self.buffer, first, self.prompt_line, false, {})
+  self:reconcile()
+  self:reset_response()
 end
 
 ---Close folds and flush the retained terminal completion at the turn boundary.
