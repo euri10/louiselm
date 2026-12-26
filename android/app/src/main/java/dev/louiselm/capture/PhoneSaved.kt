@@ -21,7 +21,7 @@ private enum class SavedTab(val label: Int, val empty: Int) {
     VOICE(R.string.saved_voice, R.string.saved_no_voice),
 }
 
-/** Activity-owned Saved browser. Only explicit destination and laptop actions use the network. */
+/** Activity-owned Saved browser. Local access never waits for online reconciliation. */
 internal class PhoneSaved(private val activity: PhoneControlActivity) {
     private val composer get() = activity.composer
     private val offline get() = activity.offline
@@ -34,7 +34,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
         val maintenance: PhoneOfflineSave?,
         val budget: Long,
         val drafts: PhoneDraftListing?,
-        val pending: Set<String>?,
+        val pending: Set<PhoneSubmittedDraft>?,
     )
 
     private var page: Page? = null
@@ -46,6 +46,11 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
     private var undo: SavedTab? = null
     private val expire = Runnable { clearUndo() }
     private var footer: View? = null
+    private var feedback: TextView? = null
+    private val hideFeedback = Runnable {
+        feedback?.let(activity.sendDock::removeView)
+        feedback = null
+    }
     private lateinit var button: Button
     private lateinit var action: Button
     private val sheetCreated = lazy { activity.menuPanel() }
@@ -111,9 +116,9 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
     private fun canOpen(row: View) = composer.showingSaved && activity.foreground && activity.deviceUsable() &&
         !activity.busy && row.isAttachedToWindow && row.isShown
 
-    private fun pending(): Set<String>? = try {
+    private fun pending(): Set<PhoneSubmittedDraft>? = try {
         activity.pendingActionsStore.pendingForAdmission().flatMap { item ->
-            item.textDrafts.map { it.id } + listOfNotNull(item.draft?.id)
+            item.textDrafts + listOfNotNull(item.draft)
         }.toSet()
     } catch (_: PendingPhoneActionStoreException) {
         null
@@ -174,6 +179,8 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
             page = result.copy(copies = copies, drafts = drafts)
             copies?.let(offline::updateListing)
             needsRetry = copies == null || result.recordings == null || drafts == null
+            // Pause cancels the poll. Resume it after this load, under existing read access only.
+            if (drafts != null && !result.pending.isNullOrEmpty()) activity.reconciliation.scheduleReconciliation(0)
             if (tab == null) tab = SavedTab.entries.firstOrNull { count(it) > 0 } ?: SavedTab.DRAFTS
             val draft = reopen?.let { source -> drafts().firstOrNull { it.editor == null && it.source == source } }
             if (draft != null) {
@@ -211,11 +218,11 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
 
     private fun lock(draft: PhoneDraft): Int? {
         val pending = page?.pending ?: return R.string.saved_unavailable
-        return when {
-            store.id(draft.source, draft.editor) in pending -> R.string.saved_pending
-            draft.submitted != null -> R.string.saved_submitted
-            else -> null
-        }
+        val submitted = store.submittedReference(draft)
+        if (submitted != null) return if (submitted in pending) R.string.saved_submitted else R.string.saved_unavailable
+        val id = store.recordId(draft)
+        val revision = page?.drafts?.revisions?.get(id) ?: return R.string.saved_unavailable
+        return if (PhoneSubmittedDraft(id, revision) in pending) R.string.saved_pending else null
     }
 
     private fun display(message: Int? = null) {
@@ -368,8 +375,33 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
                     display()
                 }
             }, remove)
-        val view = if (reason == null && selected.isEmpty()) card.swipe(remove) else card
+        val view = when {
+            selected.isNotEmpty() -> card
+            reason == null -> card.swipe(remove)
+            else -> PhoneSwipeRow(card, null) { if (canOpen(card)) explainLock(reason) }
+        }
         content.addView(view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = content.dp(10) })
+    }
+
+    private fun explainLock(reason: Int) {
+        clearFeedback()
+        val message = TextView(activity).apply {
+            label(17, ink = Color.WHITE)
+            background = shape(INK, 18)
+            pad(16, 12)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        feedback = message
+        activity.sendDock.addView(message, -1, -2)
+        message.setText(reason)
+        val manager = activity.getSystemService(AccessibilityManager::class.java)
+        activity.handler.postDelayed(hideFeedback, manager.getRecommendedTimeoutMillis(4000,
+            AccessibilityManager.FLAG_CONTENT_TEXT).toLong())
+    }
+
+    private fun clearFeedback() {
+        activity.handler.removeCallbacks(hideFeedback)
+        hideFeedback.run()
     }
 
     private fun open(draft: PhoneDraft) {
@@ -592,8 +624,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
         if (items.isEmpty() || items.any { lock(it) != null } || composer.hasPendingWrites) return
         mutate(SavedTab.DRAFTS, items.size) { key, valid ->
             val blocked = pending()
-            blocked != null && items.none { store.id(it.source, it.editor) in blocked } &&
-                store.deleteSaved(items, key, valid)
+            blocked != null && store.deleteSaved(items, key, blocked, valid)
         }
     }
 
@@ -634,6 +665,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
     }
 
     private fun clearUndo() {
+        clearFeedback()
         val kind = undo ?: return
         activity.handler.removeCallbacks(expire)
         undo = null

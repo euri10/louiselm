@@ -27,7 +27,7 @@ class PhoneControlPendingHistoryTest {
             override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(enrolled.private) }
         }
         val config = requireNotNull(PairingStore(context).load())
-        val grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), phoneControlPairingBinding(config),
+        val grant = PhoneControlGrant("11".repeat(16), 3, "aa".repeat(32), phoneControlPairingBinding(config),
             phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(context).saveGrant(grant)
         val period = PhoneControlPeriod(grant, "22".repeat(16), working.private, 0)
@@ -63,9 +63,17 @@ class PhoneControlPendingHistoryTest {
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), client.readActionHistory(period, pending, 100) { permitted })
         record = record.copy(periodId = pending.periodId, payloadHash = "88".repeat(32))
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), client.readActionHistory(period, pending, 100) { permitted })
+        val earlier = pending.copy(grantId = "99".repeat(16), grantRevision = 2, periodId = "88".repeat(16))
+        record = record.copy(payloadHash = earlier.payloadHash, grantId = earlier.grantId,
+            grantRevision = earlier.grantRevision, periodId = earlier.periodId, state = PhoneActionState.COMPLETED,
+            acceptedEvidence = "aa".repeat(32), dispatchedEvidence = "bb".repeat(32), completedEvidence = record.evidence)
+        assertEquals(PhoneControlResult.Value(record), client.readActionHistory(period, earlier, 100) { permitted })
+        record = record.copy(grantId = grant.grantId)
+        assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED),
+            client.readActionHistory(period, earlier, 100) { permitted })
         permitted = false
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE), client.readActionHistory(period, pending, 100) { permitted })
-        assertEquals(3, calls)
+        assertEquals(5, calls)
         period.lock()
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED), client.readActionHistory(period, pending, 100) { true })
     }

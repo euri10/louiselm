@@ -504,8 +504,16 @@ Drafts include question notes, plan feedback and queue edits. A draft can
 outlive a Session. Opening a draft leaves it unsent.
 
 Swipe right and tap **Delete**, or hold a row and select several in one tab.
-TalkBack offers **Select** and **Delete** on the row. Drafts tied to pending
-actions stay locked. Removing a submitted copy never removes action history.
+TalkBack offers **Select** and **Delete** on the row. Swipe a locked row to
+hear and see why it is locked. The lock protects only the submitted version.
+You can delete a newer edit separately.
+
+While the phone has read access, it checks earlier sends even after the
+Session ends or the phone gets a new approval. A confirmed completion clears
+the exact submitted copy. Open a retained instruction to check the result.
+**Remove saved copy** deletes only the local copy. The action may still run.
+Its history and the guard against a duplicate send stay in place.
+
 For drafts and downloads, **Undo** restores the last group, including context
 and bookmarks. It lasts about eight seconds, longer with some accessibility
 settings. Opening another item, changing tabs, deleting again, leaving the

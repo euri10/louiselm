@@ -95,14 +95,18 @@ internal class PhoneDraftStore(private val root: File) {
     private var undoKey: String? = null
 
     /** Delete only the reviewed editors. Submitted revisions have independent identities. */
-    fun deleteSaved(drafts: List<PhoneDraft>, key: SecretKey, permitted: () -> Boolean): Boolean = locked {
+    fun deleteSaved(drafts: List<PhoneDraft>, key: SecretKey, pending: Set<PhoneSubmittedDraft> = emptySet(),
+        permitted: () -> Boolean): Boolean = locked {
         if (!keyMatches(key, false)) return@locked false
         val names = drafts.map { draft ->
             if (draft.submitted != null) return@locked false
-            val name = "${recordId(draft)}.draft"
-            val file = File(root, name)
+            val id = recordId(draft)
+            val file = File(root, "$id.draft")
             if (!file.exists() || read(file, key) != draft) return@locked false
-            name
+            // read authenticated this exact ciphertext under the store lock.
+            val revision = authenticatedRevisions[id]?.second ?: return@locked false
+            if (PhoneSubmittedDraft(id, revision) in pending) return@locked false
+            file.name
         }
         if (!batch.delete(names, permitted)) return@locked false
         undoKey = keyId(key)

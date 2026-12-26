@@ -233,7 +233,7 @@ class PhoneOfflineScreenTest {
     }
 
     private fun swipe(row: PhoneSavedRow, start: Float, dx: Float, dy: Float) {
-        val wrapper = row.parent as PhoneSwipeRow
+        val wrapper = row.parent as? PhoneSwipeRow ?: row
         fun event(action: Int, x: Float, y: Float) {
             val motion = android.view.MotionEvent.obtain(0, 0, action, x, y, 0)
             wrapper.dispatchTouchEvent(motion)
@@ -315,6 +315,44 @@ class PhoneOfflineScreenTest {
         drain()
         assertEquals(6, rows().size)
         assertFalse(contains("Undo"))
+    }
+
+    @Test fun deleteChecksForANewReservationAfterSelection() {
+        val draft = seedSaved(1).single()
+        val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        openSaved()
+        assertTrue(activity.savedRows("Drafts").single().performLongClick())
+        activity.pendingActionsStore = pendingSend(draft, key)
+        button(R.string.saved_delete).performClick()
+        drain()
+        assertEquals(listOf(draft), activity.draftStore.list(key).drafts)
+        assertTrue(contains("Still checking"))
+        assertFalse(contains("Undo"))
+    }
+
+    @Test fun lockedSwipeExplainsWithoutOfferingDelete() {
+        val draft = seedSaved(1).single()
+        val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        activity.pendingActionsStore = pendingSend(draft, key)
+        openSaved()
+        val row = activity.savedRows("Drafts").single()
+        val root = activity.window.decorView
+        root.measure(View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, 800, 1600)
+        val reason = activity.getString(R.string.saved_pending)
+        assertTrue(row.contentDescription.contains(reason))
+        assertFalse(row.createAccessibilityNodeInfo().actionList.any { it.label == "Delete" })
+        fun feedback() = views(root).filterIsInstance<TextView>().any {
+            it.isShown && it.text == reason && it.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        swipe(row, 150f, 100f, 200f)
+        assertFalse(feedback())
+        swipe(row, 150f, 260f, 0f)
+        assertTrue(feedback())
+        assertEquals(0f, row.translationX, 0f)
+        assertEquals(listOf(draft), activity.draftStore.list(key).drafts)
+        assertEquals(1, activity.pendingActionsStore.pending().size)
     }
 
     @Test fun rightDragOnlyRevealsDeleteAndUndoExpires() {
