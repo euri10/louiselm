@@ -1,5 +1,6 @@
 package dev.louiselm.capture
 
+import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -134,6 +135,37 @@ internal fun TextView.placeholder(icon: Int) {
     label(26, true)
     gravity = Gravity.CENTER
     pad(8, 12)
+}
+
+/** Say when a confirmed usage limit ends. Without a reset time, promise nothing. */
+internal fun usageLimitText(context: Context, resetsAt: Long?, now: Long = System.currentTimeMillis() / 1000): String {
+    if (resetsAt == null) return context.getString(R.string.phone_session_limit)
+    val minutes = (resetsAt - now + 59) / 60
+    if (minutes <= 0) return context.getString(R.string.phone_session_limit_over)
+    val hours = (minutes + 59) / 60
+    val time = when {
+        minutes < 60 -> context.getString(R.string.phone_limit_minutes, minutes)
+        minutes < 24 * 60 -> context.getString(R.string.phone_limit_hours, minutes / 60, minutes % 60)
+        else -> context.getString(R.string.phone_limit_days, hours / 24, hours % 24)
+    }
+    return context.getString(R.string.phone_session_limit_reset, time)
+}
+
+/** Keep the time left correct while an unchanged Session stays on the screen. */
+internal fun TextView.showUsageLimit(resetsAt: Long?) {
+    text = usageLimitText(context, resetsAt)
+    if (resetsAt == null) return
+    val update = object : Runnable {
+        override fun run() {
+            val latest = usageLimitText(context, resetsAt)
+            if (text.toString() != latest) text = latest
+            postDelayed(this, 30_000)
+        }
+    }
+    addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(view: View) { postDelayed(update, 30_000) }
+        override fun onViewDetachedFromWindow(view: View) { removeCallbacks(update) }
+    })
 }
 
 /** Build long output only on first expansion. The caller owns the expansion state. */

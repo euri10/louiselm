@@ -567,7 +567,7 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
       self.phases[#self.phases + 1] = phases
       transitioning = true
       local turn_id, prompt_error, queued_released
-      turn_id, prompt_error = self.session:prompt_phone(text, permit.gate, function(result, err)
+      turn_id, prompt_error = self.session:prompt_phone(text, permit.gate, function(result, err, peer_ended)
         if turn_id == "queued" then
           transitioning = false
           if self.disposed then
@@ -588,7 +588,7 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
         else
           local completed = { end_turn = true, max_tokens = true, max_turn_requests = true, refusal = true }
           local reason = err == nil and type(result) == "table" and result.stopReason
-          phases:completed(completed[reason] == true, reason == "cancelled")
+          phases:completed(completed[reason] == true, reason == "cancelled" or peer_ended == true)
         end
       end, identity)
       if turn_id == "queued" then

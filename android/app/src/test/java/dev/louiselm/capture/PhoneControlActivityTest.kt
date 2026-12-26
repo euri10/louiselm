@@ -4461,6 +4461,61 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    fun theSameWordsCanBeSentAgainOnlyAfterTheFirstSendCompleted() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(2, "assistant", "Question 5?", false))
+        val store = openTextDraftSession(textDraftIntent())
+        fun check(state: PhoneActionState) {
+            PhoneScreenFixture.evidenceState = state
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
+            repeat(6) { drainBackground() }
+        }
+        PhoneScreenFixture.evidenceState = PhoneActionState.DISPATCHED
+        val input = replyInput()
+        input.setText("yes")
+        repeat(4) { drainBackground() }
+        submitTextAction { button(R.string.phone_send).performClick() }
+        val first = store.pending().single().operationId
+        input.setText("yes")
+        repeat(4) { drainBackground() }
+        check(PhoneActionState.DISPATCHED)
+        assertFalse("The first yes is still being answered", button(R.string.phone_send).isEnabled)
+        assertTrue(hasText(R.string.phone_send_duplicate))
+        check(PhoneActionState.COMPLETED)
+        assertEquals("yes", input.text.toString())
+        assertTrue("A second yes answers a new question", button(R.string.phone_send).isEnabled)
+        submitTextAction { button(R.string.phone_send).performClick() }
+        assertEquals(2, PhoneScreenFixture.sendCalls)
+        assertEquals("", input.text.toString())
+        assertTrue(store.pending().any { it.operationId != first })
+    }
+
+    @Test
+    fun usageLimitTextCountsDownAndNeverInventsATime() {
+        fun text(resetsAt: Long?) = usageLimitText(activity, resetsAt, 1_000_000)
+        assertEquals("Usage limit reached", text(null))
+        assertEquals("Usage limit reached · available in 1 min", text(1_000_001))
+        assertEquals("Usage limit reached · available in 1 h 5 min", text(1_000_000 + 65 * 60))
+        assertEquals("Usage limit reached · available in 1 d 1 h", text(1_000_000 + 24 * 3600 + 60))
+        assertEquals("Usage limit reached earlier · should be available now", text(1_000_000))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun sessionCardUpdatesTheTimeLeftWithoutAnyOtherChange() {
+        // Robolectric starts the app clock near zero. Only that clock changes here.
+        showCards(listOf(PhoneControlSessionSummary("11".repeat(16), "Notes", "mock", "/work", "ready",
+            false, false, "mock/x", failure = "usage_limit", failureResetsAt = 560)))
+        val card = cardViews().single()
+        assertTrue(shownText("Usage limit reached · available in 10 min · work").isShown)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(30))
+        card.bind(card.tag as PhoneSessionRow, "Ready", 1, 1)
+        assertTrue(shownText("Usage limit reached · available in 9 min · work").isShown)
+        assertTrue(card.contentDescription.contains("available in 9 min"))
+    }
+
+    @Test
     fun unknownSendCanBePutBackWithoutAnActionOrHidingTheOutcome() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true

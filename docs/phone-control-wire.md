@@ -610,6 +610,10 @@ permits only the following additional fields. Omit absent fields.
 * `failure` is `error`, `usage_limit` (confirmed error of category `limit`) or
   `warning` from the typed Session failure. No failure text, messages or drafts
   travel in discovery.
+* `failure_resets_at` is an optional positive Unix timestamp, present only for
+  `usage_limit` when the Agent supplied a validated reset time. The service
+  accepts whole seconds from 1 to 253402300799. Its absence does not imply a
+  reset schedule.
 
 Name, Agent and canonical absolute working directory labels are each bounded
 to 512 UTF-8 bytes. Preserve whole code points. Set `truncated` if any label
@@ -873,8 +877,9 @@ queue before dispatch; its admission evidence remains present. Acceptance does n
 local transport acceptance, not peer receipt. For a prompt, completion requires a
 successful native callback with a recognized non-cancelled stop reason.
 
-`interrupted` means the Agent gave a terminal cancellation reply for this
-direct action 3 after acceptance and dispatch. Both evidence fields and the
+`interrupted` means the Agent itself ended this direct action 3 after
+acceptance and dispatch, with a cancellation or an error such as a usage limit,
+and its Session is still live. Both evidence fields and the
 interruption digest are required. Completion evidence must be empty. This
 operation cannot execute again. Earlier effects remain unknown. Show the
 retained instruction and warn that it may have run. Send again restores it
@@ -884,7 +889,7 @@ confirmation and leaves the history and any newer text intact.
 
 Never infer interruption from a timeout, a crash, an unknown result after
 dispatch, or a queue or replacement state. Failed or malformed callbacks
-and cancellations without that proof stay unknown. Explain that an unresolved
+without that Agent reply stay unknown. Explain that an unresolved
 instruction may still run and withhold both choices.
 
 If a report fails or no callback arrives, keep the last proven phase.
@@ -1026,7 +1031,7 @@ delivery or admission.
 
 ### Session pages
 
-Success for `read_session` is the version-5 object `{v:5,type:"session_page",controller_id:hex16,subject_id:hex16,operation_id:hex16,revision:integer,status:string,unread_turn_id?:hex16,answer_seq?:integer,failure?:string,stop_turn_id?:hex16,settings?:Settings,project_path?:string,context?:Context,limits:Limits,current_permission?:CurrentPermission,current_interactions?:CurrentInteractions,queue?:Queue,exchange_user?:Entry,entries:[Entry],next_before:integer,complete:boolean,source:HistorySource}`.
+Success for `read_session` is the version-5 object `{v:5,type:"session_page",controller_id:hex16,subject_id:hex16,operation_id:hex16,revision:integer,status:string,unread_turn_id?:hex16,answer_seq?:integer,failure?:string,failure_resets_at?:integer,stop_turn_id?:hex16,settings?:Settings,project_path?:string,context?:Context,limits:Limits,current_permission?:CurrentPermission,current_interactions?:CurrentInteractions,queue?:Queue,exchange_user?:Entry,entries:[Entry],next_before:integer,complete:boolean,source:HistorySource}`.
 The receiver validates the local object and rechecks authority before delivery.
 The closed HTTPS reply adds `operate_sessions:boolean` with the same meaning as
 in `selection_list`. It can change independently of the Session revision.
@@ -1042,6 +1047,7 @@ within this subject, and never identify entries of a replacement subject.
 
 `failure` is exactly `error`, `usage_limit` or `warning` from the typed
 Session failure. A confirmed limit is an error with category `limit`.
+`failure_resets_at` is optional and has the same meaning as in discovery.
 `unread_turn_id` is the nonzero ID of the unread completion, independent
 of the last prompt. These two fields agree across pages of one revision.
 Only a newest page (`before=0`) with that ID can carry `answer_seq`. It

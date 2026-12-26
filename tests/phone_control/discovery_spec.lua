@@ -228,6 +228,23 @@ T["preserves the shared colour inputs and excludes disposed Sessions"] = functio
   end
 end
 
+T["only a confirmed limit carries a whole reset time the service accepts"] = function()
+  local controller, _, add, request, root = fixture()
+  local state = add("one", "mock", root, "limit").state
+  for _, case in ipairs({
+    { "error", "limit", 1798300800, 1798300800 },
+    { "error", "limit", 1798300800.25, 1798300801 },
+    { "error", "limit", -5, nil },
+    { "error", "limit", 253402300800, nil },
+    { "error", "limit", nil, nil },
+    { "warning", "limit", 1798300800, nil },
+    { "error", "service", 1798300800, nil },
+  }) do
+    state.session_failure = { severity = case[1], category = case[2], resets_at = case[3], title = "t" }
+    MiniTest.expect.equality(read(controller, request).sessions[1].failure_resets_at, case[4])
+  end
+end
+
 T["copy fields stay independent across UTF-8 limits and long projects"] = function()
   local controller, _, add, request, root = fixture()
   local prefix = string.rep("x", 509)

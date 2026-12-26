@@ -138,7 +138,7 @@ internal class PhoneSessionCard(
         val displayId = summary.shownId(context)
         val (colour, icon, status) = when (row.priority) {
             SessionPriority.ERROR -> Triple(CardColour.RED, R.drawable.ic_session_error,
-                if (summary.failure == "usage_limit") R.string.phone_session_limit else R.string.phone_state_error)
+                R.string.phone_state_error)
             SessionPriority.PERMISSION -> Triple(CardColour.YELLOW, R.drawable.ic_session_key, null)
             SessionPriority.UNREAD -> Triple(CardColour.YELLOW, R.drawable.ic_session_unread, R.string.phone_card_unread)
             SessionPriority.WARNING -> Triple(CardColour.YELLOW, R.drawable.ic_session_warning,
@@ -146,7 +146,8 @@ internal class PhoneSessionCard(
             SessionPriority.WORKING -> Triple(CardColour.BLUE, R.drawable.ic_session_working, null)
             SessionPriority.IDLE -> Triple(CardColour.GREEN, R.drawable.ic_session_idle, null)
         }
-        val text = status?.let { context.getString(it) } ?: state
+        val text = if (summary.failure == "usage_limit") usageLimitText(context, summary.failureResetsAt)
+            else status?.let { context.getString(it) } ?: state
         val description = context.getString(R.string.phone_card_description, text, title, summary.project, displayId)
         val identified = context.getString(R.string.phone_card_position, description, position, count)
         val spoken = if (summary.truncated) context.getString(R.string.phone_session_project, identified, warning.text) else identified
@@ -154,6 +155,11 @@ internal class PhoneSessionCard(
         contentDescription = spoken
         bindCopy(copyName, R.string.phone_card_copy_name, identified, summary.name.takeIf { it.isNotEmpty() && !summary.nameTruncated })
         bindCopy(copyId, R.string.phone_card_copy_id, identified, summary.sessionId)
+        val project = summary.project.substringAfterLast('/').ifEmpty { summary.project }
+        heading.text = SpannableString(context.getString(R.string.phone_session_project, text, project)).apply {
+            setSpan(StyleSpan(Typeface.BOLD), 0, text.length, 0)
+            setSpan(ForegroundColorSpan(colour.ink), 0, text.length, 0)
+        }
         if (bound == summary) return
         bound = summary
         background = GradientDrawable().apply {
@@ -167,11 +173,6 @@ internal class PhoneSessionCard(
         }
         symbol.setImageResource(icon)
         symbol.setColorFilter(if (colour == CardColour.YELLOW) 0xff392800.toInt() else Color.WHITE)
-        val project = summary.project.substringAfterLast('/').ifEmpty { summary.project }
-        heading.text = SpannableString(context.getString(R.string.phone_session_project, text, project)).apply {
-            setSpan(StyleSpan(Typeface.BOLD), 0, text.length, 0)
-            setSpan(ForegroundColorSpan(colour.ink), 0, text.length, 0)
-        }
         name.text = title
         identifier.text = displayId
         warning.visibility = if (summary.truncated) VISIBLE else GONE

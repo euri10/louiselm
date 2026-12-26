@@ -2133,8 +2133,8 @@ T["new"]["quota rejection ends only the turn and correlates the error with the c
     { expected = {} },
   }) do
     local completed = {}
-    assert(submit(session, "hello", function(result, err)
-      completed[#completed + 1] = { result = result, error = err }
+    assert(submit(session, "hello", function(result, err, peer_ended)
+      completed[#completed + 1] = { result = result, error = err, peer_ended = peer_ended }
     end))
     local request = assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2)))
     notification(process, "quota/status_update", pushed)
@@ -2143,6 +2143,7 @@ T["new"]["quota rejection ends only the turn and correlates the error with the c
     MiniTest.expect.equality(completed[1].result, nil)
     assert(completed[1].error:find("Quota exceeded", 1, true))
     assert(not completed[1].error:find("private", 1, true))
+    MiniTest.expect.equality(completed[1].peer_ended, true)
     MiniTest.expect.equality(session:inspect().status, "ready")
     local failure = assert(session:inspect().session_failure)
     MiniTest.expect.equality(

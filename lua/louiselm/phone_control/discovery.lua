@@ -116,6 +116,7 @@ end
 ---@field session_id? string
 ---@field unread_turn_id? string
 ---@field failure? "error"|"usage_limit"|"warning"
+---@field failure_resets_at? integer Unix seconds when a confirmed usage limit resets.
 
 ---Name a Session failure for the phone list and Session page. Only a confirmed
 ---limit is a usage limit. A warning about one keeps its severity.
@@ -126,6 +127,18 @@ function M.failure_kind(failure)
     return nil
   end
   return failure.severity == "error" and failure.category == "limit" and "usage_limit" or failure.severity
+end
+
+---Whole Unix seconds when a confirmed limit resets. The service refuses a page
+---with any other value, so leave out what it cannot show.
+---@param failure? table Typed Session failure.
+---@return integer? seconds
+function M.failure_reset(failure)
+  local seconds = M.failure_kind(failure) == "usage_limit" and failure and failure.resets_at
+  if type(seconds) ~= "number" or not (seconds > 0 and seconds <= 253402300799) then
+    return nil
+  end
+  return math.ceil(seconds)
 end
 
 ---@return louiselm.phone_control.SessionSummary?
@@ -165,6 +178,7 @@ local function summary(id, state, canonical)
     session_id = not agent_short and copy_id(state) or nil,
     unread_turn_id = unread,
     failure = M.failure_kind(failure),
+    failure_resets_at = M.failure_reset(failure),
   }
 end
 

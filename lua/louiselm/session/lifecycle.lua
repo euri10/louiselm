@@ -131,7 +131,7 @@ local nvim = vim
 ---@field routing_read? fun() Cancel a pending routing preference read.
 ---@field name_read? fun() Cancel a pending custom name read.
 ---@field custom_name? string Explicit name supplied during this live Session, taking precedence over a pending restore.
----@field prompt_callback? fun(result: unknown, error?: string) Current prompt completion callback.
+---@field prompt_callback? fun(result: unknown, error?: string, peer_ended?: boolean) Current prompt completion callback. `peer_ended` is true only when the Agent itself ended the turn with an error.
 ---@field admission? louiselm.session.Admission Admission ownership until a terminal settlement.
 ---@field recording_turn? { id: string, sequence: integer, finished: boolean, dispatched: boolean, peer_response?: boolean } Active recording identity.
 ---@field identity_handle? string Random handle for the dedicated Agent process, valid only during this Session.
@@ -648,7 +648,8 @@ local function complete_turn(self, result, turn_error)
     end
   end
   if callback ~= nil and self.state.status ~= "disposed" then
-    callback(turn_error == nil and result or nil, turn_error)
+    -- Only an Agent reply reaches here with an error, so the turn is over.
+    callback(turn_error == nil and result or nil, turn_error, turn_error ~= nil or nil)
   end
 end
 

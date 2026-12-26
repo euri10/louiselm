@@ -115,6 +115,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private val draftSources = mutableMapOf<Pair<String, PhoneControlTarget>, PhoneOfflineSource>()
     private val draftContexts = mutableMapOf<Pair<String, PhoneControlTarget>, List<PhoneDraftSelection>>()
     private val savedDrafts = mutableMapOf<Pair<String, PhoneControlTarget>, PhoneDraft>()
+    /** Ciphertext revisions of the boxes as loaded. A Send keeps the revision it was made from. */
+    private val loadedRevisions = mutableMapOf<String, String>()
     private val blockedSends = mutableSetOf<String>()
     private val submissions = linkedMapOf<PhoneSubmittedDraft, PhoneDraft>()
     private data class SubmittedViews(val status: TextView, val body: TextView, val guidance: TextView,
@@ -220,6 +222,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             }
             for (key in consumed) {
                 drafts.remove(key)
+                draftSources[key]?.let { loadedRevisions.remove(activity.draftStore.id(it)) }
                 savedDrafts.remove(key)
                 draftSources.remove(key)
                 draftContexts.remove(key)
@@ -625,6 +628,17 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         }
     }
 
+    /**
+     * A completed Send whose exact saved copy has left this phone cannot be what is in the
+     * box: the operator wrote the same words again, such as a second "yes". Without a
+     * saved copy to compare, or while one is still here, equal text stays a duplicate.
+     */
+    private fun deliveredBeforeThisText(action: PendingPhoneAction): Boolean {
+        val sent = action.draft ?: return false
+        if (reconciliation.evidence[action.operationId]?.state != PhoneActionState.COMPLETED) return false
+        return sent !in submissions && sent.id !in failedDraftCleanup && sent.revision !in loadedRevisions.values
+    }
+
     /** Shared composer guards, then independent ordinary and reserved admission choices. */
     private fun sendChoices(related: List<PendingPhoneAction> = relatedPendingActions(),
         evidenceBlock: Int? = previousSendBlockReason(related)): PhoneSendChoices {
@@ -634,7 +648,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val saved = snapshot != null && reviewedVersion(snapshot) != null
         val digest = sendDigest()
         val acceptedDraft = related.any { it.action == 3 && reconciliation.evidence[it.operationId]?.state in ACCEPTED_SEND_STATES &&
-            reconciliation.evidence[it.operationId]?.state != PhoneActionState.QUEUED && it.payloadHash == digest }
+            reconciliation.evidence[it.operationId]?.state != PhoneActionState.QUEUED && it.payloadHash == digest &&
+            !deliveredBeforeThisText(it) }
 
         val page = sessionScreen.sessionPage
         val reservation = page?.queue?.replacement
@@ -661,7 +676,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             (page?.status == "ready" || working) &&
             !offline.showingOffline && !actionHistory.showingActionHistory && !showingDrafts &&
             !sessionSelection.showingSelection && !voice.showingVoice
-        val duplicate = acceptedDraft || draftMatchesReplacement == true
+        val duplicate = acceptedDraft || draftMatchesReplacement == true &&
+            (replacement?.action != 11 || !deliveredBeforeThisText(replacement))
         val sourceId = source?.let { activity.draftStore.id(it) }
         val common = when {
             evidenceBlock != null -> evidenceBlock
@@ -952,6 +968,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         }
         blockedSends.clear()
         submissions.clear()
+        loadedRevisions.clear()
+        loadedRevisions.putAll(data.listing.revisions)
         blockedSends.addAll(data.listing.blockedSends)
         submissions.putAll(data.listing.submissions.filterValues { it.editor == null })
         draftsReady = true
@@ -1011,6 +1029,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 savingDraft = false
                 draftSaveNotice = if (result is PhoneControlResult.Value && result.value == PhoneDraftSave.SAVED) {
                     savedDrafts[key] = completed
+                    loadedRevisions.remove(activity.draftStore.id(completed.source))
                     if (dirtyDrafts.isEmpty()) null else R.string.phone_draft_saving
                 } else if (result is PhoneControlResult.Value && result.value in setOf(PhoneDraftSave.BYTE_LIMIT, PhoneDraftSave.COUNT_LIMIT)) {
                     if (dirtyDrafts[key] == null && drafts[key] == completed.text && draftContexts[key].orEmpty() == completed.context) {
@@ -1252,6 +1271,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         dirtyDrafts.clear()
         drafts.clear()
         savedDrafts.clear()
+        loadedRevisions.clear()
         blockedSends.clear()
         submissions.clear()
         clearSubmittedViews()

@@ -475,7 +475,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             CardColour.YELLOW -> R.drawable.ic_session_warning
         }
         val title = when {
-            page.failure == "usage_limit" -> R.string.phone_session_limit
+            page.failure == "usage_limit" -> null
             error -> R.string.phone_session_failure
             page.failure == "warning" -> R.string.phone_session_warning
             else -> null
@@ -490,7 +490,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 pad(4, 4)
             }, dp(24), dp(24))
             addView(TextView(activity).apply {
-                text = title?.let(activity::getString) ?: sessionState(page.status)
+                if (page.failure == "usage_limit") showUsageLimit(page.failureResetsAt)
+                else text = title?.let(activity::getString) ?: sessionState(page.status)
                 if (!error && !warning) contentDescription =
                     activity.getString(R.string.phone_session_state, sessionState(page.status))
                 label(16, true, colour.ink)
