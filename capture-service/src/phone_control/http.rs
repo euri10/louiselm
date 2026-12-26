@@ -1354,6 +1354,14 @@ mod tests {
             }
         }
 
+        async fn stop(mut child: ChildGuard) {
+            child.0.stdin.take().unwrap().write_all(b"stop\n").unwrap();
+            let status = tokio::task::spawn_blocking(move || child.0.wait().unwrap())
+                .await
+                .unwrap();
+            assert!(status.success());
+        }
+
         async fn target(child: &mut ChildGuard) -> Value {
             let stdout = child.0.stdout.take().unwrap();
             let ready = tokio::task::spawn_blocking(move || {
@@ -1429,6 +1437,7 @@ mod tests {
         let outside = root.path().join("excluded-folder");
         std::fs::create_dir(&outside).unwrap();
         let log = root.path().join("discovery.log");
+        let diagnostics = std::fs::File::create(&log).unwrap();
         let spawn_controller = |actions: bool| {
             ChildGuard(
                 Command::new(&nvim)
@@ -1444,12 +1453,16 @@ mod tests {
                     .env("LANG", "C.UTF-8")
                     .env("LOUISELM_CAPTURE_STATE_DIR", root.path())
                     .env("LOUISELM_TEST_PROJECT", &project)
-                    .env("LOUISELM_TEST_USAGE", root.path().join("usage"))
+                    .env(
+                        "LOUISELM_TEST_USAGE",
+                        root.path()
+                            .join(if actions { "usage" } else { "read-usage" }),
+                    )
                     .env("LOUISELM_TEST_HIDDEN", &outside)
                     .env("LOUISELM_TEST_CAPTURE", &binary)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
-                    .stderr(std::fs::File::create(&log).unwrap())
+                    .stderr(diagnostics.try_clone().unwrap())
                     .spawn()
                     .unwrap(),
             )
@@ -1488,6 +1501,10 @@ mod tests {
             })
             .unwrap();
         if std::env::var("LOUISELM_TEST_ANDROID").as_deref() == Ok("1") {
+            // Same names and prompts, separate owners. Only the first editor enables control.
+            let mut reader = spawn_controller(false);
+            let read_target = target(&mut reader).await;
+            assert_ne!(read_target["controller_id"], controller);
             let android = project.join("android");
             let url = format!("https://localhost:{}", address.port());
             let receiver = tls.public_key_sha256().to_owned();
@@ -1504,6 +1521,8 @@ mod tests {
                 .env("LOUISELM_E2E_URL", url).env("LOUISELM_E2E_RECEIVER", receiver)
                 .env("LOUISELM_E2E_CREDENTIAL", credential).env("LOUISELM_E2E_DEVICE", device)
                 .env("LOUISELM_E2E_GRANT", grant_id).env("LOUISELM_E2E_CONTROLLER", controller_id)
+                .env("LOUISELM_E2E_READ_CONTROLLER", read_target["controller_id"].as_str().unwrap())
+                .env("LOUISELM_E2E_READ_SUBJECT", read_target["subject_id"].as_str().unwrap())
                 .env("LOUISELM_E2E_SUBJECT", subject_id).status().unwrap();
                 let report = std::fs::read_to_string(android.join("app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.PhoneControlEndToEndTest.xml")).unwrap();
                 assert!(report.contains("tests=\"1\"") && report.contains("skipped=\"0\"")
@@ -1514,6 +1533,7 @@ mod tests {
                 status
             }).await.unwrap();
             assert!(status.success(), "Android phone-control integration failed");
+            stop(reader).await;
         }
         let period = history_period(&app, &phone, &fixture, &grant).await;
         let request = signed_read(&fixture, &grant, &period, controller, subject, 100);
@@ -1549,11 +1569,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry["text"] == "fixture request")
         );
-        child.0.stdin.take().unwrap().write_all(b"stop\n").unwrap();
-        let status = tokio::task::spawn_blocking(move || child.0.wait().unwrap())
-            .await
-            .unwrap();
-        assert!(status.success());
+        stop(child).await;
         // Finish the receiver-side cutoff before starting a genuinely new owner.
         service.controllers.cut_all().unwrap();
         let mut replacement = spawn_controller(false);
@@ -1784,17 +1800,7 @@ mod tests {
         .await;
         assert_eq!(updated["revision"], revision + 1);
         assert!(updated.get("unread_turn_id").is_none() && updated.get("answer_seq").is_none());
-        replacement
-            .0
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(b"stop\n")
-            .unwrap();
-        let status = tokio::task::spawn_blocking(move || replacement.0.wait().unwrap())
-            .await
-            .unwrap();
-        assert!(status.success());
+        stop(replacement).await;
         https.abort();
         controller_task.abort();
     }

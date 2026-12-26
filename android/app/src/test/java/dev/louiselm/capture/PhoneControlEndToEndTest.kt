@@ -160,57 +160,79 @@ class PhoneControlEndToEndTest {
                     .any { it.text.toString().contains("fixture request") })
                 return
             }
-            val subject = requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))
-            views(phoneActivity.window.decorView).filterIsInstance<PhoneSessionCard>()
-                .single { it.isShown && it.target.subjectId == subject }.performClick()
-            repeat(8) { drain(phoneExecutor) }
-            assertTrue(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
-                .any { it.text.toString().contains("fixture request") })
-            repeat(8) { drain(phoneExecutor) }
-            // The real read-only grant reaches the first isolated editor over pinned HTTPS.
-            // Keep the other same-name Session unread, including when returning to the list.
-            val unread = requireNotNull(phoneActivity.sessionScreen.sessionPage)
-            assertTrue(unread.hasIntactAnswer())
-            val thinking = unread.entries.filterIsInstance<PhoneControlEntry.Thinking>().single()
-            assertEquals("Compare trail reports", thinking.text)
-            assertTrue(thinking.seq < requireNotNull(unread.answerSeq))
-            assertFalse(views(phoneActivity.conversation).filterIsInstance<TextView>()
-                .any { it.isShown && it.text.toString().contains(thinking.text) })
-            // Use the Activity window size. A taller artificial layout places a bottom-aligned
-            // answer outside the actual window even when the scroll view reports it in bounds.
-            val content = phoneActivity.window.decorView
-            val width = content.width
-            val height = content.height
-            assertTrue("Activity window ${width}x$height", width > 0 && height > 0)
-            content.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
-            content.layout(0, 0, width, height)
-            phone.windowFocusChanged(true)
-            val answer = requireNotNull(phoneActivity.conversation.findViewWithTag<TextView>(R.string.phone_agent_message))
-            val viewport = phoneActivity.scroll
-            val bounds = android.graphics.Rect()
-            answer.getDrawingRect(bounds)
-            viewport.offsetDescendantRectToMyCoords(answer, bounds)
-            assertTrue("Window ${width}x$height, viewport ${viewport.width}x${viewport.height} at ${viewport.scrollY}, answer $bounds",
-                answer.getLocalVisibleRect(android.graphics.Rect()))
-            answer.draw(Canvas())
-            assertTrue(phoneActivity.sessionScreen.drawnAnswer() === unread)
-            val sent = FutureTask { receipts.runAll() }
-            Thread(sent).start()
-            sent.get(30, TimeUnit.SECONDS)
-            shadowOf(Looper.getMainLooper()).idle()
-            repeat(8) { drain(phoneExecutor) }
-            val fresh = requireNotNull(phoneActivity.sessionScreen.sessionPage)
-            assertTrue(fresh.revision > unread.revision && fresh.unreadTurnId == null)
-            views(phoneActivity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString() == phoneActivity.getString(R.string.phone_sessions) }.performClick()
-            repeat(8) { drain(phoneExecutor) }
-            val cards = views(phoneActivity.window.decorView).filterIsInstance<PhoneSessionCard>().toList()
-            val selected = cards.single { it.target.subjectId == requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT")) }
+            val first = PhoneControlTarget(requireNotNull(System.getenv("LOUISELM_E2E_CONTROLLER")),
+                requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT")))
+            val reader = PhoneControlTarget(requireNotNull(System.getenv("LOUISELM_E2E_READ_CONTROLLER")),
+                requireNotNull(System.getenv("LOUISELM_E2E_READ_SUBJECT")))
+            fun cards() = views(phoneActivity.window.decorView).filterIsInstance<PhoneSessionCard>()
+                .filter { it.isShown }.toList()
+            val original = cards().map { it.target }.toSet()
+            assertEquals(4, original.size)
+            assertEquals(setOf(first.controllerId, reader.controllerId), original.map { it.controllerId }.toSet())
             val label = phoneActivity.getString(R.string.phone_card_unread)
-            assertFalse(selected.contentDescription.contains(label))
-            assertTrue(cards.single { it !== selected }.contentDescription.contains(label))
-            selected.performClick()
+            fun checkRead(vararg seen: PhoneControlTarget) {
+                val current = cards()
+                assertEquals(4, current.size)
+                assertEquals(original, current.map { it.target }.toSet())
+                for (card in current) {
+                    assertTrue(views(card).showsSessionName("same"))
+                    assertEquals(card.target !in seen, card.contentDescription.contains(label))
+                }
+            }
+
+            // Both editors have identical names and answers. Only the exact draw can clear a card.
+            fun read(target: PhoneControlTarget): PhoneControlEntry.Thinking {
+                cards().single { it.target == target }.performClick()
+                repeat(8) { drain(phoneExecutor) }
+                assertTrue(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
+                    .any { it.text.toString().contains("fixture request") })
+                repeat(8) { drain(phoneExecutor) }
+                val unread = requireNotNull(phoneActivity.sessionScreen.sessionPage)
+                assertEquals(target, PhoneControlTarget(unread.controllerId, unread.subjectId))
+                assertFalse(unread.operateSessions)
+                assertTrue(unread.hasIntactAnswer())
+                val thinking = unread.entries.filterIsInstance<PhoneControlEntry.Thinking>().single()
+                assertEquals("Compare trail reports", thinking.text)
+                assertTrue(thinking.seq < requireNotNull(unread.answerSeq))
+                assertFalse(views(phoneActivity.conversation).filterIsInstance<TextView>()
+                    .any { it.isShown && it.text.toString().contains(thinking.text) })
+                // Use the Activity window size. A taller artificial layout places a bottom-aligned
+                // answer outside the actual window even when the scroll view reports it in bounds.
+                val content = phoneActivity.window.decorView
+                val width = content.width
+                val height = content.height
+                assertTrue("Activity window ${width}x$height", width > 0 && height > 0)
+                content.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                content.layout(0, 0, width, height)
+                phone.windowFocusChanged(true)
+                val answer = requireNotNull(phoneActivity.conversation.findViewWithTag<TextView>(R.string.phone_agent_message))
+                val viewport = phoneActivity.scroll
+                val bounds = android.graphics.Rect()
+                answer.getDrawingRect(bounds)
+                viewport.offsetDescendantRectToMyCoords(answer, bounds)
+                assertTrue("Window ${width}x$height, viewport ${viewport.width}x${viewport.height} at ${viewport.scrollY}, answer $bounds",
+                    answer.getLocalVisibleRect(android.graphics.Rect()))
+                answer.draw(Canvas())
+                assertTrue(phoneActivity.sessionScreen.drawnAnswer() === unread)
+                val sent = FutureTask { receipts.runAll() }
+                Thread(sent).start()
+                sent.get(30, TimeUnit.SECONDS)
+                shadowOf(Looper.getMainLooper()).idle()
+                repeat(8) { drain(phoneExecutor) }
+                val fresh = requireNotNull(phoneActivity.sessionScreen.sessionPage)
+                assertEquals(target, PhoneControlTarget(fresh.controllerId, fresh.subjectId))
+                assertTrue(fresh.revision > unread.revision && fresh.unreadTurnId == null)
+                assertTrue(phoneActivity.authority.actPeriod == null)
+                views(phoneActivity.window.decorView).filterIsInstance<Button>()
+                    .single { it.text.toString() == phoneActivity.getString(R.string.phone_sessions) }.performClick()
+                repeat(8) { drain(phoneExecutor) }
+                return thinking
+            }
+            checkRead()
+            val thinking = read(first)
+            checkRead(first)
+            cards().single { it.target == first }.performClick()
             repeat(8) { drain(phoneExecutor) }
             val store = PhoneOfflineStore(File(app.filesDir, "phone-offline-v1"))
             val offlineKey = SecretKeySpec(ByteArray(32) { 7 }, "AES")
@@ -232,6 +254,10 @@ class PhoneControlEndToEndTest {
                 .any { it.text.toString().contains("fixture request") })
             assertTrue(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
                 .any { it.text.toString() == phoneActivity.getString(R.string.phone_archive_unavailable) })
+            phoneActivity.returnHomeIfNeeded { repeat(6) { drain(phoneExecutor) } }
+            checkRead(first)
+            read(reader)
+            checkRead(first, reader)
             val rejected = phoneExecutor.submit<PhoneControlReply> {
                 PinnedHttps.phoneControl(config.copy(receiverIdentitySha256 = "ff".repeat(32)), "challenge",
                     JSONObject().put("v", 1).put("type", "challenge"), { true })

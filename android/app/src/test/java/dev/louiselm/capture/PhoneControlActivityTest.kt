@@ -119,6 +119,7 @@ internal object PhoneScreenFixture {
     var facts: PhoneControlReply.SessionPage? = null
     var permission: PhoneCurrentPermission? = null
     var failure: String? = null
+    var failureResetsAt: Long? = null
     var answerSeq: Long? = null
     var unreadTurn = "ab".repeat(16)
     var operateSessions = true
@@ -191,7 +192,7 @@ internal object PhoneScreenFixture {
         editorState = PhoneEditorState.RUNNING; listFailure = null; discovery.clear(); pageSize = 50
         endReason = null; enrollmentFailure = null; enrollments = 0; offerLifetimeMs = 120_000L
         loseEnrollmentReply = false; lastPeriod = null; lastActPeriod = null; reads = 0; lastTarget = null; sessionRows = emptyList(); unchecked = false; hiddenCount = 0; staleRead = false; pairingBinding = "fixture"
-        facts = null; permission = null; failure = null; answerSeq = null
+        facts = null; permission = null; failure = null; failureResetsAt = null; answerSeq = null
         unreadTurn = "ab".repeat(16); operateSessions = true; loseReceipt = false; receipts.clear()
         sessionReadTargets.clear(); unavailableReadTargets.clear()
         controllerId = "aa".repeat(16)
@@ -384,6 +385,7 @@ class PhoneScreenClientFixture {
             context = PhoneScreenFixture.facts?.context, limits = PhoneScreenFixture.facts?.limits,
             projectPath = PhoneScreenFixture.facts?.projectPath,
             currentPermission = PhoneScreenFixture.permission, failure = PhoneScreenFixture.failure,
+            failureResetsAt = PhoneScreenFixture.failureResetsAt,
             unreadTurnId = PhoneScreenFixture.answerSeq?.let { PhoneScreenFixture.unreadTurn },
             exchangeUser = PhoneScreenFixture.exchangeUser.takeIf { before == 0L },
             answerSeq = PhoneScreenFixture.answerSeq.takeIf { before == 0L }))
@@ -4785,6 +4787,44 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    fun liveLimitCountsDownOnCardAndPageWithoutBlockingASavedDraft() {
+        // The app sees Robolectric's clock, which starts near zero.
+        val reset = 80L
+        PhoneScreenFixture.failure = "usage_limit"
+        PhoneScreenFixture.failureResetsAt = reset
+        PhoneScreenFixture.sendSupported = true
+        showCards(listOf(PhoneControlSessionSummary("11".repeat(16), "Notes", "mock", "/work", "ready",
+            false, false, "mock/x", failure = "usage_limit", failureResetsAt = reset)))
+        val limit = "Usage limit reached · available in 2 min"
+        assertEquals("$limit · work", visibleLabels(card("Notes")).first())
+        ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
+        card("Notes").performClick()
+        repeat(6) { drainBackground() }
+        assertTrue(visibleText(limit))
+        shownButtonText("Session menu").performClick()
+        replyInput().setText("try after reset")
+        repeat(6) { drainBackground() }
+        assertEquals(setOf("try after reset"), durableEditorTexts())
+        assertTrue(shownButtonText("Send").isEnabled)
+
+        fun advance(seconds: Long) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(seconds))
+            repeat(6) { drainBackground() }
+        }
+        advance(30)
+        assertTrue(visibleText("Usage limit reached · available in 1 min"))
+        advance(60)
+        assertTrue(visibleText("Usage limit reached earlier · should be available now"))
+        assertEquals("try after reset", replyInput().text.toString())
+        assertTrue(shownButtonText("Send").isEnabled)
+        assertEquals(0, PhoneScreenFixture.prompts)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+        submitTextAction { shownButtonText("Send").performClick() }
+        assertEquals(1, PhoneScreenFixture.sendCalls)
+        assertEquals("try after reset", PhoneScreenFixture.sentText)
+    }
+
+    @Test
     fun unknownSendCanBePutBackWithoutAnActionOrHidingTheOutcome() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
@@ -8906,6 +8946,110 @@ class PhoneControlActivityTest {
         assertTrue(hasText(R.string.phone_no_sessions))
         assertEquals(0, PhoneScreenFixture.sendCalls)
         assertEquals(0, PhoneScreenFixture.prompts)
+    }
+
+    @Test
+    @Config(sdk = [30])
+    fun laterUnreadInAnotherEditorSurvivesBackButNotConnectionLossOrExit() {
+        val row = PhoneControlSessionSummary("22".repeat(16), "Notes", "mock", "/work", "ready", false, false)
+        val unread = row.copy(unreadTurnId = PhoneScreenFixture.unreadTurn)
+        PhoneScreenFixture.anotherWindow = true
+        PhoneScreenFixture.pageSize = 1
+        PhoneScreenFixture.otherRows = listOf(row.copy(subjectId = "11".repeat(16), name = "Other"), unread)
+        PhoneScreenFixture.operateSessions = false
+        showCards(listOf(row))
+        val second = PhoneControlTarget("bb".repeat(16), row.subjectId)
+        val cards = cardViews()
+        assertEquals(3, cards.map { it.target }.distinct().size)
+        assertEquals(second, cards.first().target)
+        assertTrue(cards.first().contentDescription.contains("Unread answer"))
+        cards.first().performClick()
+        repeat(5) { drainBackground() }
+        assertEquals(second, PhoneScreenFixture.lastTarget)
+        assertTrue(visibleText("Read only. Reply in Neovim."))
+        backFromSession()
+        assertEquals(second, cardViews().first().target)
+
+        fun wake() {
+            activity.sendBroadcast(Intent("dev.louiselm.capture.SESSIONS_CHANGED").setPackage(activity.packageName))
+            shadowOf(Looper.getMainLooper()).idle()
+            repeat(5) { drainBackground() }
+        }
+        PhoneScreenFixture.discovery.clear()
+        PhoneScreenFixture.listFailure = PhoneControlOutcome.UNAVAILABLE
+        wake()
+        assertTrue(visibleText(activity.getString(R.string.notification_offline)))
+        assertTrue(cardViews().isEmpty())
+        assertFalse(visibleText("Notes"))
+        PhoneScreenFixture.listFailure = null
+        PhoneScreenFixture.anotherWindow = false
+        PhoneScreenFixture.sessionRows = listOf(unread.copy(name = "Restored"))
+        wake()
+        assertEquals(PhoneControlTarget(PhoneScreenFixture.controllerId, row.subjectId), cardViews().single().target)
+        assertTrue(card("Restored").contentDescription.contains("Unread answer"))
+        fun colour() = (card("Restored").background as android.graphics.drawable.GradientDrawable).color?.defaultColor
+        assertEquals(android.graphics.Color.parseColor("#fff0b8"), colour())
+        PhoneScreenFixture.sessionRows = listOf(row.copy(name = "Restored"))
+        wake()
+        assertFalse(card("Restored").contentDescription.contains("Unread answer"))
+        assertEquals(android.graphics.Color.parseColor("#daf5e6"), colour())
+        PhoneScreenFixture.editorState = PhoneEditorState.STOPPED
+        wake()
+        assertTrue(visibleText("Neovim is not running"))
+        assertTrue(cardViews().isEmpty())
+        assertFalse(visibleText("Restored"))
+        assertTrue(PhoneScreenFixture.discovery.none { it })
+        assertEquals(0, PhoneScreenFixture.prompts)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun passiveListAndReceiptNeverExtendActAndLockOrRevocationRemovesEveryCard() {
+        val row = PhoneControlSessionSummary("11".repeat(16), "Unread", "mock", "/work", "ready",
+            false, false, unreadTurnId = PhoneScreenFixture.unreadTurn)
+        PhoneScreenFixture.answerSeq = 1
+        showCards(listOf(row, row.copy(subjectId = "22".repeat(16), name = "Failed", failure = "error")))
+        openFixtureAccess()
+        val act = requireNotNull(activity.authority.actPeriod)
+        fun deadline(): Long {
+            val now = SystemClock.elapsedRealtime()
+            return now + act.remainingMs(now)
+        }
+        val original = deadline()
+        val main = shadowOf(Looper.getMainLooper())
+        PhoneScreenFixture.discovery.clear()
+        main.idleFor(Duration.ofSeconds(5))
+        repeat(4) { drainBackground() }
+        assertTrue(PhoneScreenFixture.discovery.isNotEmpty())
+        assertTrue(PhoneScreenFixture.discovery.none { it })
+        card("Unread").performClick()
+        repeat(5) { drainBackground() }
+        drawLiveAnswer()
+        finishReceipts()
+        assertEquals(row.unreadTurnId, PhoneScreenFixture.receipts.single().unreadTurnId)
+        repeat(4) { drainBackground() }
+        button(R.string.phone_sessions).performClick()
+        repeat(4) { drainBackground() }
+        assertEquals(2, cardViews().size)
+        assertSame(act, activity.authority.actPeriod)
+        assertEquals(original, deadline())
+
+        main.idleFor(Duration.ofSeconds(5))
+        runBackground() // The reply is queued when the phone locks.
+        screenOff()
+        assertTrue(cardViews().isEmpty())
+        assertNull(activity.authority.period)
+        openFixtureAccess(act = false)
+        assertEquals(2, cardViews().size)
+        PhoneScreenFixture.listFailure = PhoneControlOutcome.REVOKED
+        main.idleFor(Duration.ofSeconds(5))
+        repeat(4) { drainBackground() }
+        assertTrue(cardViews().isEmpty())
+        assertNull(activity.authority.period)
+        assertNull(activity.authority.actPeriod)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+        assertEquals(1, PhoneScreenFixture.prompts)
     }
 
     @Test

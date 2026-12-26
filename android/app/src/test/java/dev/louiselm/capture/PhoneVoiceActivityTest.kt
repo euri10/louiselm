@@ -67,6 +67,7 @@ private object VoiceScreenFixture {
     var voiceRetries = 0
     var workingTurn: String? = null
     var sessionReads = 0
+    var messages = emptyList<PhoneControlEntry.Message>()
     var backgroundReads = 0
 }
 
@@ -158,8 +159,9 @@ class VoiceScreenClient {
         limit: Int, expectedRevision: Long, interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.SessionPage> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         VoiceScreenFixture.sessionReads++
-        return PhoneControlResult.Value(PhoneControlReply.SessionPage(target.controllerId, target.subjectId, "99".repeat(16), 1,
-            if (VoiceScreenFixture.workingTurn == null) "ready" else "running", emptyList(), 0, true,
+        val messages = VoiceScreenFixture.messages
+        return PhoneControlResult.Value(PhoneControlReply.SessionPage(target.controllerId, target.subjectId, "99".repeat(16), 1L + messages.size,
+            if (VoiceScreenFixture.workingTurn == null) "ready" else "running", messages, 0, true,
             PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false),
             stopTurnId = VoiceScreenFixture.workingTurn, operateSessions = true))
     }
@@ -234,6 +236,8 @@ class PhoneVoiceActivityTest {
     @Before fun setup() {
         val app = RuntimeEnvironment.getApplication()
         VoiceScreenFixture.workingTurn = null
+        VoiceScreenFixture.messages = emptyList()
+        VoiceScreenFixture.sessionReads = 0
         VoiceScreenFixture.sends = 0
         VoiceScreenFixture.authentications = 0
         VoiceScreenFixture.refusal = PhoneControlOutcome.UNAVAILABLE
@@ -539,16 +543,25 @@ class PhoneVoiceActivityTest {
         assertTrue(VoiceScreenFixture.backgroundReads > 0)
         views().filterIsInstance<android.widget.EditText>().single().text.clear()
         drain()
+        fun visible(text: String) = views().filterIsInstance<TextView>().any { it.isShown && it.text.contains(text) }
+        fun nextAnswer(text: String) {
+            val reads = VoiceScreenFixture.sessionReads
+            VoiceScreenFixture.messages += PhoneControlEntry.Message(1L + VoiceScreenFixture.messages.size, "assistant", text, false)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+            drain()
+            assertTrue(VoiceScreenFixture.sessionReads > reads)
+            assertTrue(visible(text))
+            assertFalse(visible("synthetic transcript"))
+        }
+        nextAnswer("After clearing the draft")
         shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
         screen.pause().stop()
         drain()
+        assertFalse(visible("After clearing the draft"))
         shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
         screen.restart().start().resume()
         drain()
-        val reads = VoiceScreenFixture.sessionReads
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
-        drain()
-        assertTrue(VoiceScreenFixture.sessionReads > reads)
+        nextAnswer("After unlocking")
         assertEquals(0, VoiceScreenFixture.sends)
     }
 
