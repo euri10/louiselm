@@ -144,6 +144,8 @@ class PhoneControlEndToEndTest {
         ReflectionHelpers.getField<ExecutorService>(phoneActivity, "networkExecutor").shutdown()
         val phoneExecutor = PausedExecutorService()
         ReflectionHelpers.setField(phoneActivity, "networkExecutor", phoneExecutor)
+        phoneActivity.removalExecutor.shutdown()
+        ReflectionHelpers.setField(phoneActivity, "removalExecutor", phoneExecutor)
         phoneActivity.receiptExecutor.shutdown()
         val receipts = PausedExecutorService()
         ReflectionHelpers.setField(phoneActivity, "receiptExecutor", receipts)

@@ -73,6 +73,8 @@ class PhoneVoiceArchiveEndToEndTest {
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
         val executor = ArchiveBackground()
         ReflectionHelpers.setField(activity, "networkExecutor", executor)
+        activity.removalExecutor.shutdown()
+        ReflectionHelpers.setField(activity, "removalExecutor", executor)
         fun drain() { repeat(12) { executor.runQueued(); shadowOf(Looper.getMainLooper()).idle() } }
         fun views(): Sequence<View> {
             fun children(view: View): Sequence<View> = sequence {

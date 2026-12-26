@@ -54,6 +54,8 @@ class PhoneControlBrowseEndToEndTest {
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
         val executor = PausedExecutorService()
         ReflectionHelpers.setField(activity, "networkExecutor", executor)
+        activity.removalExecutor.shutdown()
+        ReflectionHelpers.setField(activity, "removalExecutor", executor)
         fun drain() { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
         var screenClosed = false
         try {

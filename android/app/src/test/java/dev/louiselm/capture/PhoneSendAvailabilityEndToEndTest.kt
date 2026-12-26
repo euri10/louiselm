@@ -76,6 +76,8 @@ class PhoneSendAvailabilityEndToEndTest {
             ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
             val executor = PausedExecutorService()
             ReflectionHelpers.setField(activity, "networkExecutor", executor)
+            activity.removalExecutor.shutdown()
+            ReflectionHelpers.setField(activity, "removalExecutor", executor)
             fun drain() { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
             try {
                 screen.setup()

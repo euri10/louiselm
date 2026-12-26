@@ -182,6 +182,8 @@ class PhoneVoiceSendEndToEndTest {
         ReflectionHelpers.getField<ExecutorService>(next, "networkExecutor").shutdown()
         val nextExecutor = VoiceSendBackground()
         ReflectionHelpers.setField(next, "networkExecutor", nextExecutor)
+        next.removalExecutor.shutdown()
+        ReflectionHelpers.setField(next, "removalExecutor", nextExecutor)
         fun drainNext() = repeat(12) { nextExecutor.runQueued(); shadowOf(Looper.getMainLooper()).idle() }
         fun visible() = views(next.window.decorView).filter { it.isShown }
         fun nextButton(id: Int) = visible().filterIsInstance<Button>().singleOrNull { it.text == next.getString(id) }
