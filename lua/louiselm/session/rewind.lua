@@ -87,7 +87,13 @@ function M.update(session, update)
   local a, caps = update.anchor, update.capabilities
   local grant = object(a) and object(caps) and object(caps.rewind)
   local anchor = grant
-      and { kind = a.type, position = a.position, message = a.messageId, tool = a.toolCallId, compaction = a.compactionId }
+      and {
+        kind = a.type,
+        position = a.position,
+        message = a.messageId,
+        tool = a.toolCallId,
+        compaction = a.compactionId,
+      }
     or false
   if c.seen[id] ~= nil then
     -- A conflicting announcement or revocation cannot move a previously offered cut.
