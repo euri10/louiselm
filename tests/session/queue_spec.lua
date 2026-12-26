@@ -1809,6 +1809,28 @@ local function resend_and_quit(directory, options)
   return result
 end
 
+local function recorded_outcomes(path, turn_id)
+  -- The exiting editor's ordinary drain and detached writer can both commit
+  -- the same outcome. Match the production read timeout if one is still writing.
+  local recorded = nvim
+    .system({
+      "sqlite3",
+      "-readonly",
+      "-json",
+      "-init",
+      "/dev/null",
+      path,
+      ".timeout 1000",
+      "SELECT json_extract(data,'$.outcome') AS outcome, json_extract(data,'$.peer_response') AS peer_response"
+        .. " FROM turn_events WHERE kind='outcome' AND turn_id='"
+        .. turn_id
+        .. "';",
+    }, { text = true })
+    :wait()
+  assert(recorded.code == 0, recorded.stderr)
+  return nvim.json.decode(recorded.stdout)
+end
+
 for _, scenario in ipairs({
   { name = "", options = {} },
   { name = " while recording is locked", options = { locked = true } },
@@ -1822,20 +1844,8 @@ for _, scenario in ipairs({
     local queue = restored:queue_inspect()
     MiniTest.expect.equality(queue.active.display_text, "interrupted instruction")
     MiniTest.expect.equality(queue.recovery_review, true)
-    local recorded = nvim
-      .system({
-        "sqlite3",
-        "-readonly",
-        "-json",
-        restored.owner.recording.path,
-        "SELECT json_extract(data,'$.outcome') AS outcome, json_extract(data,'$.peer_response') AS peer_response"
-          .. " FROM turn_events WHERE kind='outcome' AND turn_id='"
-          .. queue.active_turn_id
-          .. "';",
-      }, { text = true })
-      :wait()
-    assert(recorded.code == 0, recorded.stderr)
-    MiniTest.expect.equality(nvim.json.decode(recorded.stdout), { { outcome = "disposed", peer_response = 0 } })
+    local outcomes = recorded_outcomes(restored.owner.recording.path, queue.active_turn_id)
+    MiniTest.expect.equality(outcomes, { { outcome = "disposed", peer_response = 0 } })
     MiniTest.expect.equality(restored:inspect().current_turn, 0)
     nvim.wait(100)
     MiniTest.expect.equality(restored:inspect().current_turn, 0)
@@ -1866,20 +1876,8 @@ T["quitting as the peer completes preserves its terminal evidence without replay
   MiniTest.expect.equality({ queue.active, queue.uncertain }, { nil, false })
   MiniTest.expect.equality(restored:inspect().current_turn, 0)
   local turn_id = assert(nvim.fn.readfile(directory .. "/resent-turn")[1])
-  local recorded = nvim
-    .system({
-      "sqlite3",
-      "-readonly",
-      "-json",
-      restored.owner.recording.path,
-      "SELECT json_extract(data,'$.outcome') AS outcome, json_extract(data,'$.peer_response') AS peer_response"
-        .. " FROM turn_events WHERE kind='outcome' AND turn_id='"
-        .. turn_id
-        .. "';",
-    }, { text = true })
-    :wait()
-  assert(recorded.code == 0, recorded.stderr)
-  MiniTest.expect.equality(nvim.json.decode(recorded.stdout), { { outcome = "completed", peer_response = 1 } })
+  local outcomes = recorded_outcomes(restored.owner.recording.path, turn_id)
+  MiniTest.expect.equality(outcomes, { { outcome = "completed", peer_response = 1 } })
 end
 
 T["an exit recording refusal leaves the interrupted queue blocked without replay"] = function()
