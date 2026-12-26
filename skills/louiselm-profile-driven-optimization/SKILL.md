@@ -109,3 +109,9 @@ uncertainty explicitly; discovery and parsing checks are not performance evidenc
 Keep gate commands and outcomes concise; retain relevant failure diagnostics,
 not repetitive successful logs. Do not create empty artifact files for checks
 that produce no output.
+
+After the work closes, you may retire evidence that no current reader
+uses. Check for consumers first. Keep rejected samples that still support
+a decision or open work. Record the reason, retrievable revision
+and paths together in one tracker entry before committing the removal. Leave past acceptance
+records intact.
