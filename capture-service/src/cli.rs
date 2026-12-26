@@ -768,6 +768,10 @@ fn configure_network(
     Ok(())
 }
 
+fn pairing_qr(payload: &str) -> Result<QrCode, qrcode::types::QrError> {
+    QrCode::with_error_correction_level(payload.as_bytes(), qrcode::EcLevel::L)
+}
+
 fn pair(paths: &Paths, svg_path: Option<&Path>) -> Result<(), CliError> {
     let network = NetworkProfile::load_or_default(&paths.network())?;
     let receiver_url = network.receiver_url().ok_or_else(|| {
@@ -784,7 +788,7 @@ fn pair(paths: &Paths, svg_path: Option<&Path>) -> Result<(), CliError> {
         PAIRING_TTL_MS,
     )?;
     let payload = serde_json::to_string(&offer)?;
-    let code = QrCode::new(payload.as_bytes())?;
+    let code = pairing_qr(&payload)?;
     if let Some(path) = svg_path {
         let rendered = code
             .render::<svg::Color>()
@@ -1024,6 +1028,26 @@ fn configured_root(
 mod tests {
     use super::*;
     use crate::Transcriber;
+
+    #[test]
+    fn pairing_qr_fits_version_eight() {
+        let dir = tempfile::tempdir().expect("state");
+        let registry = PairingRegistry::open(dir.path()).expect("registry");
+        let offer = registry
+            .issue(
+                "https://192.168.10.100:7391",
+                &"ad".repeat(32),
+                1_800_000_000_000,
+                600_000,
+            )
+            .expect("offer");
+        let payload = serde_json::to_string(&offer).expect("json");
+        assert_eq!(payload.len(), 201);
+        assert_eq!(pairing_qr(&payload).expect("qr").width(), 49);
+        registry
+            .consume(&offer.token, "Pixel", 1_800_000_000_001)
+            .expect("pair");
+    }
 
     #[test]
     fn queued_dispatch_uses_the_owner_only_authority_request() {

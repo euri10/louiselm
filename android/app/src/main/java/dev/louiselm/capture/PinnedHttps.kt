@@ -29,17 +29,24 @@ internal data class PairingOffer(
     companion object {
         fun parse(payload: String): PairingOffer {
             require(payload.length <= MAX_PAIRING_PAYLOAD) { "pairing QR is too large" }
-            val value = JSONObject(payload)
-            require(value.getInt("v") == 2) { "pairing QR version is unsupported" }
+            val value = try {
+                readWireObject(payload.toByteArray())
+            } catch (_: IOException) {
+                throw IllegalArgumentException("invalid pairing code")
+            } catch (_: IllegalStateException) {
+                throw IllegalArgumentException("invalid pairing code")
+            }
+            value.wireKeys("v", "u", "i", "t", "e")
+            require(value.wireNumber("v") == 2L) { "pairing QR version is unsupported" }
             val offer = PairingOffer(
-                receiverUrl = value.getString("u").trimEnd('/'),
-                receiverIdentitySha256 = value.getString("i").lowercase(),
-                token = value.getString("t"),
-                expiresAtMs = value.getLong("e"),
+                receiverUrl = value.wireString("u").removeSuffix("/"),
+                receiverIdentitySha256 = value.wireString("i").lowercase(),
+                token = value.wireString("t"),
+                expiresAtMs = value.wireNumber("e"),
             )
-            require(validReceiverUrl(offer.receiverUrl)) { "pairing receiver URL is invalid" }
+            require(validReceiverUrl(offer.receiverUrl) && '?' !in offer.receiverUrl) { "pairing receiver URL is invalid" }
             require(decodeSha256(offer.receiverIdentitySha256) != null) { "pairing receiver identity is invalid" }
-            require(offer.token.isNotBlank() && offer.token.length <= 256) { "pairing token is invalid" }
+            require(offer.token.matches(Regex("[a-fA-F0-9]{64}"))) { "pairing token is invalid" }
             if (offer.expiresAtMs < System.currentTimeMillis()) throw ExpiredPairingOffer()
             return offer
         }
@@ -178,6 +185,36 @@ internal object PinnedHttps {
             failed(PhoneControlOutcome.UNAVAILABLE)
         } catch (_: IllegalArgumentException) {
             failed(PhoneControlOutcome.MALFORMED)
+        }
+    }
+
+    /** Only an exact, pinned answer can change the setup step. Older receivers and
+     * transport failures leave the local status alone. Called on the network worker. */
+    fun forgotten(config: PairingConfig): Boolean {
+        if (!config.credential.matches(Regex("[a-f0-9]{64}"))) return false
+        return try {
+            val body = JSONObject().put("v", 1).put("device_id", config.deviceId).toString().toByteArray()
+            val connection = connection("${config.receiverUrl}/v1/pairing-status", config.receiverIdentitySha256)
+            try {
+                connection.readTimeout = CONNECT_TIMEOUT_MS
+                connection.requestMethod = "POST"
+                connection.doOutput = true
+                connection.useCaches = false
+                connection.setRequestProperty("Authorization", "Bearer ${config.credential}")
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.setFixedLengthStreamingMode(body.size)
+                connection.outputStream.use { it.write(body) }
+                connection.responseCode == 200 &&
+                    readBoundedBytes(connection.inputStream, 64).contentEquals("unknown_pairing".toByteArray())
+            } finally {
+                connection.disconnect()
+            }
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
         }
     }
 

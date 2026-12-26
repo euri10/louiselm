@@ -118,6 +118,7 @@ impl Receiver {
         let router = Router::new()
             .route("/v1/health", get(health))
             .route("/v1/pair", post(pair))
+            .route("/v1/pairing-status", post(pairing_status))
             .route("/v1/captures/{id}", put(upload));
         let router = if self.state.attention.is_some() {
             router
@@ -153,6 +154,37 @@ async fn health(State(state): State<ReceiverState>) -> Json<HealthResponse> {
         status: "ok",
         receiver_identity_sha256: state.receiver_identity_sha256,
     })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairingCheck {
+    v: u8,
+    device_id: String,
+}
+
+// Only a successful, locked lookup can say a pairing is absent. In particular,
+// a generic 401 (also used for missing approval offers) is never that signal.
+async fn pairing_status(
+    State(state): State<ReceiverState>,
+    headers: HeaderMap,
+    Json(check): Json<PairingCheck>,
+) -> Result<&'static str, ApiError> {
+    let credential = required_header(&headers, header::AUTHORIZATION.as_str())?
+        .strip_prefix("Bearer ")
+        .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| ApiError::unauthorized("invalid authorization"))?
+        .to_owned();
+    if check.v != 1 || Uuid::parse_str(&check.device_id).is_err() {
+        return Err(ApiError::bad_request("unsupported pairing check"));
+    }
+    let paired = tokio::task::spawn_blocking(move || {
+        state.pairing.check_pairing(&check.device_id, &credential)
+    })
+    .await
+    .map_err(|_| ApiError::internal("pairing check failed"))?
+    .map_err(|_| ApiError::internal("pairing registry unavailable"))?;
+    Ok(if paired { "paired" } else { "unknown_pairing" })
 }
 
 #[derive(Deserialize)]

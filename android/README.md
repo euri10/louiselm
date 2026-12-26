@@ -86,8 +86,13 @@ physical checks remain necessary for hardware, pairing/Keystore and real
 background scheduling. Development rules are in
 [AGENTS.md](AGENTS.md).
 
-The app uses the system camera to take a full-resolution image of the terminal
-QR and bundled ML Kit to decode it offline. Pairing and uploads use HTTPS with
+Tap **Scan QR code** to allow the camera. Point it at the code in Neovim.
+CameraX shows a live preview inside the protected window. Bundled ML Kit
+reads QR codes on the phone. Frames are never saved or uploaded. Back,
+pause and lock stop scanning. If Android stops asking, allow Camera under
+**App settings** → **Permissions** and scan again.
+
+Pairing and uploads use HTTPS with
 the stable receiver public-key identity carried by the version-2 one-time QR;
 routine TLS certificate renewal with that key remains trusted. The long-lived
 device credential and receiver identity are encrypted by Android Keystore.
@@ -115,6 +120,12 @@ Each pending capture records its receiver-key owner separately from the
 immutable audio and capture manifest. Captures made before pairing remain
 unowned until the first-pair confirmation states their count. Scanning a QR
 with the same receiver identity offers **Update address** or **Renew pairing**.
+When the pinned laptop confirms it no longer knows this phone, choose **Pair
+phone** on Home. Scan a new code for that laptop and confirm **Renew pairing**
+directly. The pairing check posts the device ID and version 1 with the bearer
+to `/v1/pairing-status`. Only HTTP 200 with the exact body `unknown_pairing`
+means both are absent. A partial match, unavailable registry, older service or
+connection failure cannot trigger this shortcut.
 Update address verifies `/v1/health` through the existing pin and changes only the
 endpoint, preserving the device credential and queue. After revocation, scan a
 fresh QR and choose Renew pairing: it exchanges the one-use offer for a new
@@ -160,7 +171,7 @@ receiver and its local command first, then the plugin, then the phone.
    toggles a choice. The starting folder is Neovim’s working directory.
    **Read content** is required. **Operate Sessions** is separate. This
    covers current and future Sessions in those folders for the selected Agents.
-   At the final review press `s` to start the two minutes. On an already paired
+   Choose **Continue** to review. Press `s` to start the two minutes. On a paired
    phone open **Settings** → **Phone access**. Tap **Continue** once.
 3. Compare all eight digits on the unlocked phone and laptop. Only for a
    match, type `approve` and press Enter in Neovim. Type `refuse` and press
@@ -657,6 +668,8 @@ required to register and resolve notification taps.
    and allow Nearby devices access when required (API 37+).
 3. Keep Tailscale connected while registration reaches the receiver. The receiver
    also needs its configured FCM sender credential; the APK contains no sender key.
+   Settings then says **Notifications are on**. Use **Open notification settings**
+   to change the sound or turn them off. If Android blocks them, Settings says so.
 4. Trigger a real eligible Attention transition, then background the app. Expect
    only **LouiseLM needs your attention** and fixed generic text. Tap it to open
    the originating Session. The phone must be unlocked with approved Read content

@@ -354,7 +354,8 @@ impl PairingRegistry {
             ));
         }
         self.with_state(true, |state| {
-            let token = secret();
+            // Uppercase hex fits QR alphanumeric segments without changing entropy.
+            let token = secret().to_ascii_uppercase();
             let expires_at_ms = now_ms.saturating_add(ttl_ms);
             state.pending.retain(|offer| offer.expires_at_ms > now_ms);
             state.pending.push(PendingOffer {
@@ -418,6 +419,30 @@ impl PairingRegistry {
                 device_name: device_name.to_owned(),
                 credential,
             })
+        })
+    }
+
+    // A damaged hash for an existing phone is not evidence of Forget.
+    // Check both identifiers in one snapshot, including the negative case.
+    pub(crate) fn check_pairing(&self, id: &str, credential: &str) -> Result<bool, PairingError> {
+        self.with_state(false, |state| {
+            let digest = hash(credential);
+            let mut paired = false;
+            for device in &state.devices {
+                let stored = &device.credential_sha256;
+                let same_id = device.status.device_id == id;
+                let same_key = bool::from(stored.as_bytes().ct_eq(digest.as_bytes()));
+                if same_id != same_key
+                    || (paired && same_id)
+                    || Uuid::parse_str(&device.status.device_id).is_err()
+                    || stored.len() != 64
+                    || !stored.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    return Err(PairingError::Rejected("inconsistent pairing".into()));
+                }
+                paired |= same_id;
+            }
+            Ok(paired)
         })
     }
 

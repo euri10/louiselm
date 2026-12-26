@@ -299,7 +299,7 @@ open class PhoneControlActivity : Activity() {
             resumeScreenIfReady()
             return
         }
-        resumeWorkspace()
+        if (!setup.resumeScanPermission()) resumeWorkspace()
     }
 
     private fun resumeScreenIfReady() {
@@ -373,6 +373,7 @@ open class PhoneControlActivity : Activity() {
         val current = authority.period ?: run {
             conversation.visibility = View.VISIBLE
             render()
+            authority.checkDisabledPairing()
             authority.openReadIfNeeded()
             return
         }
@@ -737,7 +738,11 @@ open class PhoneControlActivity : Activity() {
             pad(0, 10)
         })
         if (offerSetup || ended) recovery.addView(Button(this).apply {
-            setText(if (ended) R.string.home_session_gone else R.string.home_setup)
+            setText(when {
+                ended -> R.string.home_session_gone
+                authority.currentStatus is PhoneControlStatus.Forgotten -> R.string.setup_pair
+                else -> R.string.home_setup
+            })
             pill(outline = true)
             buttonGlyph(if (ended) R.drawable.ic_back else R.drawable.ic_settings)
             isEnabled = !busy
@@ -942,14 +947,9 @@ open class PhoneControlActivity : Activity() {
         }
     }
 
-    @Deprecated("Framework callback retained to avoid another UI dependency")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        capture.cameraResult(requestCode, resultCode)
-    }
-
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (setup.scanPermissionResult(requestCode, grantResults)) return
         capture.permissionResult(requestCode, grantResults)
         if (requestCode == VOICE_MICROPHONE_REQUEST) {
             val pending = voicePermission
@@ -1008,6 +1008,7 @@ open class PhoneControlActivity : Activity() {
             authority.lockPeriod()
             reconciliation.resetReconciliation()
             authority.markDisabled()
+            authority.checkDisabledPairing()
             localData.openLocalData()
         }
         render(when (outcome) {
@@ -1026,6 +1027,7 @@ open class PhoneControlActivity : Activity() {
         handler.removeCallbacks(screenResumeCheck)
         if (screenSuspended) return
         screenSuspended = true
+        setup.cancelScanPermission()
         generation.incrementAndGet()
         sessionScreen.rememberHistoryForUnlock()
         offline.rememberForUnlock()

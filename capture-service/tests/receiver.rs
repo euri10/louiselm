@@ -420,3 +420,63 @@ async fn authenticated_attention_snapshot_is_read_only_and_revocable() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+#[tokio::test]
+async fn pairing_status_distinguishes_forget_from_registry_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let pairing = Arc::new(PairingRegistry::open(&state).unwrap());
+    let identity = "ab".repeat(32);
+    let offer = pairing
+        .issue("https://example.invalid", &identity, now_ms(), 60000)
+        .unwrap();
+    let phone = pairing.consume(&offer.token, "Pixel", now_ms()).unwrap();
+    let app = Receiver::new(
+        Store::new(dir.path().join("captures")).unwrap(),
+        pairing.clone(),
+        dir.path().join("uploads"),
+        &identity,
+    )
+    .unwrap()
+    .router();
+    let check = |credential: &str| {
+        app.clone().oneshot(
+            Request::post("/v1/pairing-status")
+                .header("authorization", format!("Bearer {credential}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"v":1,"device_id":phone.device_id}).to_string(),
+                ))
+                .unwrap(),
+        )
+    };
+    let status = async || {
+        let response = check(&phone.credential).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        to_bytes(response.into_body(), 128).await.unwrap()
+    };
+    assert_eq!(status().await, "paired");
+    assert_ne!(check("invalid").await.unwrap().status(), StatusCode::OK);
+    let file = state.join("pairing.json");
+    let original = std::fs::read(&file).unwrap();
+    let mut broken: Value = serde_json::from_slice(&original).unwrap();
+    broken["devices"][0]["credential_sha256"] = "ab".repeat(32).into();
+    std::fs::write(&file, broken.to_string()).unwrap();
+    assert_eq!(
+        check(&phone.credential).await.unwrap().status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    std::fs::write(&file, original).unwrap();
+    pairing.revoke(&phone.device_id).unwrap();
+    assert_eq!(status().await, "unknown_pairing");
+    std::fs::write(&file, "{").unwrap();
+    assert_eq!(
+        check(&phone.credential).await.unwrap().status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(
+        check(&phone.credential).await.unwrap().status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+}
