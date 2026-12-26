@@ -109,8 +109,11 @@ the visible text and selected context in the Session queue; after durable queue
 admission, the next draft is separate. Each Session accepts up to 20 waiting
 instructions. `:LouiselmQueue` reviews, cancels, replaces or reorders waiting
 entries and continues a paused queue. Replacement from that picker is text only
-and gives the replacement a new identity. Stop, failure and uncertainty pause
-for review. Unsent, dispatched and uncertain work remain distinct; neither an
+and gives the replacement a new identity. Stop pauses waiting work, including
+instructions added before the result arrives. An empty queue resumes after
+a confirmed cancellation, normal completion or a known local stop before
+dispatch. Failures, uncertainty and replacements still need review.
+Unsent, dispatched and uncertain work remain distinct; neither an
 unknown write nor an interrupted turn is automatically retried.
 
 `:LouiselmStopAndSend` reserves one frozen replacement outside those 20 places.

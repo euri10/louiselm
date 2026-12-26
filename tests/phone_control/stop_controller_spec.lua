@@ -9,7 +9,7 @@ local Session = require("louiselm.session")
 
 local T = MiniTest.new_set()
 
-T["a registered phone Stops the exact turn and preserves the desktop queue"] = function()
+local function stop_and_send(with_waiting)
   local root, directory = nvim.fn.getcwd(), nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)
   local previous = nvim.env.LOUISELM_CAPTURE_STATE_DIR
@@ -100,13 +100,15 @@ T["a registered phone Stops the exact turn and preserves the desktop queue"] = f
   assert(nvim.wait(6000, function()
     return dispatched == target
   end))
-  local waiting
-  assert(session:enqueue("desktop waiting", function(id)
-    waiting = id
-  end))
-  assert(nvim.wait(6000, function()
-    return waiting ~= nil
-  end))
+  if with_waiting then
+    local waiting
+    assert(session:enqueue("desktop waiting", function(id)
+      waiting = id
+    end))
+    assert(nvim.wait(6000, function()
+      return waiting ~= nil
+    end))
+  end
   local controller_id = string.rep("01", 16)
   assert(
     controller:attach(
@@ -167,8 +169,11 @@ T["a registered phone Stops the exact turn and preserves the desktop queue"] = f
     return queue.stop ~= nil and queue.stop.status == "acknowledged"
   end))
   local queue = session:queue_inspect()
-  MiniTest.expect.equality(queue.paused, true)
-  MiniTest.expect.equality(queue.entries[1].display_text, "desktop waiting")
+  MiniTest.expect.equality(queue.paused, with_waiting)
+  MiniTest.expect.equality(require("louiselm.phone_control.projection").queue(queue).paused, with_waiting)
+  if with_waiting then
+    MiniTest.expect.equality(queue.entries[1].display_text, "desktop waiting")
+  end
   assert(nvim.wait(6000, function()
     for _, report in ipairs(owner_reports(directory)) do
       if report.identity.operation_id == operation and type(report.outcome) == "table" and report.outcome.completed then
@@ -197,6 +202,13 @@ T["a registered phone Stops the exact turn and preserves the desktop queue"] = f
     gate_id = string.rep("08", 16),
     remaining_ms = 5000,
   })
+  if not with_waiting then
+    MiniTest.expect.equality(sent.state, "accepted")
+    assert(nvim.wait(6000, function()
+      return dispatched ~= target
+    end))
+    return
+  end
   MiniTest.expect.equality(sent.state, "queued")
   assert(nvim.wait(6000, function()
     return #session:queue_inspect().entries == 2
@@ -544,6 +556,14 @@ T["a registered phone Stops the exact turn and preserves the desktop queue"] = f
     "cancelled queued Send did not retain its uncertain terminal outcome"
   )
   assert(nvim.fn.writefile({}, directory .. "/queue-helper-release") == 0)
+end
+
+T["a registered phone Stops the exact turn and preserves the desktop queue"] = function()
+  stop_and_send(true)
+end
+
+T["a registered phone can Send immediately after Stop with nothing waiting"] = function()
+  stop_and_send(false)
 end
 
 return T

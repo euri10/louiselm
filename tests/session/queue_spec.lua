@@ -1138,7 +1138,33 @@ T["a full queue refuses Chat Send and preserves the private draft"] = function()
   MiniTest.expect.equality(notifications[1]:find("queue is full", 1, true) ~= nil, true)
 end
 
-T["Stop also pauses a queue created after cancellation begins"] = function()
+T["a confirmed Stop on an empty queue lets the next Send dispatch"] = function()
+  local _, session = fixture(nil, nil, "hold")
+  local dispatched = 0
+  session:on(function(event)
+    if event.type == "prompt_dispatched" then
+      dispatched = dispatched + 1
+    end
+  end)
+  assert(admit(session, "first"))
+  wait_for(function()
+    return dispatched == 1
+  end)
+  assert(session:cancel())
+  wait_for(function()
+    local queue = session:queue_inspect()
+    return queue.stop and queue.stop.status == "acknowledged" and not queue.pending
+  end)
+  local queue = session:queue_inspect()
+  MiniTest.expect.equality(queue.paused, false)
+  MiniTest.expect.equality(queue.reason, nil)
+  assert(admit(session, "next"))
+  wait_for(function()
+    return dispatched == 2
+  end)
+end
+
+T["an instruction added before Stop settles waits for Continue"] = function()
   local _, session = fixture()
   local permissions, dispatched = {}, {}
   session:on(function(event)
@@ -1153,11 +1179,10 @@ T["Stop also pauses a queue created after cancellation begins"] = function()
     return #permissions == 1
   end)
   assert(session:cancel())
+  assert(admit(session, "during Stop"))
   wait_for(function()
-    return session:inspect().status == "ready"
+    return session:inspect().status == "ready" and not session:queue_inspect().pending
   end)
-  assert(admit(session, "after Stop"))
-  nvim.wait(100)
   MiniTest.expect.equality(#dispatched, 1)
   local paused = session:queue_inspect()
   MiniTest.expect.equality(paused.paused, true)

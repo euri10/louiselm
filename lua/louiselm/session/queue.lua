@@ -790,6 +790,8 @@ function Queue:record_stop(target, status)
   elseif self.stop_target ~= target then
     return
   end
+  local settled = status == "acknowledged" or status == "completed" or status == "not_sent"
+  local stopping_replacement = self.replacement_turn_id == target
   self.stop_pending = status == "requesting" or status == "requested"
   self.pause_requested = true
   enqueue_operation(self, function()
@@ -808,7 +810,18 @@ function Queue:record_stop(target, status)
       return
     end
     state.stop = { target_turn_id = target, status = status }
-    state.paused = true
+    -- The turn callback and earlier admissions precede this operation.
+    -- A replacement still needs review even if its callback just removed it.
+    state.paused = not settled
+      or stopping_replacement
+      or state.uncertain
+      or state.active ~= nil
+      or state.replacement ~= nil
+      or #state.entries > 0
+    if not state.paused then
+      state.reason = nil
+      self.pause_requested = false
+    end
     state.revision = state.revision + 1
     commit(self, state)
   end)

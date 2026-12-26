@@ -5928,7 +5928,7 @@ class PhoneControlActivityTest {
         val steps = listOf("The Agent must confirm cancellation of the current turn shown above.",
             "The computer checks your permission to act again.",
             "If permission still holds, only this new instruction goes next.") + when (waiting) {
-            0 -> listOf("Any instructions added to the queue stay paused until you choose Continue queue.")
+            0 -> listOf("Nothing is waiting. After this replacement, choose Continue queue to send more.")
             1 -> listOf("The waiting instruction stays paused until you choose Continue queue.")
             else -> listOf("Earlier instructions stay paused until you choose Continue queue.")
         } + "Stopping does not undo changes already made."

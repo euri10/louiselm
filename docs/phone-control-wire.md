@@ -401,8 +401,10 @@ Action `9`, `stop_turn`, requires `operate_sessions` and carries
 `01 | turn_id:hex16` for the exact displayed turn. Its signed nonzero page
 revision and one-use gate bind the current controller, Session, authority and
 target. The owner journals acceptance only after requesting Stop; acceptance is
-not Agent acknowledgement. The shared queue remains paused and retains waiting
-instructions. Lost or uncertain outcomes are reconciled without replay.
+not Agent acknowledgement. The shared queue pauses until the result arrives.
+A confirmed cancellation or normal completion releases an empty queue.
+Waiting instructions, including those added during Stop, still need Continue.
+Lost or uncertain outcomes are reconciled without replay.
 
 Action `10`, `stop_and_send`, carries `01 | turn_id[16] | text:utf8` and
 `interaction=1`. The text is the explicitly reviewed frozen submission, at

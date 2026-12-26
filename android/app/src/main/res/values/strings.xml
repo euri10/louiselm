@@ -426,13 +426,13 @@
     <string name="phone_stop_confirm_turn">The Agent must confirm cancellation of the current turn shown above.</string>
     <string name="phone_stop_recheck">The computer checks your permission to act again.</string>
     <string name="phone_stop_next">If permission still holds, only this new instruction goes next.</string>
-    <string name="phone_stop_empty_queue">Any instructions added to the queue stay paused until you choose Continue queue.</string>
+    <string name="phone_stop_empty_queue">Nothing is waiting. After this replacement, choose Continue queue to send more.</string>
     <plurals name="phone_stop_paused">
         <item quantity="one">The waiting instruction stays paused until you choose Continue queue.</item>
         <item quantity="other">Earlier instructions stay paused until you choose Continue queue.</item>
     </plurals>
     <string name="phone_stop_changes">Stopping does not undo changes already made.</string>
-    <string name="phone_stop_review">Stop this turn? Waiting instructions remain paused until you continue. Changes already made are not undone.</string>
+    <string name="phone_stop_review">Stop this turn? If nothing is waiting when it stops, the queue resumes. Waiting instructions need Continue queue. Changes stay.</string>
     <string name="phone_stop_replacement_review">Stop the pending replacement? Waiting instructions remain paused until you continue.</string>
     <string name="phone_stop_ready">Stop the currently displayed turn.</string>
     <string name="phone_stop_requested">Stop requested; cancellation is not yet confirmed.</string>
