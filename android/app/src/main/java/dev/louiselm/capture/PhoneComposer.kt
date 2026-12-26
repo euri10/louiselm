@@ -106,6 +106,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private val draftSources = mutableMapOf<Pair<String, PhoneControlTarget>, PhoneOfflineSource>()
     private val draftContexts = mutableMapOf<Pair<String, PhoneControlTarget>, List<PhoneDraftSelection>>()
     private val savedDrafts = mutableMapOf<Pair<String, PhoneControlTarget>, PhoneDraft>()
+    private val blockedSends = mutableSetOf<String>()
     private val submissions = linkedMapOf<PhoneSubmittedDraft, PhoneDraft>()
     private data class SubmittedViews(val status: TextView, val body: TextView, val guidance: TextView,
         val history: Button, val copy: Button, val discard: Button,
@@ -559,10 +560,12 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         return submissions.keys.filter { reference -> reference.id == sourceId && related.none { it.draft == reference } }
     }
 
+    private fun hasSendBlock() = draftSource?.let { activity.draftStore.id(it) in blockedSends } == true
+
     private fun previousSendBlockReason(related: List<PendingPhoneAction>): Int? {
         val states = related.map { reconciliation.evidence[it.operationId]?.state }
         return when {
-            untrackedSubmissions(related).isNotEmpty() || states.any { it == null || it == PhoneActionState.UNKNOWN } ||
+            hasSendBlock() || untrackedSubmissions(related).isNotEmpty() || states.any { it == null || it == PhoneActionState.UNKNOWN } ||
                 uncertainReservationActions(related).isNotEmpty() ->
                 R.string.phone_send_blocked_unknown
             PhoneActionState.DETAILS_REMOVED in states -> R.string.phone_send_history_missing
@@ -608,7 +611,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 draftSource == source && sessionScreen.target == target) {
                 val untracked = untrackedSubmissions(related)
                 val copies = (exact.mapNotNull { it.draft } + untracked).distinct().mapNotNull(submissions::get)
-                actionHistory.openPreviousSend(exact, copies, untracked.isNotEmpty())
+                actionHistory.openPreviousSend(exact, copies, hasSendBlock() || untracked.isNotEmpty())
             }
         }
     }
@@ -801,7 +804,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 card.addView(putBack)
                 val notice = TextView(activity).apply { setText(R.string.phone_submission_box_not_empty) }
                 card.addView(notice)
-                val discardNotice = TextView(activity).apply { setText(R.string.phone_submission_discard_unavailable) }
+                val discardNotice = TextView(activity).apply { setText(R.string.phone_submission_untracked) }
                 card.addView(discardNotice)
                 val discard = Button(activity).apply {
                     setText(R.string.phone_submission_discard)
@@ -854,14 +857,13 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             views.copy.visibility = if (reviewing) View.GONE else sendInput.visibility
             views.copy.isEnabled = empty && sendInput.isEnabled && !activity.busy && writesSettled
             views.copyNotice.visibility = if (empty || reviewing) View.GONE else View.VISIBLE
-            // If the identity is missing, this snapshot may itself be the only
-            // durable local guard. Do not delete it to make another Send possible.
-            val missingIdentity = reconciliation.reconciliationLoaded &&
-                (!reconciliation.answerStorageAvailable || related.none { it.draft == reference })
-            views.discardNotice.visibility = if (missingIdentity) View.VISIBLE else View.GONE
-            views.discard.isEnabled = !missingIdentity && !activity.busy && writesSettled
+            views.discardNotice.visibility = if (missingIdentity(reference, related)) View.VISIBLE else View.GONE
+            views.discard.isEnabled = !activity.busy && writesSettled
         }
     }
+
+    private fun missingIdentity(reference: PhoneSubmittedDraft, related: List<PendingPhoneAction>) =
+        !reconciliation.reconciliationLoaded || !reconciliation.answerStorageAvailable || related.none { it.draft == reference }
 
     private fun putBackInBox(reference: PhoneSubmittedDraft) {
         val draft = submissions[reference] ?: return
@@ -882,10 +884,16 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private fun confirmDiscardSubmission(reference: PhoneSubmittedDraft) {
         val local = draftKey ?: return
         if (reference !in submissions || submittedViews[reference]?.discard?.isEnabled != true || activity.busy || !writesSettled) return
-        val interrupted = submissionStatus(reference, relatedPendingActions()) == R.string.phone_send_interrupted
+        val related = relatedPendingActions()
+        val missing = missingIdentity(reference, related)
+        val interrupted = submissionStatus(reference, related) == R.string.phone_send_interrupted
         val title = if (interrupted) R.string.phone_drop_send else R.string.phone_submission_discard
         val dialog = AlertDialog.Builder(activity).setTitle(title)
-            .setMessage(if (interrupted) R.string.phone_drop_send_warning else R.string.phone_submission_discard_warning)
+            .setMessage(when {
+                missing -> R.string.phone_submission_untracked
+                interrupted -> R.string.phone_drop_send_warning
+                else -> R.string.phone_submission_discard_warning
+            })
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(title) { _, _ ->
                 authority.task({ mayContinue ->
@@ -896,16 +904,20 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                     } catch (_: PendingPhoneActionStoreException) {
                         false
                     }
-                    if (!tracked) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+                    if (!tracked && !missing) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
                     else offlineResult {
                         val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-                        if (!activity.draftStore.discardSubmission(reference, secret) { mayContinue() && local.isAvailable() })
+                        if (!activity.draftStore.discardSubmission(reference, secret, keepSendBlock = !tracked) { mayContinue() && local.isAvailable() })
                             return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-                        PhoneControlResult.Value(Unit)
+                        PhoneControlResult.Value(!tracked)
                     }
-                }, { if (activity.foreground) activity.render(R.string.phone_submission_discard_unavailable) }) { _, _ ->
+                }, {
+                    activity.busy = false
+                    if (activity.foreground) activity.render(R.string.phone_submission_discard_unavailable)
+                }) { blocked, _ ->
                     activity.busy = false
                     if (draftKey !== local || !local.isAvailable()) return@task
+                    if (blocked) blockedSends.add(reference.id)
                     submissions.remove(reference)
                     refreshDraftRows()
                     activity.render()
@@ -929,7 +941,9 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             draftContexts[key] = draft.context
             savedDrafts[key] = draft
         }
+        blockedSends.clear()
         submissions.clear()
+        blockedSends.addAll(data.listing.blockedSends)
         submissions.putAll(data.listing.submissions.filterValues { it.editor == null })
         draftsReady = true
         draftsDamaged = data.listing.damaged.isNotEmpty()
@@ -1229,6 +1243,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         dirtyDrafts.clear()
         drafts.clear()
         savedDrafts.clear()
+        blockedSends.clear()
         submissions.clear()
         clearSubmittedViews()
         failedDraftCleanup.clear()

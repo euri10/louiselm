@@ -409,8 +409,10 @@ that edit and its selected context.
 without sending anything or changing the previous outcome. **Remove saved
 copy** removes just that local text; it does not cancel the previous send,
 change action history, remove the next instruction, or make another Send safe.
-If the phone cannot identify the previous send, it keeps that saved copy
-rather than losing its remaining local uncertainty guard.
+If the phone cannot identify the previous send, the instruction may still
+run. You can confirm **Remove saved copy**. The phone keeps a marker with
+no text. Send stays locked for that Session on this phone, even after a
+restart. Check the original Session on the laptop.
 
 An unavailable **Send** has the reason immediately above it. A known queued
 or dispatched instruction need not block a new ordinary Send; the interrupting

@@ -27,6 +27,7 @@
     <string name="saved_voice_busy">Wait until recording, saving, upload or transcription finishes.</string>
     <string name="saved_pending">Still checking this action. Open Sessions to check again.</string>
     <string name="saved_submitted">This copy was submitted. Open it to check the result or remove the copy.</string>
+    <string name="saved_untracked">The phone cannot identify this send. Open it to remove the copy.</string>
     <string name="saved_unavailable">Cannot check pending actions. Try again later.</string>
     <string name="saved_open">Open Session</string>
     <string name="saved_choose">Choose Session</string>

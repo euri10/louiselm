@@ -217,8 +217,9 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
             time?.takeIf { it > 0 }?.let { DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it)) }, extra)
 
     private fun lock(draft: PhoneDraft): Int? {
-        val pending = page?.pending ?: return R.string.saved_unavailable
         val submitted = store.submittedReference(draft)
+        if (submitted != null && draft.editor == null && page?.pending?.contains(submitted) != true) return R.string.saved_untracked
+        val pending = page?.pending ?: return R.string.saved_unavailable
         if (submitted != null) return if (submitted in pending) R.string.saved_submitted else R.string.saved_unavailable
         val id = store.recordId(draft)
         val revision = page?.drafts?.revisions?.get(id) ?: return R.string.saved_unavailable

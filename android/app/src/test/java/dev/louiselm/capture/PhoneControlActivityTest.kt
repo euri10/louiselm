@@ -5053,13 +5053,14 @@ class PhoneControlActivityTest {
         openTextDraftSession(intent, pending)
         assertTrue(buttonText("Recover queue replacement").isShown)
         val remove = shownButtonText("Remove saved copy")
-        assertFalse(remove.isEnabled)
-        assertTrue(visibleText("Keep this copy until the send is identified."))
+        assertTrue(remove.isEnabled)
+        assertTrue(visibleText("This send may still run. Removing the copy will keep Send locked for this Session."))
         assertTrue(visibleText("Check previous send"))
         assertFalse(button(R.string.phone_send).isShown)
         shownButtonText("Reply").performClick()
         assertBlockedPreviousSend()
         remove.performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
         repeat(5) { drainBackground() }
         assertEquals(1, store.list(key).submissions.size)
         assertTrue(pending.pendingForAdmission().isEmpty())
@@ -5078,6 +5079,28 @@ class PhoneControlActivityTest {
         assertTrue(unrelated in store.list(key).drafts)
         assertEquals(0, PhoneScreenFixture.actionHistoryReads)
         assertEquals(0, PhoneScreenFixture.evidenceReads)
+
+        openWorkspaceTool("Saved")
+        repeat(5) { drainBackground() }
+        val row = activity.savedRows("Drafts").single { it.contentDescription.contains(text) }
+        assertFalse(row.performLongClick())
+        row.performClick()
+        repeat(4) { drainBackground() }
+        shownButtonText("Remove saved copy").performClick()
+        val confirm = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(shadowOf(confirm).message.contains("may still run"))
+        confirm.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        repeat(6) { drainBackground() }
+        assertTrue(store.list(key).submissions.isEmpty())
+        assertEquals(setOf(store.id(original.source)), store.list(key).blockedSends)
+        assertTrue(unrelated in store.list(key).drafts)
+        assertFalse(visibleText(text))
+        openTextDraftSession(intent, pending)
+        replyInput().setText(text)
+        repeat(6) { drainBackground() }
+        assertBlockedPreviousSend()
+        assertTrue(pending.pendingForAdmission().isEmpty())
+        assertEquals(0, PhoneScreenFixture.sendCalls)
     }
 
     @Test
@@ -6749,6 +6772,22 @@ class PhoneControlActivityTest {
         assertEquals("New unsent text", listing.drafts.single().text)
         val rows = activity.savedRows("Drafts")
         assertEquals(4, rows.size)
+        val root = activity.window.decorView
+        root.measure(View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, 800, 1600)
+        for (number in listOf(1, 6)) {
+            val row = rows.single { it.contentDescription.contains("Instruction $number") }
+            assertFalse(row.performLongClick())
+            val reason = activity.getString(R.string.saved_submitted)
+            assertTrue(row.contentDescription.contains(reason))
+            assertFalse(row.createAccessibilityNodeInfo().actionList.any { it.label == "Delete" })
+            swipeSavedRow(row, 150f, 260f, 0f)
+            assertEquals(0f, row.translationX, 0f)
+            assertTrue(views(root).filterIsInstance<TextView>().any {
+                it.isShown && it.text == reason && it.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE
+            })
+        }
         assertTrue(rows.single { it.contentDescription.contains("Instruction 6") }.performClick())
         repeat(4) { drainBackground() }
         assertTrue(visibleText(activity.getString(R.string.phone_submission_sent)))
@@ -6757,6 +6796,18 @@ class PhoneControlActivityTest {
         repeat(6) { drainBackground() }
         assertEquals(2, activity.draftStore.list(key).submissions.size)
         assertTrue(activity.pendingActionsStore.pending().any { it.action == 11 })
+        backFromSession()
+        repeat(6) { drainBackground() }
+        val fenced = activity.savedRows("Drafts").single { it.contentDescription.contains("Instruction 1") }
+        fenced.performClick()
+        repeat(4) { drainBackground() }
+        assertTrue(visibleText(activity.getString(R.string.phone_submission_fenced)))
+        shownButtonText("Remove saved copy").performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        repeat(6) { drainBackground() }
+        assertEquals(1, activity.draftStore.list(key).submissions.size)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+        assertEquals(0, PhoneScreenFixture.replacementDispatches)
         backFromSession()
         repeat(6) { drainBackground() }
         val unknown = activity.savedRows("Drafts").single { it.contentDescription.contains("Instruction 7") }

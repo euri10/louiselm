@@ -14,3 +14,15 @@ internal fun PhoneControlActivity.savedRows(tab: String): List<PhoneSavedRow> {
     tabs.single { it.isShown && it.text.toString().substringBefore(" ").substringBefore("\n") == tab }.performClick()
     return children(conversation).filterIsInstance<PhoneSavedRow>().toList()
 }
+
+internal fun swipeSavedRow(row: PhoneSavedRow, start: Float, dx: Float, dy: Float) {
+    val wrapper = row.parent as? PhoneSwipeRow ?: row
+    fun event(action: Int, x: Float, y: Float) {
+        val motion = android.view.MotionEvent.obtain(0, 0, action, x, y, 0)
+        wrapper.dispatchTouchEvent(motion)
+        motion.recycle()
+    }
+    event(android.view.MotionEvent.ACTION_DOWN, start, 30f)
+    event(android.view.MotionEvent.ACTION_MOVE, start + dx, 30f + dy)
+    event(android.view.MotionEvent.ACTION_UP, start + dx, 30f + dy)
+}

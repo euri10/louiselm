@@ -232,18 +232,6 @@ class PhoneOfflineScreenTest {
         return drafts
     }
 
-    private fun swipe(row: PhoneSavedRow, start: Float, dx: Float, dy: Float) {
-        val wrapper = row.parent as? PhoneSwipeRow ?: row
-        fun event(action: Int, x: Float, y: Float) {
-            val motion = android.view.MotionEvent.obtain(0, 0, action, x, y, 0)
-            wrapper.dispatchTouchEvent(motion)
-            motion.recycle()
-        }
-        event(android.view.MotionEvent.ACTION_DOWN, start, 30f)
-        event(android.view.MotionEvent.ACTION_MOVE, start + dx, 30f + dy)
-        event(android.view.MotionEvent.ACTION_UP, start + dx, 30f + dy)
-    }
-
     @Test fun selectedGroupSkipsLockedDraftAndUndoRestoresExactlyThatGroup() {
         val drafts = seedSaved(3)
         val secret = SecretKeySpec(OfflineScreenFixture.material, "AES")
@@ -346,9 +334,9 @@ class PhoneOfflineScreenTest {
         fun feedback() = views(root).filterIsInstance<TextView>().any {
             it.isShown && it.text == reason && it.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        swipe(row, 150f, 100f, 200f)
+        swipeSavedRow(row, 150f, 100f, 200f)
         assertFalse(feedback())
-        swipe(row, 150f, 260f, 0f)
+        swipeSavedRow(row, 150f, 260f, 0f)
         assertTrue(feedback())
         assertEquals(0f, row.translationX, 0f)
         assertEquals(listOf(draft), activity.draftStore.list(key).drafts)
@@ -365,11 +353,11 @@ class PhoneOfflineScreenTest {
         val row = activity.savedRows("Drafts")[1]
         val labels = row.createAccessibilityNodeInfo().actionList.mapNotNull { it.label?.toString() }
         assertTrue(labels.containsAll(listOf("Delete", "Select")))
-        swipe(row, 2f, 260f, 0f)
+        swipeSavedRow(row, 2f, 260f, 0f)
         assertEquals(0f, row.translationX, 0f)
-        swipe(row, 150f, 100f, 200f)
+        swipeSavedRow(row, 150f, 100f, 200f)
         assertEquals(0f, row.translationX, 0f)
-        swipe(row, 150f, 260f, 0f)
+        swipeSavedRow(row, 150f, 260f, 0f)
         assertTrue(row.translationX > 0)
         assertEquals(3, activity.savedRows("Drafts").size)
         views(row.parent as ViewGroup).filterIsInstance<Button>().single { it.isShown }.performClick()
@@ -412,7 +400,7 @@ class PhoneOfflineScreenTest {
         screens {
             picture("drafts")
             val second = rows()[1]
-            swipe(second, 140f, 320f, 0f)
+            swipeSavedRow(second, 140f, 320f, 0f)
             picture("swipe")
             check(second.translationX > 0)
             delete()
