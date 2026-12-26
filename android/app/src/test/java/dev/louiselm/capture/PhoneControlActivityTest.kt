@@ -156,6 +156,7 @@ internal object PhoneScreenFixture {
     var notificationBatch: PhoneControlResult<List<WakeReference>> =
         PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
     var pairingBinding: String? = "fixture"
+    var returnSendRecord = false
     var sendCalls = 0
     var answerCalls = 0
     var answered: Pair<Long, Int>? = null
@@ -199,6 +200,7 @@ internal object PhoneScreenFixture {
         selectionLimit = 50
         selectionProjects = emptyList(); selectionAgents = emptyList()
         selectionInteractions.clear()
+        returnSendRecord = false
         sendCalls = 0; answerCalls = 0; answered = null; reviewedPlan = null; answerOnMain = false; answerOutcome = PhoneControlOutcome.UNAVAILABLE
         sentText = null; sendOutcome = PhoneControlOutcome.UNSUPPORTED; sendFailure = null; evidenceState = null; evidenceReads = 0; evidenceReadOnMain = false
         evidenceOperationIds.clear(); evidenceRequests.clear(); evidenceFailures.clear()
@@ -469,7 +471,12 @@ class PhoneScreenClientFixture {
         assertEquals(PendingReservation.NEW, store.reserve(request, draft))
         PhoneScreenFixture.sendCalls++
         PhoneScreenFixture.sentText = text
-        return PhoneControlResult.Value(PhoneActionAttempt(store.pending().single { it.operationId == operationId }, PhoneScreenFixture.sendOutcome))
+        val pending = store.pending().single { it.operationId == operationId }
+        if (PhoneScreenFixture.returnSendRecord) {
+            val result = readActionHistory(period, pending, now, maySend)
+            return PhoneControlResult.Value(PhoneActionAttempt(pending, null, (result as PhoneControlResult.Value).value))
+        }
+        return PhoneControlResult.Value(PhoneActionAttempt(pending, PhoneScreenFixture.sendOutcome))
     }
 
     @Implementation(methodName = "stopTurn")
@@ -5258,6 +5265,109 @@ class PhoneControlActivityTest {
         assertEquals(0, PhoneScreenFixture.sendCalls)
     }
 
+    // Pixel 2ca5a255, 14:46:51–56. Both instructions used the same ready page.
+    @Test
+    fun secondSendBeforeRefreshWaitsForTheExactWorkingTurn() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.revision = 2805
+        PhoneScreenFixture.evidenceState = PhoneActionState.DISPATCHED
+        val store = openTextDraftSession(textDraftIntent())
+        val input = replyInput()
+        input.setText("first")
+        repeat(5) { drainBackground() }
+        submitTextAction { button(R.string.phone_send).performClick() }
+        assertEquals(2805L, store.pending().single().expectedRevision)
+        input.setText("second")
+        repeat(5) { drainBackground() }
+        assertEquals(2805L, activity.sessionScreen.sessionPage?.revision)
+        val waiting = openBusySendReview()
+        assertFalse(sendChoice(waiting, "Add to queue").isEnabled)
+        assertFalse(sendChoice(waiting, "Stop current work and do this next").isEnabled)
+        makeSessionBusy()
+        PhoneScreenFixture.revision++
+        repeat(6) { drainBackground() }
+        val fresh = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(fresh.isShowing)
+        assertTrue(sendChoice(fresh, "Add to queue").isEnabled)
+        val interrupt = sendChoice(fresh, "Stop current work and do this next")
+        assertTrue(interrupt.isEnabled)
+        assertEquals(1, PhoneScreenFixture.sendCalls)
+        assertEquals(0, PhoneScreenFixture.replacementCalls)
+        submitTextAction { interrupt.performClick() }
+        assertEquals(2806L, store.pending().single { it.action == 10 }.expectedRevision)
+        assertEquals(PhoneScreenFixture.stopTurnId, PhoneScreenFixture.replacementOriginalTurn)
+    }
+
+    @Test
+    fun provisionalReviewCannotSendWhenTheNewPageIsIdleOrTheDialogIsCancelled() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.evidenceState = PhoneActionState.ACCEPTED
+        PhoneScreenFixture.returnSendRecord = true
+        val store = openTextDraftSession(textDraftIntent())
+        val input = replyInput()
+        input.setText("first")
+        repeat(5) { drainBackground() }
+        submitTextAction { button(R.string.phone_send).performClick() }
+        input.setText("second")
+        repeat(5) { drainBackground() }
+        openBusySendReview().cancel()
+        repeat(6) { drainBackground() }
+        assertFalse(ShadowAlertDialog.getLatestAlertDialog().isShowing)
+        val waiting = openBusySendReview()
+        PhoneScreenFixture.revision++
+        repeat(6) { drainBackground() }
+        assertFalse(waiting.isShowing)
+        assertEquals(1, store.pending().size)
+        assertEquals("second", input.text.toString())
+        assertTrue(button(R.string.phone_send).isEnabled)
+        assertEquals(1, PhoneScreenFixture.sendCalls)
+        submitTextAction { button(R.string.phone_send).performClick() }
+        assertEquals(2, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
+    fun fencedDirectSendRestoresTextAndReadsBusySessionImmediately() = busyRefusal(receipt = true)
+
+    // A failure at prepare can return unavailable while history proves no effect.
+    @Test
+    fun fencedAtPrepareRestoresTextFromImmediateHistoryCheck() = busyRefusal(receipt = false)
+
+    @Test
+    fun busyRefusalKeepsANewerEdit() = busyRefusal(receipt = false, newer = true)
+
+    private fun busyRefusal(receipt: Boolean, newer: Boolean = false) {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.evidenceState = PhoneActionState.FENCED_NO_EFFECT
+        PhoneScreenFixture.returnSendRecord = receipt
+        PhoneScreenFixture.sendOutcome = PhoneControlOutcome.UNAVAILABLE
+        val store = openTextDraftSession(textDraftIntent())
+        val input = replyInput()
+        input.setText("keep this")
+        repeat(5) { drainBackground() }
+        makeSessionBusy()
+        PhoneScreenFixture.revision++
+        if (newer) PhoneScreenFixture.onEvidenceRead = {
+            PhoneScreenFixture.onEvidenceRead = null
+            activity.runOnUiThread { input.setText("newer edit") }
+        }
+        try {
+            submitTextAction { button(R.string.phone_send).performClick() }
+            repeat(6) { drainBackground() }
+        } finally {
+            PhoneScreenFixture.onEvidenceRead = null
+        }
+        assertEquals(if (newer) "newer edit" else "keep this", input.text.toString())
+        submittedCard("keep this")
+        assertEquals("running", activity.sessionScreen.sessionPage?.status)
+        assertTrue(visibleText("The Agent started working. Your message was not sent."))
+        openBusySendReview().cancel()
+        assertEquals(1, store.pending().size)
+        assertEquals(1, PhoneScreenFixture.sendCalls)
+    }
+
     @Test
     fun eachQueuedSendKeepsItsOwnExactCardAndOnlyItsCompletionClearsIt() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
@@ -6549,6 +6659,9 @@ class PhoneControlActivityTest {
         assertEquals("", input.text.toString())
         submittedCard("retain this instruction")
         assertTrue(input.visibility == View.VISIBLE)
+        assertFalse(button(R.string.phone_send).isEnabled)
+        assertTrue(hasText(R.string.phone_send_wait))
+        drainBackground()
         assertFalse(button(R.string.phone_send).isEnabled)
         assertTrue(hasText(R.string.phone_send_blocked_unknown))
         button(R.string.phone_send).performClick()

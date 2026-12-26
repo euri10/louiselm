@@ -1005,7 +1005,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         if (activity.busy) scheduleRefresh() else readSessions(interaction = false)
     }
 
-    fun readTarget(older: Boolean = false, interaction: Boolean = !restoringHistory, restart: Boolean = false) {
+    fun readTarget(older: Boolean = false, interaction: Boolean = !restoringHistory, restart: Boolean = false,
+        onRead: ((PhoneControlReply.SessionPage?) -> Unit)? = null) {
         val current = authority.period ?: return
         val requested = target ?: return
         fun stillViewingTarget() = target == requested && !sessionSelection.showingSelection &&
@@ -1097,6 +1098,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             }
         }, { outcome ->
             if (!activity.foreground || (!interaction && !stillViewingTarget())) return@task
+            onRead?.invoke(null)
             if (older && outcome == PhoneControlOutcome.STALE_SUBJECT) {
                 readTarget(interaction = false, restart = true)
             } else {
@@ -1104,7 +1106,10 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 if (outcome == PhoneControlOutcome.UNAVAILABLE) scheduleRefresh()
             }
         }, stale = {
-            if (activity.foreground && !activity.isDestroyed && !activity.isFinishing && stillViewingTarget()) scheduleRefresh()
+            if (activity.foreground && !activity.isDestroyed && !activity.isFinishing && stillViewingTarget()) {
+                onRead?.invoke(null)
+                scheduleRefresh()
+            }
         }, showBusy = interaction) { result, _ ->
             activity.busy = false
             if (!activity.foreground || (!interaction && !stillViewingTarget())) return@task
@@ -1188,6 +1193,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 lockedHistory = null
                 activity.restoreScrollAfterLayout()
             }
+            onRead?.invoke(page)
             stopControls.maybeDispatchReplacement(page)
             scheduleRefresh()
         }

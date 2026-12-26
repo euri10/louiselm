@@ -101,6 +101,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
         val prior = actionEvidence.toMap()
         val reviewed = reviewedFences.toSet()
         val cursor = reconciliationCursor
+        val checkingSend = composer.checkingOperation
         val selectedTarget = sessionScreen.target
         val viewedPage = sessionScreen.sessionPage.takeUnless { offline.showingOffline }
         val activeReplacement = stopControls.replacementOperationId
@@ -132,9 +133,9 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
             }
             val rotated = candidates.filter { cursor == null || it.operationId > cursor } +
                 candidates.filter { cursor != null && it.operationId <= cursor }
-            // Reserve one slot for the displayed pending setting; the rest still rotate fairly.
-            val selected = (listOfNotNull(candidates.firstOrNull { it.operationId == waitingSetting }) +
-                rotated.filter { it.operationId != waitingSetting }).take(RECONCILE_BATCH)
+            // Check the just-submitted instruction and displayed setting first. Rotate the rest.
+            val selected = rotated.sortedBy { it.operationId != checkingSend && it.operationId != waitingSetting }
+                .take(RECONCILE_BATCH)
             val records = mutableListOf<PhoneActionRecord>()
             var failure: PhoneControlOutcome? = null
             for (item in selected) {
@@ -362,6 +363,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     reviewedFences.retainAll(retained)
                     for (record in result.records) if (record.operationId in retained) actionEvidence[record.operationId] = record
                 }
+                if (checkingSend != null && checkingSend == composer.checkingOperation) composer.finishSendCheck()
                 sessionScreen.close.update()
                 if (result.records.any { it.action == 14 && prior[it.operationId]?.state != it.state }) {
                     sessionScreen.sessionsChanged()

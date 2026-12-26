@@ -27,7 +27,10 @@ internal val WORKING_SESSION_STATES = setOf("admitting", "preparing", "prompting
 private val ACCEPTED_SEND_STATES = setOf(PhoneActionState.ACCEPTED, PhoneActionState.QUEUED, PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)
 private val KNOWN_SEND_STATES = ACCEPTED_SEND_STATES + setOf(PhoneActionState.FENCED_NO_EFFECT, PhoneActionState.REMOVED, PhoneActionState.INTERRUPTED)
 
-internal data class PhoneSendChoices(val requiresChoice: Boolean, val ordinaryBlocked: Int?, val interruptionBlocked: Int?) {
+internal data class PhoneSendChoices(
+    val requiresChoice: Boolean, val ordinaryBlocked: Int?, val interruptionBlocked: Int?,
+    val awaitingPage: Boolean = false,
+) {
     val enabled: Boolean get() = ordinaryBlocked == null || requiresChoice && interruptionBlocked == null
 }
 
@@ -133,6 +136,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private var discardingDraft: Pair<String, PhoneControlTarget>? = null
     private var draftSaveNotice: Int? = null
     private var sendNotice: Int? = null
+    private var checkingSend: Pair<PendingPhoneAction, Long>? = null
+    val checkingOperation get() = checkingSend?.first?.operationId
 
     val draftEpoch: Long get() = draftGeneration.get()
     val mutationEpoch: Long get() = draftMutation.get()
@@ -498,7 +503,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val localMessage = sendNotice.takeIf { it == R.string.phone_draft_limit } ?: draftSaveNotice ?: savedLabel.takeIf {
             hasNextText && saved && !activity.busy && (reconciliation.reconciliationLoaded || !unlocked)
         }
-        val recovery = evidenceBlock != null
+        val recovery = evidenceBlock != null && evidenceBlock != R.string.phone_send_wait
         val reading = selected && unlocked && sessionScreen.sessionPage != null
         checkPreviousSendButton.visibility = if ((reading || showComposer) && recovery) View.VISIBLE else View.GONE
         checkPreviousSendButton.isEnabled = unlocked && !activity.busy && reconciliation.reconciliationLoaded
@@ -580,6 +585,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private fun previousSendBlockReason(related: List<PendingPhoneAction>): Int? {
         val states = related.map { reconciliation.evidence[it.operationId]?.state }
         return when {
+            checkingSend != null || activity.busy && untrackedSubmissions(related).isNotEmpty() -> R.string.phone_send_wait
             hasSendBlock() || untrackedSubmissions(related).isNotEmpty() || states.any { it == null || it == PhoneActionState.UNKNOWN } ||
                 uncertainReservationActions(related).isNotEmpty() ->
                 R.string.phone_send_blocked_unknown
@@ -680,7 +686,12 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val wrongTarget = draftTarget != null && destinationDraft != draftSource &&
             (draftTarget != sessionScreen.target || (onlineReceiver != null && draftReceiver != onlineReceiver))
         val working = page?.status in WORKING_SESSION_STATES
-        val busy = page != null && (working || stopControls.replacementPending)
+        // The signed revision predates this admission. It cannot identify the new turn.
+        val awaitingPage = page?.status == "ready" && related.any {
+            it.action == 3 && matchesSelectedSession(it) && it.expectedRevision >= page.revision &&
+                reconciliation.evidence[it.operationId]?.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.DISPATCHED)
+        }
+        val busy = page != null && (working || awaitingPage || stopControls.replacementPending)
         val liveTarget = sessionScreen.target != null &&
             (page?.status == "ready" || working) &&
             !offline.showingOffline && !actionHistory.showingActionHistory && !showingDrafts &&
@@ -723,7 +734,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         }
         val interrupt = common ?: if (busy && snapshot != null)
             stopControls.replacementBlockReason(page, draftSendText(snapshot)) else R.string.phone_stop_and_send_unavailable
-        return PhoneSendChoices(busy, ordinary, interrupt)
+        return PhoneSendChoices(busy, ordinary, interrupt, awaitingPage)
     }
 
     private fun submissionStatus(reference: PhoneSubmittedDraft, related: List<PendingPhoneAction>): Int {
@@ -771,6 +782,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 action?.action != 10 && record?.dispatchedEvidence?.isNotEmpty() == true -> R.string.phone_submission_sent_unknown
                 record?.acceptedEvidence?.isNotEmpty() == true -> if (action.action == 10) R.string.phone_submission_stop_unknown
                     else R.string.phone_submission_accepted_unknown
+                checkingSend?.first?.draft == reference || activity.busy && action == null -> R.string.phone_send_wait
                 else -> R.string.phone_submission_unknown
             }
         }
@@ -855,7 +867,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val empty = sendInput.text.isEmpty() && draftContexts[key].orEmpty().isEmpty()
         // A card shortcut must never open a group of affected instructions.
         val missing = related.singleOrNull()?.takeIf {
-            reconciliation.evidence[it.operationId] == null && untrackedSubmissions(related).isEmpty()
+            checkingSend == null && reconciliation.evidence[it.operationId] == null && untrackedSubmissions(related).isEmpty()
         }
         val card = missing?.draft?.let(submittedViews::get)
         if (card != null) {
@@ -1283,6 +1295,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         savedDrafts.clear()
         loadedRevisions.clear()
         blockedSends.clear()
+        checkingSend = null
         submissions.clear()
         clearSubmittedViews()
         failedDraftCleanup.clear()
@@ -1326,6 +1339,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         draftTarget = selected
         draftReceiver = receiver
         draftContextOffset = 0
+        checkingSend = null
         sendNotice = null
         changingDraft = true
         sendInput.setText(if (selected != null && receiver != null) drafts[receiver to selected].orEmpty() else "")
@@ -1426,6 +1440,10 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         }
         val review = PhoneSendReview(current, requested, page, snapshot, draftSendText(snapshot), mutationEpoch,
             sessionScreen.selectedSource, destinationDraft, choices)
+        if (choices.awaitingPage) {
+            refreshSendReview(review)
+            return
+        }
         if (choices.requiresChoice) {
             showBusySendReview(review)
             return
@@ -1438,6 +1456,37 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             return
         }
         chooseSend(review, interrupt = false)
+    }
+
+    /** A provisional review can only read. Never turn its tap into an idle Send. */
+    private fun refreshSendReview(review: PhoneSendReview) {
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            pad(16, 8)
+            addView(TextView(activity).apply { setText(R.string.phone_send_check_work) })
+            for (label in listOf(R.string.phone_send_add_to_queue, R.string.phone_stop_and_send)) {
+                addView(Button(activity).apply {
+                    setText(label)
+                    isEnabled = false
+                })
+            }
+        }
+        val waiting = AlertDialog.Builder(activity).setTitle(R.string.phone_send_busy_title)
+            .setView(content).setNegativeButton(android.R.string.cancel, null).create()
+        activity.showReview(waiting)
+        sessionScreen.readTarget(interaction = false) { page ->
+            if (!waiting.isShowing) return@readTarget
+            waiting.dismiss()
+            if (page == null) return@readTarget
+            val choices = sendChoices()
+            if (page.revision > review.page.revision && choices.requiresChoice && !choices.awaitingPage) {
+                val fresh = review.copy(page = page, choices = choices)
+                if (checkSendReview(fresh)) showBusySendReview(fresh)
+            } else {
+                noteSendOutcome(R.string.phone_send_review_changed)
+                activity.render()
+            }
+        }
     }
 
     private fun reviewTitle(review: PhoneSendReview): String {
@@ -1618,8 +1667,28 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 activity.showFailure(attempt.outcome)
                 return@actTask
             }
+            if (attempt.record == null || attempt.record.state == PhoneActionState.FENCED_NO_EFFECT) {
+                checkingSend = attempt.pending to (review.mutation + 1)
+                if (attempt.record != null) finishSendCheck()
+            }
             activity.render()
             reconciliation.scheduleReconciliation(0)
+        }
+    }
+
+    /** Only the first receipt check may put a refused Send back into an untouched box. */
+    fun finishSendCheck() {
+        val (pending, mutation) = checkingSend ?: return
+        checkingSend = null
+        if (!matchesSelectedSession(pending) ||
+            reconciliation.evidence[pending.operationId]?.state != PhoneActionState.FENCED_NO_EFFECT) return
+        if (mutationEpoch == mutation) pending.draft?.let(::putBackInBox)
+        sessionScreen.readTarget(interaction = false) { page ->
+            if (page == null || !matchesSelectedSession(pending)) return@readTarget
+            reconciliation.markReviewed(pending.operationId)
+            sendNotice = if (page.status in WORKING_SESSION_STATES) R.string.phone_send_busy_refusal
+                else R.string.phone_submission_fenced
+            activity.render()
         }
     }
 }

@@ -160,6 +160,8 @@
     <string name="phone_send_invalid">Enter valid text and selected context totaling at most 4095 UTF-8 bytes.</string>
     <string name="phone_send_review_title">Review what will be sent to %1$s\nController: %2$s\nSession: %3$s</string>
     <string name="phone_send_review_changed">Review again. The Session or your instruction changed.</string>
+    <string name="phone_send_check_work">Checking current work…</string>
+    <string name="phone_send_busy_refusal">The Agent started working. Your message was not sent.</string>
     <string name="phone_send_busy_title">Review instruction</string>
     <string name="phone_send_busy_context_title">Review instruction and context</string>
     <string name="phone_send_review_turn">Current turn: %1$s</string>

@@ -364,6 +364,13 @@ An ordinary append can still be available with an interruption in progress.
 If neither can act, Send is disabled with the reason above it. Plain **Stop
 Session** remains separate.
 
+If the phone still shows the page from before your last Send, the review
+checks the current work first. Neither choice can act during that check.
+If the Agent has finished, review the box and tap **Send** again.
+If the computer confirms that a Send cannot run, the phone checks the Session
+and puts the text back in an untouched box. A newer edit stays in place.
+The previous instruction keeps its own copy. Nothing is sent again automatically.
+
 The choice is the confirmation; closing the review does nothing, and a changed
 Session, turn, queue or instruction requires a new review. Opening the review
 does not ask for a fingerprint. The selected action opens an Act period only
