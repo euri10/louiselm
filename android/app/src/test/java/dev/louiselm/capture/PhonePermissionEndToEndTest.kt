@@ -60,8 +60,8 @@ class PhonePermissionEndToEndTest {
             it.isShown && it.text.toString() == label && it.contentDescription == "Offered choice: $label"
         }
         fun requestVisible() = views(activity.window.decorView).filterIsInstance<TextView>().any {
-            it.isShown && it.text.toString() == "Edit mock file" &&
-                it.contentDescription == "Current permission request: Edit mock file"
+            it.isShown && it.text.toString() == "Run tests" &&
+                it.contentDescription == "Current permission request: Run tests"
         }
         fun canTap(label: String) = views(activity.window.decorView).filterIsInstance<Button>().any {
             it.isShown && it.isEnabled && (it.text.contains(label) || it.contentDescription?.contains(label) == true)
@@ -76,6 +76,15 @@ class PhonePermissionEndToEndTest {
             repeat(3) { drain() }
             repeat(8) { drain() }
             assertTrue(requestVisible())
+            val facts = sharedFacts().getJSONObject("permission")
+            assertTrue(visible("Command\n" + facts.getString("command")))
+            assertTrue(visible("Reason\n" + facts.getString("reason")))
+            assertTrue(visible("session-1 (Permission)"))
+            button("Session menu").performClick()
+            button("Details and settings").performClick()
+            assertTrue(visible("Context used 42% · 84,000 of 200,000 tokens"))
+            assertTrue(visible("Account limits\nUnsupported"))
+            activity.closeMenu()
             assertTrue(choice("Allow once"))
             assertTrue(choice("Reject"))
             assertFalse(canTap("Offered choice:"))

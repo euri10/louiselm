@@ -8,14 +8,13 @@ local Louise = require("louiselm")
 local agent = {
   provider = "test-service",
   command = nvim.v.progpath,
-  env = { LOUISELM_MOCK_MODE = "permission" },
   args = {
     "--headless",
     "--noplugin",
     "-u",
     root .. "/tests/mock/init.lua",
     "-c",
-    "lua require('louiselm.dev.mock_agent').run()",
+    "luafile " .. nvim.fn.fnameescape(root .. "/tests/fixtures/phone_permission_agent.lua"),
   },
 }
 assert(Louise.setup({

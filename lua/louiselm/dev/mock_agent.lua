@@ -11,6 +11,7 @@
 ---@field replay_reasoning? string Reasoning text replayed as an `agent_thought_chunk` notification before the `session/load` response, modeling an agent whose session history includes thinking blocks.
 ---@field available_commands? table[] Commands advertised via `available_commands_update` right after the session is created or loaded.
 ---@field recording_probe? string Test-only SQLite path. Reply with committed turn IDs visible when the prompt arrives.
+---@field permission? table Synthetic permission parameters, excluding the mock Session ID.
 ---@field prompt_updates? table[] Ordered session/update notifications at prompt dispatch.
 ---@field replay_updates? table[] Ordered session/load updates from a captured structural fixture.
 ---@field usage? table Completed-turn ACP usage returned with each prompt result.
@@ -315,18 +316,22 @@ local function handle_message(message, state, options, interaction)
       request.params.toolCallId = "mock-interaction-" .. state.pending_request
       write_message(request)
     elseif options.mode == "permission" then
-      write_permission_request(state.pending_request, {
-        sessionId = prompt.session_id,
-        toolCall = {
-          kind = "edit",
-          title = "Edit mock file",
-          rawInput = { path = "mock.txt", diff = "--- a/mock.txt\n+++ b/mock.txt\n@@ -1 +1 @@\n-old\n+new\n" },
-        },
-        options = {
-          { optionId = "allow-once", kind = "allow_once", name = "Allow once" },
-          { optionId = "reject", kind = "reject", name = "Reject" },
-        },
-      })
+      local permission = options.permission
+        or {
+          toolCall = {
+            kind = "edit",
+            title = "Edit mock file",
+            rawInput = { path = "mock.txt", diff = "--- a/mock.txt\n+++ b/mock.txt\n@@ -1 +1 @@\n-old\n+new\n" },
+          },
+          options = {
+            { optionId = "allow-once", kind = "allow_once", name = "Allow once" },
+            { optionId = "reject", kind = "reject", name = "Reject" },
+          },
+        }
+      write_permission_request(
+        state.pending_request,
+        nvim.tbl_extend("force", permission, { sessionId = prompt.session_id })
+      )
     elseif options.mode ~= "hold" then
       local response = configured_response(options)
       if options.recording_probe ~= nil then
@@ -422,6 +427,7 @@ function M.run(options)
     replay_reasoning = replay_reasoning,
     available_commands = available_commands,
     recording_probe = options.recording_probe or nvim.env.LOUISELM_MOCK_RECORDING_PROBE,
+    permission = options.permission,
     prompt_updates = options.prompt_updates,
     replay_updates = options.replay_updates,
     usage = options.usage,
