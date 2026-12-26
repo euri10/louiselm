@@ -31,6 +31,50 @@ local function new_buffer(options)
   return owner
 end
 
+T["line breaks at the end of a message never widen the gap before the next block"] =
+  MiniTest.new_set({ parametrize = { { false }, { true } } })
+T["line breaks at the end of a message never widen the gap before the next block"]["live and in replay"] = function(
+  replay
+)
+  local owner = new_buffer()
+  local function render(type, data)
+    owner:render({ type = type, session_id = "buffer-test", data = data }, replay)
+  end
+  local first = nvim.api.nvim_buf_line_count(owner.buffer)
+  render("chunk", { text = "\none" })
+  render("chunk", { text = "\n" })
+  render("chunk", { text = "\n" })
+  render("chunk", { text = "two\n\n" })
+  render("tool_call_started", { toolCallId = "a", title = "First", status = "completed" })
+  render("chunk", { text = "three" })
+  render("chunk", { text = "\n\n" })
+  render("thought_chunk", { text = "plan" })
+  render("chunk", { text = "four\n\n\n" })
+  local rows = {}
+  for index, line in ipairs(buffer_lines(owner.buffer)) do
+    if index >= first then
+      rows[#rows + 1] = line:find("First", 1, true) and "<tool>" or line
+    end
+  end
+  MiniTest.expect.equality(rows, {
+    "",
+    "one",
+    "",
+    "two",
+    "",
+    "<tool>",
+    "",
+    "three",
+    "",
+    "[thinking]",
+    "plan",
+    "",
+    "four",
+    "",
+    "> ",
+  })
+end
+
 T["tool labels use the latest known status during replay"] = function()
   local facts =
     nvim.json.decode(table.concat(nvim.fn.readfile("android/app/src/test/resources/phone-session-facts.json"), "\n"))

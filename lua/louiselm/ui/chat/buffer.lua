@@ -20,6 +20,7 @@ local nvim = vim
 ---@field package prompt_namespace integer Extmark namespace for the prompt boundary.
 ---@field package transcript_tail integer? Zero-based last rendered transcript line.
 ---@field package response_tail integer? Zero-based last streamed response line.
+---@field package pending_breaks string? Line breaks at the end of the streamed response, written only when more text follows.
 ---@field package response_started boolean Whether the assistant has rendered response text for this turn.
 ---@field package pending_terminal_completion? string Text from a terminal completion tool, flushed at turn end or immediately if it arrives after turn end.
 ---@field package turn_prose string Assistant chunk text rendered during the current turn; suppresses a terminal-completion echo only when that exact text was already shown.
@@ -966,6 +967,15 @@ function Buffer:render(event, replay_active, continuing_prompt)
     view.turn_prose = view.turn_prose .. text
     close_tool_fold_run(view)
     close_thought_fold_run(view)
+    -- An Agent can end a message with line breaks before a tool call. Hold
+    -- them until more text follows, or they widen the separator below.
+    text = (view.response_started and view.pending_breaks or "") .. text
+    local body = text:gsub("\n+$", "")
+    view.pending_breaks = text:sub(#body + 1)
+    if body == "" then
+      return
+    end
+    text = body
     if not view.response_started then
       local lines = nvim.split(text, "\n", { plain = true })
       local insertion_line = view.response_tail
