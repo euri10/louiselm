@@ -5124,6 +5124,8 @@ class PhoneControlActivityTest {
         openWorkspaceTool(activity.getString(R.string.phone_action_history))
         repeat(5) { drainBackground() }
         val root = activity.window.decorView
+        assertFalse(visibleLabels(root).any { it.contains("12".repeat(16)) })
+        shownButtonText("Details").performClick()
         assertTrue(visibleLabels(root).any { it.contains("12".repeat(16)) })
         screenOff()
         assertFalse(visibleLabels(root).any { it.contains("12".repeat(16)) })
@@ -5146,6 +5148,8 @@ class PhoneControlActivityTest {
         assertEquals(copy, recentCopy())
         assertEquals(reads, PhoneScreenFixture.sessionReadTargets.size)
         assertEquals(2, PhoneScreenFixture.actionHistoryReads)
+        assertFalse(visibleLabels(activity.window.decorView).any { it.contains("12".repeat(16)) })
+        shownButtonText("Details").performClick()
         assertTrue(visibleLabels(activity.window.decorView).any { it.contains("12".repeat(16)) })
         shownButtonText("Sessions").performClick()
         repeat(5) { drainBackground() }
