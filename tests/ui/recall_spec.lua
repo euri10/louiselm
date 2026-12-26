@@ -42,20 +42,50 @@ local function page(rows, state)
   return { schema_version = 1, generation = 1, mode = "keyword", coverage = { state = state or "indexed" }, rows = rows }
 end
 
-local function hit(n)
+local function hit(n, session, snippet)
+  local id = "acp:" .. (session or "demo")
   return {
-    session_id = "acp:demo",
-    event_id = "acp:demo:" .. n,
+    session_id = id,
+    event_id = id .. ":" .. n,
     agent = "mock",
     project = "/demo",
     time_ms = 1767323045000,
-    snippet = "find violet",
+    snippet = snippet or "find violet",
   }
 end
 
--- Replay the CLI boundary for the Lua-only verifier. With LOUISELM_TEST_RECALL
--- the layout/selection case runs against the real, isolated .2 proxy fixture.
-local function fixture(real, fail_load)
+-- Recall keeps one winner per Session. Reuse the synthetic proxy's connection,
+-- prompt and end-turn frames, with shorter matching messages ranking first.
+local function proxy(root, messages, last)
+  local sample = "usage-cli/transcript/tests/proxy/"
+  local connection = nvim.fn.readfile(sample .. "connections/example.jsonl")
+  local log = nvim.fn.readfile(sample .. "sessions/demo/log.jsonl")
+  local function session(id, bodies)
+    local dir = root .. "/sessions/" .. id
+    assert(nvim.fn.mkdir(dir, "p", 448) == 1)
+    local binding = nvim.json.decode(connection[#connection])
+    binding.session_id, binding.payload.sessionId = id, id
+    connection[#connection] = nvim.json.encode(binding)
+    assert(nvim.fn.writefile(connection, root .. "/connections/" .. id .. ".jsonl") == 0)
+    local prompt, reply = nvim.json.decode(log[2]), nvim.json.decode(log[#log])
+    prompt.session_id, prompt.payload.params.sessionId, reply.session_id = id, id, id
+    local rows = {}
+    for i, body in ipairs(bodies) do
+      prompt.payload.id, reply.payload.id = i + 2, i + 2
+      prompt.payload.params.prompt[1].text = body
+      rows[#rows + 1] = nvim.json.encode(prompt)
+      rows[#rows + 1] = nvim.json.encode(reply)
+    end
+    assert(nvim.fn.writefile(rows, dir .. "/log.jsonl") == 0)
+  end
+  assert(nvim.fn.mkdir(root .. "/connections", "p", 448) == 1)
+  session("first", { "find violet" })
+  session("demo", messages)
+  session("last", { last })
+end
+
+-- With LOUISELM_TEST_RECALL the layout/selection case runs the isolated CLI.
+local function fixture(layout, fail_load)
   local root, path, width = nvim.fn.tempname(), nvim.env.PATH, nvim.o.columns
   local original = api.nvim_get_current_buf()
   assert(nvim.fn.mkdir(root, "p", 448) == 1)
@@ -74,13 +104,21 @@ local function fixture(real, fail_load)
   end
   local bin = root .. "/louiselm-recall"
   local script = { "#!/bin/sh", 'cd "$(dirname "$0")" || exit 3', 'echo "$*" >> calls' }
-  if real and nvim.env.LOUISELM_TEST_RECALL then
+  local messages = { "find violet", "look", "list", "violet", "report", "violet found" }
+  local last = "another longer message about violet"
+  if layout then
+    messages = { "find violet in the list", "look", "list", "choose this violet", "report", "violet found in report" }
+    -- The default show page holds 20 events.
+    for i = 7, 20 do
+      messages[i] = "follow up " .. i
+    end
+    messages[21] = "end of transcript"
+  end
+  if layout and nvim.env.LOUISELM_TEST_RECALL then
     local executable = nvim.env.LOUISELM_TEST_RECALL
+    proxy(root .. "/proxy", messages, last)
     local result = nvim
-      .system(
-        { executable, "index", "--source", "acp=usage-cli/transcript/tests/proxy" },
-        { clear_env = true, env = { HOME = root } }
-      )
+      .system({ executable, "index", "--source", "acp=" .. root .. "/proxy" }, { clear_env = true, env = { HOME = root } })
       :wait()
     assert(result.code == 0, result.stderr)
     script[#script + 1] = 'exec env -i HOME="$PWD" ' .. nvim.fn.shellescape(executable) .. ' "$@"'
@@ -104,12 +142,20 @@ local function fixture(real, fail_load)
       *) exit 2 ;;
     esac]]
     nvim.list_extend(script, nvim.split(responses, "\n"))
-    save("search", page({ hit(1), hit(4), hit(6) }))
+    if layout then
+      save("search", page({ hit(1, "first"), hit(4, "demo", messages[4]), hit(1, "last", last) }))
+      save(
+        "acp:first:1",
+        page({ { session_id = "acp:first", event_id = "acp:first:1", kind = "user", text = "find violet" } })
+      )
+    else
+      save("search", page({ hit(1), hit(4), hit(6) }))
+    end
     local fallback = page({ hit(1) })
     fallback.fallback = "model_unavailable"
     save("fallback", fallback)
     local events = {}
-    for i, body in ipairs({ "find violet", "look", "list", "violet", "report", "violet found" }) do
+    for i, body in ipairs(messages) do
       events[i] = { session_id = "acp:demo", event_id = hit(i).event_id, kind = "user", text = body }
     end
     save("acp:demo:1", page(nvim.list_slice(events, 1, 3)))
@@ -117,7 +163,7 @@ local function fixture(real, fail_load)
     local first = page(nvim.list_slice(events, 1, 3))
     first.next_cursor = "second"
     save("session", first)
-    save("next", page(nvim.list_slice(events, 4, 6)))
+    save("next", page(nvim.list_slice(events, 4)))
   end
   assert(nvim.fn.writefile(script, bin) == 0)
   assert(nvim.fn.setfperm(bin, "rwx------") == 1)
@@ -185,6 +231,10 @@ T["native search debounces edits, reflows and reads a selected event across page
   assert(#marks == 1 and marks[1][2] == 2 and marks[1][4].hl_group == "Visual")
   key("<CR>")
   await("transcript", "violet found")
+  await("transcript", "find violet in the list")
+  local calls_after_enter = initial_calls()
+  assert(calls_after_enter[4]:match("^show session acp:demo ") and calls_after_enter[5]:find("--cursor", 1, true))
+  await("transcript", "end of transcript")
   assert(nvim.bo.readonly and not nvim.bo.modifiable and not nvim.bo.swapfile)
   assert(api.nvim_get_current_line():find("violet") and not api.nvim_get_current_line():find("found"))
   assert(not pane("search"))
