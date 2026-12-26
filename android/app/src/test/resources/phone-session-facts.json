@@ -1,0 +1,13 @@
+{
+  "context": {"used":84000,"size":200000,"percent":42,"stale":false},
+  "limits": {"status":"fresh","summary":"5 hours · 32% left · resets in 1h 20m"},
+  "permission": {
+    "kind":"command",
+    "title":"Run tests",
+    "command":"[\"sh\",\"-c\",\"printf 'two words' && echo \\\"done\\\"\\nmake test\"]",
+    "reason":"Check the changes before committing.",
+    "options":["Allow once","Reject"],
+    "incomplete":false
+  },
+  "tools":{"pending":"Pending","in_progress":"Running","completed":"Completed","failed":"Failed","cancelled":"Cancelled","unknown":"Unknown"}
+}
