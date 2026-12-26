@@ -24,6 +24,11 @@ for _, mode in ipairs({ "stop", "eof", "kill" }) do
   T["recording controller releases its mock and inherited lock on " .. mode] = function()
     exercise("phone_voice_headless.lua", mode)
   end
+  for _, name in ipairs({ "interaction", "settings", "permission" }) do
+    T[name .. " controller releases its mocks and inherited lock on " .. mode] = function()
+      exercise("phone_" .. name .. "_headless.lua", mode)
+    end
+  end
 end
 
 return T

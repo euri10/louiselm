@@ -18,6 +18,9 @@ local agent = {
     root .. "/tests/mock/init.lua",
     "-c",
     "lua require('louiselm.dev.mock_agent').run()",
+    -- ChildGuard can kill the controller. Quit when the mock returns on EOF.
+    "-c",
+    "qa!",
   },
 }
 assert(Louise.setup({
@@ -88,5 +91,6 @@ end))
 input:close()
 chat:dispose()
 decisions:dispose()
-assert(api:dispose())
+nvim.opt.runtimepath:append(root .. "/tests")
+require("phone_fixture")(api)
 nvim.cmd("qa!")

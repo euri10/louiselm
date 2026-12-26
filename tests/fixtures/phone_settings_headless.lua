@@ -76,6 +76,9 @@ local function definition(advertised, mode)
       "lua require('louiselm.dev.mock_agent').run("
         .. nvim.inspect({ config_options = advertised, mode = mode })
         .. ")",
+      -- ChildGuard can kill the controller. Quit when the mock returns on EOF.
+      "-c",
+      "qa!",
     },
   }
 end
@@ -339,5 +342,6 @@ if desktop_timer ~= nil then
   desktop_timer:close()
 end
 chat:dispose()
-assert(api:dispose())
+nvim.opt.runtimepath:append(root .. "/tests")
+require("phone_fixture")(api)
 nvim.cmd("qa!")
