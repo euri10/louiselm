@@ -10277,7 +10277,7 @@ class PhoneControlActivityTest {
         )
         openRotationSession()
         shownButtonText("1 tool").performClick()
-        shownButtonText("Fetch · Completed").performClick()
+        shownButtonText("✓ Fetch · Completed").performClick()
         assertTrue(visibleLabels(activity.conversation).any { it.contains("**literal**") })
         agentMessage("Keep this and that").single()
         replyInput().setText("review")
@@ -10350,6 +10350,39 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w320dp-h640dp-port-xhdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun deniedAndFailedToolsRemainDistinctAtDoubleTextSize() {
+        RuntimeEnvironment.setFontScale(2f)
+        val data = requireNotNull(javaClass.getResource("/phone-tool-denied.json")).readText()
+        val page = factsPage().put("entries", org.json.JSONArray().put(org.json.JSONObject(data)))
+        val denied = (parsePhoneControlReply(page.toString().toByteArray()) as PhoneControlReply.SessionPage).entries.single()
+        PhoneScreenFixture.latest = listOf(denied,
+            PhoneControlEntry.Tool(2, "f", "Build", "failed", "", false),
+            PhoneControlEntry.Tool(3, "c", "Test", "cancelled", "", false),
+            PhoneControlEntry.Tool(4, "s", "Read", "completed", "", false))
+        openRotationSession()
+        val group = shownButtonText("4 tools · 1 failed · 1 denied")
+        assertEquals("Show 4 tools · 1 failed · 1 denied", group.contentDescription)
+        group.performClick()
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        root.measure(View.MeasureSpec.makeMeasureSpec(root.dp(320), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(root.dp(640), View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+        fun checkRow(icon: String, title: String, colour: Int) {
+            val row = shownButtonText("$icon $title")
+            assertEquals(colour, row.currentTextColor)
+            assertEquals("Show $title", row.contentDescription)
+            assertEquals(row.length(), row.layout.getLineEnd(row.lineCount - 1))
+            assertTrue(row.layout.height <= row.height - row.compoundPaddingTop - row.compoundPaddingBottom)
+        }
+        checkRow("⊘", "Run command · Denied · Permission rule", CardColour.YELLOW.ink)
+        checkRow("✗", "Build · Failed", CardColour.RED.ink)
+        checkRow("■", "Test · Cancelled", android.graphics.Color.BLACK or MUTED)
+        checkRow("✓", "Read · Completed", CardColour.GREEN.ink)
+    }
+
+    @Test
     fun sharedToolLabelsAreReadableInsideAFailedGroup() {
         val tools = sharedFacts().getJSONObject("tools")
         val statuses = tools.keys().asSequence().toList()
@@ -10360,7 +10393,13 @@ class PhoneControlActivityTest {
         views(activity.conversation).filterIsInstance<Button>().single { it.text.startsWith("6 tools · 1 failed") }.performClick()
         statuses.forEachIndexed { index, status ->
             val title = "Action $index · " + tools.getString(status)
-            assertEquals("Show $title", shownButtonText(title).contentDescription)
+            val symbol = when (status) {
+                "failed" -> "✗ "
+                "completed" -> "✓ "
+                "cancelled" -> "■ "
+                else -> ""
+            }
+            assertEquals("Show $title", shownButtonText(symbol + title).contentDescription)
         }
     }
 
@@ -10380,7 +10419,7 @@ class PhoneControlActivityTest {
         assertEquals("Show 2 tools · 1 failed", group.contentDescription)
         group.performClick()
         assertFalse(visibleText("No map"))
-        shownButtonText("Read map · Failed").performClick()
+        shownButtonText("✗ Read map · Failed").performClick()
         assertTrue(shownText("No map").isTextSelectable)
         group.performClick()
         assertFalse(visibleText("No map"))
@@ -10417,7 +10456,7 @@ class PhoneControlActivityTest {
         assertFalse(visibleText(thought))
         thinking.performClick()
         group.performClick()
-        shownButtonText("Trail 0 · Completed").performClick()
+        shownButtonText("✓ Trail 0 · Completed").performClick()
         layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
         fun top(view: View): Int {
             view.getDrawingRect(bounds)

@@ -982,7 +982,7 @@ class PhoneOfflineScreenTest {
         fun tap(label: String) = views(activity.window.decorView).filterIsInstance<Button>()
             .single { it.isShown && it.text.toString() == label }.performClick()
         tap("1 tool")
-        tap("tool · Completed")
+        tap("✓ tool · Completed")
         assertTrue(contains("result"))
         assertTrue(contains("plan text"))
     }

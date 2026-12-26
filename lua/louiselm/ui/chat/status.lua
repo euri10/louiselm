@@ -41,16 +41,23 @@ end
 
 ---@param result louiselm.session.ToolResult
 ---@param content? unknown
+---@return string?
+function M.tool_reason(result, content)
+  if result.outcome == "completed" and result.exit_code == 0 then
+    return nil
+  end
+  if result.outcome == "denied" then
+    return explanation(content) or REASONS[result.reason]
+  end
+  return result.exit_code and "Exit " .. result.exit_code or REASONS[result.reason]
+end
+
+---@param result louiselm.session.ToolResult
+---@param content? unknown
 ---@return string label
 function M.tool_label(result, content)
   local label = result.outcome == "denied" and "Denied" or TOOL_LABELS[result.outcome]
-  local reason = result.exit_code and "Exit " .. result.exit_code or REASONS[result.reason]
-  if result.outcome == "denied" then
-    reason = explanation(content) or reason
-  end
-  if result.outcome == "completed" and result.exit_code == 0 then
-    return label
-  end
+  local reason = M.tool_reason(result, content)
   return label .. (reason and " · " .. reason or "")
 end
 

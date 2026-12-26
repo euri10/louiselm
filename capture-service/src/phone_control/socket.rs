@@ -734,6 +734,10 @@ enum ReadEntry {
         id: String,
         title: String,
         status: String,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        outcome: Option<String>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        reason: Option<String>,
         content: String,
         truncated: bool,
     },
@@ -793,6 +797,8 @@ impl ReadEntry {
                 id,
                 title,
                 status,
+                outcome,
+                reason,
                 content,
                 ..
             } => (
@@ -800,6 +806,16 @@ impl ReadEntry {
                 valid_string(id)
                     && valid_string(title)
                     && valid_string(content)
+                    && match (outcome.as_deref(), reason.as_deref()) {
+                        (None, None) => true,
+                        (Some("denied"), Some(text)) => {
+                            status == "failed"
+                                && !text.trim().is_empty()
+                                && text.chars().count() <= 73
+                                && !text.chars().any(char::is_control)
+                        }
+                        _ => false,
+                    }
                     && matches!(
                         status.as_str(),
                         "pending"
@@ -3218,6 +3234,43 @@ mod tests {
             super::validate_read_response(&serde_json::to_vec(&stale).unwrap(), &request),
             Err(super::Refusal::Unavailable)
         );
+    }
+
+    #[test]
+    fn denial_requires_both_a_failed_status_and_a_short_reason() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../android/app/src/test/resources/phone-tool-denied.json"
+        ))
+        .unwrap();
+        let valid = |value| {
+            serde_json::from_value::<super::ReadEntry>(value)
+                .is_ok_and(|entry| entry.valid_sequence() == Some(1))
+        };
+        assert!(valid(fixture.clone()));
+        for (field, value) in [
+            ("status", json!("completed")),
+            ("status", json!("denied")),
+            ("outcome", json!("unknown")),
+            ("outcome", Value::Null),
+            ("reason", Value::Null),
+            ("reason", json!("  ")),
+            ("reason", json!("two\nlines")),
+            ("reason", json!("a".repeat(74))),
+        ] {
+            let mut bad = fixture.clone();
+            bad[field] = value;
+            assert!(!valid(bad));
+        }
+        for field in ["outcome", "reason"] {
+            let mut bad = fixture.clone();
+            bad.as_object_mut().unwrap().remove(field);
+            assert!(!valid(bad));
+        }
+        let mut old = fixture;
+        old.as_object_mut()
+            .unwrap()
+            .retain(|key, _| !matches!(key.as_str(), "outcome" | "reason"));
+        assert!(valid(old));
     }
 
     #[test]

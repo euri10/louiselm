@@ -81,6 +81,26 @@ class PhoneControlReplyTest {
     }
 
     @Test
+    fun deniedToolSurvivesSavingAndRejectsContradictoryOrUnknownFacts() {
+        val data = requireNotNull(javaClass.getResource("/phone-tool-denied.json")).readText()
+        fun page(tool: org.json.JSONObject) = parse(factsPage().put("entries", org.json.JSONArray().put(tool)).toString())
+        val tool = org.json.JSONObject(data)
+        val live = page(tool) as PhoneControlReply.SessionPage
+        val copy = encodePhoneOfflinePage(live)
+        val saved = org.json.JSONObject(copy.toString(Charsets.UTF_8)).getJSONArray("entries").getJSONObject(0)
+        assertEquals("denied", saved.getString("outcome"))
+        assertEquals("Permission rule", saved.getString("reason"))
+        assertEquals(live.offlineCopy(), parsePhoneOfflinePage(copy))
+        for ((key, value) in listOf("status" to "completed", "outcome" to "unknown", "outcome" to null,
+            "reason" to null, "reason" to " ", "reason" to "x\ny", "reason" to "x".repeat(74))) {
+            assertTrue(page(org.json.JSONObject(data).put(key, value)) is PhoneControlReply.Failure)
+        }
+        tool.remove("outcome")
+        tool.remove("reason")
+        assertTrue(page(tool) is PhoneControlReply.SessionPage)
+    }
+
+    @Test
     fun sessionPagesAcceptClosedEntriesAndRejectAmbiguousContent() {
         val page = """{"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"ready","entries":[{"kind":"message","seq":1,"role":"assistant","text":"hello","truncated":false},{"kind":"question","seq":2,"request_id":"q","question":"choose","options":[{"label":"yes","description":"","preview":""}],"mode":"default","multi_select":false,"truncated":false}],"next_before":0,"complete":false,"source":{"replay":"unverified","archive":"unavailable","redaction":"present","missing":true,"truncated":false}}"""
         val parsed = parse(page)

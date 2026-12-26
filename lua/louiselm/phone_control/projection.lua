@@ -395,7 +395,7 @@ local function tool_fields(self, value, names)
   return text, truncated or shortened
 end
 
-local function tool(self, data)
+local function tool(self, data, result)
   local id = data.toolCallId or data.tool_call_id
   if type(id) ~= "string" or id == "" then
     self.omitted = true
@@ -425,6 +425,11 @@ local function tool(self, data)
   end
   if data.status ~= nil then
     entry.status = Status.tool_status(data.status)
+    entry.outcome, entry.reason = nil, nil
+    if entry.status == "failed" and result and result.outcome == "denied" and result.executed == false then
+      entry.outcome = "denied"
+      entry.reason = Status.tool_reason(result, data.content)
+    end
     if entry.status == "unknown" then
       self.omitted = true
     end
@@ -567,7 +572,7 @@ function Projection:record(event)
       self.omitted = true
     end
   elseif event.type == "tool_call_started" or event.type == "tool_call_finished" then
-    tool(self, data)
+    tool(self, data, event.tool_result)
   elseif event.type == "interaction_requested" then
     interaction(self, data)
   else

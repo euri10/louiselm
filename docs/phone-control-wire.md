@@ -1262,6 +1262,13 @@ Every `Entry` contains exactly the fields of one variant:
   log, list preview or draft selection.
 - `{kind:"tool",seq:integer,id:string,title:string,status:string,content:string,truncated:boolean}`;
   status is `pending`, `in_progress`, `completed`, `failed`, `cancelled`, or `unknown`.
+  A failed call the Session confirmed never ran because it was denied carries
+  two additional fields together, `outcome:"denied"` and `reason:string`.
+  The reason is the shared short explanation, at most 73 Unicode scalar
+  values including any ellipsis, nonblank with no control characters.
+  Other statuses, nulls, a lone field and unknown outcomes are invalid.
+  Without both fields a legacy call keeps its status. The phone never infers
+  a denial from title, exit code or output. A newer status replaces the outcome.
   When a prompt ends cancelled, the Session marks its remaining open tools
   `cancelled`. Final tool updates received before the answer take precedence.
 - `{kind:"question",seq:integer,request_id:string,question:string,options:[Option],mode:string,multi_select:boolean,truncated:boolean}`.

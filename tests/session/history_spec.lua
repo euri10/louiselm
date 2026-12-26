@@ -251,6 +251,33 @@ T["reports withheld, missing and oversized content without copying raw tool data
   MiniTest.expect.equality(kinds.tool, true)
   MiniTest.expect.equality(kinds.question, true)
 
+  local denied =
+    nvim.json.decode(table.concat(nvim.fn.readfile("android/app/src/test/resources/phone-tool-denied.json")))
+  session.emitter:emit({
+    type = "tool_call_started",
+    session_id = session:inspect().id,
+    data = { toolCallId = denied.id, title = denied.title, status = "pending" },
+  })
+  session.emitter:emit({
+    type = "tool_call_finished",
+    session_id = session:inspect().id,
+    data = { toolCallId = denied.id, status = "failed" },
+    tool_result = { outcome = "denied", reason = "permission_rule", executed = false },
+  })
+  for _ = 1, 2 do
+    local phone
+    session.history:read({ before = 0, limit = 50, revision = 0 }, function(result, err)
+      assert(err == nil, err)
+      phone = result
+    end, true)
+    assert(nvim.wait(6000, function()
+      return phone ~= nil
+    end))
+    local entry = phone.entries[#phone.entries]
+    denied.seq = entry.seq
+    MiniTest.expect.equality(entry, denied)
+  end
+
   for index = 1, 10 do
     session.emitter:emit({
       type = "prompt_dispatched",

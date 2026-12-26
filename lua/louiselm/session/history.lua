@@ -295,6 +295,7 @@ local function entry_for(item, sequence, phone)
       or (raw.status == "completed" and output == nil and raw.content == nil)
     event = {
       type = "tool_call_started",
+      tool_result = phone and entry.tool_result or nil,
       data = {
         toolCallId = entry.id,
         title = raw.title,

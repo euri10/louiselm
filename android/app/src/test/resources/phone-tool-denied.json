@@ -1,0 +1,11 @@
+{
+  "kind": "tool",
+  "seq": 1,
+  "id": "request-1",
+  "title": "Run command",
+  "status": "failed",
+  "outcome": "denied",
+  "reason": "Permission rule",
+  "content": "",
+  "truncated": false
+}

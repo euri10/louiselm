@@ -337,6 +337,33 @@ T["projects only sent conversation and closed interaction fields"] = function()
   MiniTest.expect.equality(nvim.inspect(page):find("hidden", 1, true), nil)
 end
 
+T["only a shared refusal changes a failed tool and a later status clears it"] = function()
+  local projection = Projection.new(function()
+    return "ready"
+  end)
+  local expected =
+    nvim.json.decode(table.concat(nvim.fn.readfile("android/app/src/test/resources/phone-tool-denied.json")))
+  local data = { toolCallId = expected.id, title = expected.title, status = "failed" }
+  local function tool()
+    return assert(projection:page(0, 10, 0)).entries[1]
+  end
+  projection:record({ type = "tool_call_finished", data = data })
+  assert(tool().status == "failed" and tool().outcome == nil)
+  local result = { outcome = "denied", reason = "permission_rule", executed = false }
+  projection:record({ type = "tool_call_finished", data = data, tool_result = result })
+  MiniTest.expect.equality(tool(), expected)
+  projection:record({ type = "tool_call_started", data = { toolCallId = expected.id, title = "Updated" } })
+  assert(tool().reason == expected.reason)
+  data.content = { { type = "content", content = { type = "text", text = "Unsafe path.\n" .. string.rep("x", 130) } } }
+  projection:record({ type = "tool_call_finished", data = data, tool_result = result })
+  MiniTest.expect.equality(tool().reason, "Unsafe path. " .. string.rep("x", 59) .. "…")
+  for _, status in ipairs({ "cancelled", "completed", "in_progress", "failed" }) do
+    data.status = status
+    projection:record({ type = "tool_call_finished", data = data })
+    assert(tool().status == status and tool().outcome == nil and tool().reason == nil)
+  end
+end
+
 T["projects supported tool input and output without dumping raw objects"] = function()
   local projection = Projection.new(function()
     return "ready"

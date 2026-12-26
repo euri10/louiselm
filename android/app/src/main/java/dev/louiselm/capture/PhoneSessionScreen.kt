@@ -513,13 +513,16 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             else -> R.string.phone_tool_unknown
         }
         val name = tool.title.ifBlank { activity.getString(R.string.phone_tool) }
-        return activity.getString(R.string.phone_tool_status, name, activity.getString(status))
+        val label = tool.denialReason?.let { activity.getString(R.string.phone_tool_denied, it) } ?: activity.getString(status)
+        return activity.getString(R.string.phone_tool_status, name, label)
     }
 
     private fun groupTitle(tools: List<PhoneControlEntry.Tool>): String {
         var title = activity.resources.getQuantityString(R.plurals.phone_tool_count, tools.size, tools.size)
-        val failed = tools.count { it.status == "failed" }
+        val failed = tools.count { it.status == "failed" && it.denialReason == null }
+        val denied = tools.count { it.denialReason != null }
         if (failed > 0) title = activity.resources.getQuantityString(R.plurals.phone_tools_failed, failed, title, failed)
+        if (denied > 0) title = activity.getString(R.string.phone_tools_denied, title, denied)
         for (tool in tools) {
             if (tool.status == "in_progress" || tool.status == "pending") {
                 val status = if (tool.status == "pending") R.string.phone_tool_pending else R.string.phone_tool_running
@@ -606,13 +609,26 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             }
         }
         fun output(parent: LinearLayout, entry: PhoneControlEntry, title: String, text: String) {
-            parent.disclosure(title, entry.seq in rows, { open ->
+            val toggle = parent.disclosure(title, entry.seq in rows, { open ->
                 if (open) rows.add(entry.seq) else rows.remove(entry.seq)
             }) { details ->
                 line(text, details).tag = ConversationRow(entry.seq, content = true)
                 if (entry.truncated) line(activity.getString(R.string.phone_truncated), details)
                 if (entry is PhoneControlEntry.Tool) contextButton(entry)?.let { details.addView(it) }
-            }.tag = ConversationRow(entry.seq)
+            }
+            toggle.tag = ConversationRow(entry.seq)
+            if (entry is PhoneControlEntry.Tool) {
+                val (symbol, ink) = when {
+                    entry.denialReason != null -> "⊘" to CardColour.YELLOW.ink
+                    entry.status == "failed" -> "✗" to CardColour.RED.ink
+                    entry.status == "completed" -> "✓" to CardColour.GREEN.ink
+                    entry.status == "cancelled" -> "■" to (Color.BLACK or MUTED)
+                    else -> return
+                }
+                // The disclosure already speaks the full title without reading the glyph.
+                toggle.text = activity.getString(R.string.phone_tool_icon, symbol, title)
+                toggle.setTextColor(ink)
+            }
         }
         if (prompt != null) {
             addMessage(body, page, prompt, source, contextButton(prompt), live).tag = ConversationRow(prompt.seq)

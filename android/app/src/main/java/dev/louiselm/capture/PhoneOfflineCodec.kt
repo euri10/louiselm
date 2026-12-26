@@ -18,6 +18,7 @@ internal fun encodePhoneOfflinePage(page: PhoneControlReply.SessionPage): ByteAr
             is PhoneControlEntry.Message -> item.put("kind", "message").put("role", entry.role).put("text", entry.text)
             is PhoneControlEntry.Tool -> item.put("kind", "tool").put("id", entry.id).put("title", entry.title)
                 .put("status", entry.status).put("content", entry.content)
+                .put("outcome", entry.denialReason?.let { "denied" }).put("reason", entry.denialReason)
             is PhoneControlEntry.Question -> {
                 val options = JSONArray()
                 for (option in entry.options) options.put(JSONObject().put("label", option.label)
