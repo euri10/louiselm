@@ -383,6 +383,34 @@ class MainActivityTest {
     @Test
     @Config(shadows = [UpdatePairingKey::class, SetupReceiverFixture::class, CameraFixture::class],
         instrumentedPackages = ["dev.louiselm.capture"])
+    fun freshScanRequiresProtectedConfirmationAndUsesOnlyTheScannedPin() {
+        settleSetup()
+        val old = File(activity.cacheDir, "pairing-qr/pairing.jpg")
+        check(requireNotNull(old.parentFile).mkdirs())
+        old.writeText("retired camera output")
+        shadowOf(activity).grantPermissions(Manifest.permission.CAMERA)
+        button(R.string.home_setup).performClick()
+        button(R.string.pair_receiver).performClick()
+        settleSetup()
+        assertTrue(CameraFixture.running)
+        assertNull(shadowOf(activity).nextStartedActivityForResult)
+        assertNull(PairingStore(activity).load())
+        CameraFixture.frame(listOf(offer()))
+        settleSetup()
+        assertTrue(shown("Pair with this laptop?"))
+        assertTrue(activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+        assertNull(PairingStore(activity).load())
+        views(activity.setup.panel).filterIsInstance<Button>().single { it.isShown && it.text == "Pair phone" }.performClick()
+        settleSetup()
+        val paired = requireNotNull(PairingStore(activity).load())
+        assertEquals("https://laptop.example:7391", paired.receiverUrl)
+        assertEquals("ab".repeat(32), paired.receiverIdentitySha256)
+        assertTrue(shown("Step 2 of 4"))
+    }
+
+    @Test
+    @Config(shadows = [UpdatePairingKey::class, SetupReceiverFixture::class, CameraFixture::class],
+        instrumentedPackages = ["dev.louiselm.capture"])
     fun forgottenPhoneStartsAtPairingAndKeepsItsNotes() {
         SetupReceiverFixture.reply = "unknown_pairing"
         SetupReceiverFixture.uploaded.clear()
