@@ -354,7 +354,8 @@ impl PairingRegistry {
             ));
         }
         self.with_state(true, |state| {
-            let token = secret();
+            // Uppercase hex fits QR alphanumeric segments without changing entropy.
+            let token = secret().to_ascii_uppercase();
             let expires_at_ms = now_ms.saturating_add(ttl_ms);
             state.pending.retain(|offer| offer.expires_at_ms > now_ms);
             state.pending.push(PendingOffer {
