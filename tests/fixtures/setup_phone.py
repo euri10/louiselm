@@ -36,6 +36,8 @@ if command == "pair":
     sys.exit()
 if command == "project-offer":
     path = values("path")[0]
+    if (folder / "unsupported-review").exists():
+        sys.exit(2)
     offered = folder / "offered"
     review = ("11" if offered.exists() else "22") * 32
     confirm = values("confirm")
@@ -50,6 +52,8 @@ if command == "project-offer":
         choices = []
     if (folder / "foreign-review").exists():
         path += "/child"
+    if (folder / "invalid-review").exists():
+        choices[0]["review"] = "bad"
     print(json.dumps(dict(v=1, type="project_offer", path=path, confirmed=confirm[0] if confirm else "", choices=choices)))
     sys.exit()
 if command == "project-roots":

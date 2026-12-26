@@ -357,4 +357,20 @@ T["foreign project review cannot reach confirmation"] = function()
   assert(n.fn.count(n.fn.readfile(dir .. "/calls"), "project-offer") == 1)
 end
 
+T["unsupported and malformed project reviews never submit"] = function()
+  local dir = open()
+  see("Pocket")
+  press("<Esc>")
+  for index, name in ipairs({ "unsupported-review", "invalid-review" }) do
+    local marker = dir .. "/" .. name
+    n.fn.writefile({}, marker)
+    n.cmd("LouiselmPhoneProject")
+    see("Cannot review this project")
+    press("<CR><Esc>")
+    assert(n.fn.count(n.fn.readfile(dir .. "/calls"), "project-offer") == index)
+    assert(n.fn.filereadable(dir .. "/offered") == 0)
+    n.fn.delete(marker)
+  end
+end
+
 return T
