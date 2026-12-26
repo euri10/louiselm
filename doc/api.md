@@ -219,6 +219,16 @@ fun(path?: string, error_message?: string)
 - `identity_from_handle: fun(handle: string):string?, string?, (louiselm.session.Session)?` -- Resolve LOUISELM_SESSION_HANDLE when the caller exposes no ACP id.
 - `new: fun(definitions: unknown, default_skills_policy?: unknown, options?: louiselm.session.ApiOptions):(louiselm.session.Api)?, louiselm.agent.ConfigError[]` -- Create a headless session API.
 
+### louiselm.session.EditablePrompt
+
+- `cursor_id: string` -- Opaque ACP position
+- `index: integer` -- First transcript entry to remove
+- `revision: integer` -- History reviewed by the operator
+- `subject: string` -- Session incarnation
+- `text: string` -- Visible prompt without newly staged material
+- `total: integer` -- Prompt count before the cut
+- `turn: integer` -- One-based prompt number
+
 ### louiselm.session.ResumePermissionMode
 
 - `description: string?` -- Agent-advertised summary of the replacement permissions.
@@ -357,11 +367,13 @@ string|table
 - `classifier_clock: (louiselm.routing.ClassifierClock)?` -- Monotonic deadline source.
 - `client: (louiselm.acp.Client)?` -- ACP client.
 - `codex_turn_failed: boolean?` -- Active prompt received systemError before its terminal response.
+- `cursors: louiselm.session.Cursors`
 - `custom_name: string?` -- Explicit name supplied during this live Session, taking precedence over a pending restore.
 - `definition: louiselm.agent.Definition` -- Agent process definition.
 - `disposal_callbacks: fun(disposed: boolean, error_message?: string, release_unfenced?: fun():boolean, string?)[]?` -- In-flight Disposal observers.
 - `disposal_local_failure: string?` -- A prior local shutdown failure cannot be hidden by a retry.
 - `dispose: fun(self: louiselm.session.Session, reason?: string, callback?: fun(disposed: boolean, error_message?: string, release_unfenced?: fun():boolean, string?)):boolean, string?`
+- `editable_prompts: fun(self: louiselm.session.Session):louiselm.session.EditablePrompt[]`
 - `emitter: louiselm.session.EventEmitter` -- Event subscribers.
 - `enqueue: fun(self: louiselm.session.Session, prompt: string|table, callback: fun(id?: string, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]):boolean, string?`
 - `helper_revision: integer?` -- Approved main choices to recheck at classifier transport.

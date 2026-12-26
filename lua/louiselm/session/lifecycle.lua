@@ -6,6 +6,7 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 local PhoneInteractionPayload = require("louiselm.phone_control.interaction_payload")
 local Permission = require("louiselm.permission")
 local Events = require("louiselm.session.events")
+local Rewind = require("louiselm.session.rewind")
 local Transcript = require("louiselm.session.transcript")
 local History = require("louiselm.session.history")
 local Validation = require("louiselm.session.validation")
@@ -21,6 +22,15 @@ local Mcp = require("louiselm.mcp")
 
 ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
 local nvim = vim
+
+---@class louiselm.session.EditablePrompt
+---@field subject string Session incarnation
+---@field revision integer History reviewed by the operator
+---@field cursor_id string Opaque ACP position
+---@field index integer First transcript entry to remove
+---@field turn integer One-based prompt number
+---@field total integer Prompt count before the cut
+---@field text string Visible prompt without newly staged material
 
 ---@class louiselm.session.ResumePermissionMode
 ---@field id string Opaque Agent-advertised replacement mode identifier.
@@ -123,6 +133,8 @@ local nvim = vim
 ---@field recent louiselm.routing.Recent Bounded local classifier context.
 ---@field classifier_clock? louiselm.routing.ClassifierClock Monotonic deadline source.
 ---@field helper_revision? integer Approved main choices to recheck at classifier transport.
+---@field cursors louiselm.session.Cursors
+---@field editable_prompts fun(self: louiselm.session.Session): louiselm.session.EditablePrompt[]
 ---@field transcript louiselm.session.Transcript Conversation owned for this Session's lifetime.
 ---@field history louiselm.session.History Bounded projection of this Session's owned conversation.
 ---@field client louiselm.acp.Client? ACP client.
@@ -1012,6 +1024,9 @@ local function handle_notification(self, message)
   if self.load_session_id ~= nil and self.state.status == "starting" then
     self.start_progress = self.start_progress + 1
     if update_type == "user_message_chunk" then
+      if self.replay_user_open and self.cursors.replay and self.cursors.replay ~= update.messageId then
+        self.transcript.break_text, self.replay_user_open = true, false
+      end
       if not self.replay_user_open then
         self.transcript_turn = self.transcript_turn + 1
         self.replay_user_open = true
@@ -1023,7 +1038,9 @@ local function handle_notification(self, message)
   if is_agent_progress and clear_session_failure(self) then
     emit(self, "state_changed", { status = self.state.status, activity = self.state.activity })
   end
-  if update_type == "agent_message_chunk" then
+  if update_type == "cursor_update" then
+    Rewind.update(self, update)
+  elseif update_type == "agent_message_chunk" then
     emit(self, "chunk", update)
   elseif update_type == "user_message_chunk" then
     -- A few Agents echo the live prompt as a user message. The local client
@@ -2026,6 +2043,7 @@ function M.new(owner, id, agent_name, definition, options, ready_callback, load_
       embedded_context = false,
     },
     emitter = Events.new(),
+    cursors = { positions = {}, seen = {} },
     transcript = Transcript.new(),
     rejected_tools = {},
     recent = { turns = {} },
@@ -2061,6 +2079,7 @@ function M.new(owner, id, agent_name, definition, options, ready_callback, load_
     if assistant_index and session.answering_id then
       session.answering_index = assistant_index
     end
+    Rewind.observe(session, event)
     Classifier.observe(session, event)
     session.history:record(event)
     if session.queue ~= nil then
@@ -2215,6 +2234,12 @@ function Session:attention_stop_verified()
     return false
   end
   return true
+end
+
+---List prompts with an explicit same-Session rewind grant. Empty when unavailable.
+---@return louiselm.session.EditablePrompt[]
+function Session:editable_prompts()
+  return Rewind.prompts(self)
 end
 
 ---Inspect the submitted instructions owned by this exact Session.
