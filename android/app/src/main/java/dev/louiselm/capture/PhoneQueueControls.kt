@@ -25,11 +25,19 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
     private val voice get() = activity.voice
 
     private lateinit var queueEditButton: Button
+    private lateinit var stopResult: LinearLayout
+    private var lastTurn: String? = null
     fun dismissEditDialog() = activity.textDrafts.dismissDialog()
 
     fun clearEdit() = dismissEditDialog()
 
     fun addQueueRecovery(add: (View) -> Unit) {
+        stopResult = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            pad(16, 0)
+            visibility = View.GONE
+        }
+        activity.sendDock.addView(stopResult)
         queueEditButton = Button(activity).apply {
             setText(R.string.phone_queue_recover)
             setOnClickListener { activity.textDrafts.recoverQueue() }
@@ -42,7 +50,18 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
             activity.textDrafts.hasQueueEdits) View.VISIBLE else View.GONE
     }
 
+    fun renderStopResult(live: Boolean) {
+        if (sessionScreen.sessionPage == null) {
+            lastTurn = null
+            stopResult.removeAllViews()
+        }
+        stopResult.visibility = if (live && stopResult.childCount > 0) View.VISIBLE else View.GONE
+    }
+
     fun addQueue(page: PhoneControlReply.SessionPage) {
+        stopResult.removeAllViews()
+        stopResult.visibility = View.GONE
+        if (page.stopTurnId != null) lastTurn = page.stopTurnId
         val queue = page.queue ?: return
         val density = activity.resources.displayMetrics.density
         val spacing = (8 * density).roundToInt()
@@ -98,7 +117,22 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
         heading(section, activity.getString(R.string.phone_queue_heading))
         line(section, activity.getString(R.string.phone_queue_pending)).apply { tag = R.string.phone_queue_pending; visibility = View.GONE }
         if (queue.uncertain) line(section, activity.getString(R.string.phone_queue_uncertain))
-        queue.stop?.let { stop -> line(section, activity.getString(R.string.phone_stop_outcome, queueCancellation(stop.status))) }
+        // The owner retains an older Stop even after other work has begun.
+        val waiting = queue.paused && queue.entries.isNotEmpty()
+        val stopped = queue.stop?.status == "acknowledged" && page.status == "ready" &&
+            page.stopTurnId == null && queue.replacement == null && queue.active == null &&
+            (queue.stop.targetTurnId == lastTurn || lastTurn == null && waiting)
+        if (stopped) {
+            stopResult.visibility = View.VISIBLE
+            val message = if (waiting) R.string.phone_stopped_waiting else R.string.phone_stopped
+            heading(stopResult, activity.getString(message), 16f).apply {
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                gravity = Gravity.CENTER
+                pad(0, 6)
+            }
+        } else queue.stop?.let { stop ->
+            line(section, activity.getString(R.string.phone_stop_outcome, queueCancellation(stop.status)))
+        }
         queue.active?.let { active ->
             val row = block()
             heading(row, activity.getString(R.string.phone_queue_active, queueState(active.status)), 16f)
@@ -107,7 +141,8 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
         val queueTarget = sessionScreen.target
         if (queue.paused) {
             heading(section, activity.getString(R.string.phone_queue_paused), 16f).setPadding(0, spacing, 0, 0)
-            if (page.operateSessions && queueTarget != null) section.addView(Button(activity).apply {
+            val parent = if (stopped && waiting) stopResult else section
+            if (page.operateSessions && queueTarget != null) parent.addView(Button(activity).apply {
                 isAllCaps = false
                 text = activity.getString(R.string.phone_queue_continue)
                 pill(outline = true)
@@ -228,6 +263,7 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
             if (view is ViewGroup) for (index in 0 until view.childCount) update(view.getChildAt(index))
         }
         update(section)
+        update(stopResult)
     }
 
     private fun mutateQueue(action: Int, requested: PhoneControlTarget, revision: Long,

@@ -436,6 +436,11 @@
     <string name="phone_queue_active">Active · %1$s</string>
     <string name="phone_queue_replacement">Stop and send replacement · %1$s</string>
     <string name="phone_queue_cancellation">Target cancellation: %1$s</string>
+    <string name="phone_stop_work">Stop</string>
+    <string name="phone_stop_work_description">Stop current work</string>
+    <string name="phone_send_choices">Send offers Add to queue or Stop current work.</string>
+    <string name="phone_stopped">The Agent stopped.</string>
+    <string name="phone_stopped_waiting">The Agent stopped. Messages are waiting.</string>
     <string name="phone_stop">Stop Session</string>
     <string name="phone_stop_and_send">Stop current work and do this next</string>
     <string name="phone_stop_and_send_pending">The earlier stop-and-send is still in progress.</string>

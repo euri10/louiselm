@@ -252,7 +252,6 @@ open class PhoneControlActivity : Activity() {
             addView(bar)
             addView(page, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(setup.panel, LinearLayout.LayoutParams(-1, 0, 1f))
-            addView(sessionDock)
             addView(sendDock)
             addView(capture.footer)
         }
@@ -491,6 +490,7 @@ open class PhoneControlActivity : Activity() {
         reconciliation.cancelPoll()
         conversation.visibility = View.GONE
         clearSessionLayout()
+        sendDock.visibility = View.GONE
         actionHistory.renderPreviousSend(unlocked = false)
         composer.hideComposerControls()
         answers.hideAnswerStatus()
@@ -897,6 +897,7 @@ open class PhoneControlActivity : Activity() {
         sessionMenuButton.visibility = if (live) View.VISIBLE else View.GONE
         sessionDock.visibility = if (live && !sessionScreen.replying) View.VISIBLE else View.GONE
         sendDock.visibility = workspaceContent.visibility
+        queueControls.renderStopResult(live)
         if (!live) clearSessionLayout()
         body.gravity = when {
             sessionSelection.showingSelection -> body.gravity

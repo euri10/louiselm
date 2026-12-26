@@ -20,6 +20,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
@@ -4655,8 +4656,9 @@ class PhoneControlActivityTest {
         val siblings = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }.toList()
         assertFalse(send.isEnabled)
         assertFalse(send.createAccessibilityNodeInfo().isEnabled)
-        assertSame(label, siblings[siblings.indexOf(send) - 1])
-        assertSame(check, siblings[siblings.indexOf(send) - 2])
+        val start = if (visibleText("Stop")) shownButtonText("Stop") else send
+        assertSame(label, siblings[siblings.indexOf(start) - 1])
+        assertSame(check, siblings[siblings.indexOf(start) - 2])
         assertTrue(check.createAccessibilityNodeInfo().isClickable)
         assertEquals(reason, label.createAccessibilityNodeInfo().text.toString())
     }
@@ -6404,7 +6406,10 @@ class PhoneControlActivityTest {
         val send = button(R.string.phone_send)
         assertFalse(send.isEnabled)
         val controls = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }.toList()
-        val reason = controls[controls.indexOf(send) - 1]
+        val stop = shownButtonText("Stop")
+        assertSame(stop, controls[controls.indexOf(send) - 1])
+        assertTrue(stop.isEnabled)
+        val reason = controls[controls.indexOf(stop) - 1]
         assertTrue(reason.isShown && reason.text.toString().contains("20 waiting instructions"))
         assertTrue(reason.text.toString().contains("The earlier stop-and-send is still in progress."))
         assertTrue(button(R.string.phone_stop).isEnabled)
@@ -6460,6 +6465,122 @@ class PhoneControlActivityTest {
         val page = requireNotNull(activity.sessionScreen.sessionPage)
         assertEquals(PhoneScreenFixture.revision, page.revision)
         assertEquals(PhoneScreenFixture.latest, page.entries)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h860dp-port-night-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun visibleStopOnSessionAndBesideSend() {
+        openBusyFixture()
+        activity.savedPicture("session", bottom = true)
+        val visible = visibleText("Stop")
+        replyInput().setText("Review the next change.")
+        repeat(5) { drainBackground() }
+        activity.savedPicture("composer", bottom = true)
+        assertTrue(visible)
+        assertTrue(visibleText("Stop"))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w320dp-h640dp-port-night-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun visibleStopKeepsSendStillAboveKeyboardAtDoubleTextSize() {
+        RuntimeEnvironment.setFontScale(2f)
+        openBusyFixture()
+        replyInput().setText("Review this.")
+        repeat(5) { drainBackground() }
+        activity.savedPicture("composer", bottom = true)
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        fun layout() {
+            root.dispatchApplyWindowInsets(WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.ime(), android.graphics.Insets.of(0, 0, 0, 280)).build())
+            root.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY))
+            root.layout(0, 0, 320, 640)
+        }
+        fun bounds(view: View) = Rect().apply {
+            view.getDrawingRect(this)
+            root.offsetDescendantRectToMyCoords(view, this)
+        }
+        layout()
+        val send = shownButtonText("Send")
+        val stop = shownButtonText("Stop")
+        val hint = shownText("Send offers Add to queue or Stop current work.")
+        assertEquals("Stop current work", stop.createAccessibilityNodeInfo().contentDescription)
+        assertTrue(stop.createAccessibilityNodeInfo().isClickable)
+        val before = bounds(send)
+        assertTrue(before.top >= bounds(hint).bottom && before.bottom <= 360)
+        assertTrue(bounds(stop).right < before.left && bounds(stop).height() >= 48)
+        assertTrue(stop.lineCount == 1 && send.lineCount == 1)
+        assertTrue(activity.scroll.height > 0)
+        val order = visibleLabels(activity.sendDock)
+        assertTrue(order.indexOf(hint.text.toString()) < order.indexOf("Stop") && order.indexOf("Stop") < order.indexOf("Send"))
+        PhoneScreenFixture.sessionStatus = "ready"
+        PhoneScreenFixture.stopTurnId = null
+        PhoneScreenFixture.sessionQueue = null
+        refreshWritingSession()
+        layout()
+        assertFalse(visibleText("Stop"))
+        assertFalse(hint.isShown)
+        assertEquals(before, bounds(send))
+        RuntimeEnvironment.setFontScale(1f)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h860dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun visibleStopUsesConfirmationAndOnlyAnnouncesAcknowledgedCancellation() {
+        val store = openBusyFixture()
+        val turn = requireNotNull(PhoneScreenFixture.stopTurnId)
+        val queue = requireNotNull(PhoneScreenFixture.sessionQueue)
+        shownButtonText("Stop").performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertEquals(activity.getString(R.string.phone_stop_review), dialog.findViewById<TextView>(android.R.id.message).text)
+        refreshWritingSession()
+        PhoneScreenFixture.evidenceState = PhoneActionState.ACCEPTED
+        submitTextAction { dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
+        assertEquals(turn, PhoneScreenFixture.stoppedTurnId)
+        assertEquals(1L, store.pending().single().expectedRevision)
+        assertFalse(shownButtonText("Stop").isEnabled)
+        assertEquals(activity.getString(R.string.phone_stop_requested), shownButtonText("Stop").stateDescription)
+        assertFalse(visibleText("The Agent stopped."))
+        PhoneScreenFixture.sessionStatus = "ready"
+        PhoneScreenFixture.stopTurnId = null
+        PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
+        PhoneScreenFixture.sessionQueue = queue.copy(revision = 2, paused = true, active = null,
+            stop = PhoneQueueStop(turn, "acknowledged"))
+        refreshWritingSession()
+        assertFalse(visibleText("Stop"))
+        val notice = shownText("The Agent stopped. Messages are waiting.")
+        assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, notice.accessibilityLiveRegion)
+        assertSame(notice.parent, shownButtonText("Continue queue").parent)
+        activity.savedPicture("waiting", bottom = true)
+        assertEquals(0, PhoneScreenFixture.queueCalls)
+        PhoneScreenFixture.sessionQueue = PhoneScreenFixture.sessionQueue?.copy(revision = 3, paused = false, entries = emptyList())
+        refreshWritingSession()
+        assertTrue(visibleText("The Agent stopped."))
+        assertFalse(visibleText("Continue queue"))
+        activity.savedPicture("stopped", bottom = true)
+        PhoneScreenFixture.sessionQueue = PhoneScreenFixture.sessionQueue?.copy(revision = 4, stop = PhoneQueueStop(turn, "completed"))
+        refreshWritingSession()
+        assertFalse(visibleText("The Agent stopped."))
+    }
+
+    @Test
+    fun visibleStopRejectsANewTurnAndDisappearsForReadOnly() {
+        val store = openBusyFixture()
+        replyInput()
+        shownButtonText("Stop").performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        PhoneScreenFixture.stopTurnId = "fe".repeat(16)
+        refreshWritingSession()
+        submitTextAction { dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
+        assertEquals(0, PhoneScreenFixture.stopCalls + PhoneScreenFixture.prompts)
+        assertTrue(store.pendingForAdmission().isEmpty())
+        PhoneScreenFixture.operateSessions = false
+        refreshWritingSession()
+        assertFalse(visibleText("Stop"))
+        assertFalse(visibleText("Send"))
     }
 
     @Test

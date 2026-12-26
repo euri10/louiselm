@@ -66,6 +66,7 @@ private object VoiceScreenFixture {
     var voiceSubmissions = 0
     var voiceCancellations = 0
     var voiceRetries = 0
+    var workingTurn: String? = null
     var sessionReads = 0
     var backgroundReads = 0
 }
@@ -159,7 +160,9 @@ class VoiceScreenClient {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         VoiceScreenFixture.sessionReads++
         return PhoneControlResult.Value(PhoneControlReply.SessionPage(target.controllerId, target.subjectId, "99".repeat(16), 1,
-            "ready", emptyList(), 0, true, PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false), operateSessions = true))
+            if (VoiceScreenFixture.workingTurn == null) "ready" else "running", emptyList(), 0, true,
+            PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false),
+            stopTurnId = VoiceScreenFixture.workingTurn, operateSessions = true))
     }
 
     @Implementation(methodName = "listControllers")
@@ -231,6 +234,7 @@ class PhoneVoiceActivityTest {
 
     @Before fun setup() {
         val app = RuntimeEnvironment.getApplication()
+        VoiceScreenFixture.workingTurn = null
         VoiceScreenFixture.sends = 0
         VoiceScreenFixture.authentications = 0
         VoiceScreenFixture.refusal = PhoneControlOutcome.UNAVAILABLE
@@ -316,6 +320,29 @@ class PhoneVoiceActivityTest {
             assertEquals(VoiceScreenFixture.browsedTarget, activity.sessionScreen.target)
         }
         RuntimeEnvironment.setFontScale(1f)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h860dp-port-night-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun recordingKeepsAgentStopSeparateFromVoiceStop() {
+        VoiceScreenFixture.workingTurn = "ab".repeat(16)
+        screen.close()
+        drain()
+        create()
+        activity.pendingActionsStore = PendingPhoneActionStore(activity, { null })
+        activity.reconciliation.scheduleReconciliation(0)
+        drain()
+        button("Record voice instruction").performClick()
+        drain()
+        activity.savedPicture("recording", bottom = true)
+        assertEquals("Stop current work", button("Stop").contentDescription)
+        assertTrue(button("Stop").isEnabled)
+        button("Stop").performClick()
+        ShadowAlertDialog.getLatestAlertDialog().cancel()
+        assertTrue(activity.voice.recording)
+        assertTrue(button("Stop voice recording").isEnabled)
+        assertEquals(0, VoiceScreenFixture.sends)
     }
 
     @Test fun stopSavesTheExactSessionWithoutSending() {

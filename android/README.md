@@ -290,9 +290,14 @@ copy and older or truncated messages leave it unread. Permission requests
 stay pending. The phone checks with Neovim for the updated state, including
 when a receipt reply is lost. Reading in Neovim updates the next fresh list.
 
-Open the three-dot **Session menu** for **Details and settings**, **Keep offline** and,
-when available, **Stop Session**. Confirm Stop to request cancellation.
-Changes already made stay in place. Details shows the controller and Session IDs,
+While the Agent works, tap **Stop** beside **Reply** or **Send** and confirm.
+Changes already made stay in place. When the Agent confirms cancellation,
+the phone says **The Agent stopped.** If messages are waiting, tap **Continue
+queue** beside that notice to resume them.
+
+The three-dot **Session menu** also offers **Stop Session**. Use it to stop
+a pending replacement even after the original turn ends. The menu includes
+**Keep offline** and **Details and settings**. Details shows the controller and Session IDs,
 queue and archive availability, voice routing and copy guidance. A gap in
 the conversation still appears inline.
 Rotating the phone silently reopens the same authorized live Session and
@@ -350,8 +355,9 @@ is tracked in `louiselm-qbr.12.22`.
 
 The Session composer offers one **Send**. When the Session is idle, Send works
 normally, with a review if there is selected context or a chosen destination.
-While the Agent is working or an earlier interruption is being handled, Send
-opens a single review with the typed instruction. Each choice has one short
+While the Agent works, a hint above **Send** names both choices. Send opens
+one review with the typed instruction. The same review opens while an earlier
+interruption is being handled. Each choice has one short
 line. **Add to queue** goes behind current work and
 earlier instructions. **Stop current work and do this next** pauses waiting
 work until **Continue queue** and keeps changes already made. Only the new
@@ -361,8 +367,7 @@ in the same place. Open **Details** for the exact target, current work, turn
 IDs, selected context and the full effects of each choice. The reserved
 interruption can still be available with 20 ordinary instructions waiting.
 An ordinary append can still be available with an interruption in progress.
-If neither can act, Send is disabled with the reason above it. Plain **Stop
-Session** remains separate.
+If neither can act, Send is disabled with the reason above it. Plain **Stop** leaves your text in the box.
 
 If the phone still shows the page from before your last Send, the review
 checks the current work first. Neither choice can act during that check.

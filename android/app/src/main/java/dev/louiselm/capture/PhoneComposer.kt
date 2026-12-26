@@ -85,6 +85,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     val inlineVoice get() = !showingDrafts && !offline.showingOffline && submittedViews.isEmpty() && sendInput.isShown
     private lateinit var sendInput: EditText
     private lateinit var sendButton: Button
+    private lateinit var choiceHint: TextView
     private lateinit var submittedPanel: LinearLayout
     private lateinit var replacementStatus: TextView
     private lateinit var draftStatus: TextView
@@ -356,9 +357,15 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             setOnClickListener { sendPrompt() }
         }
         sendButton.pill()
-        activity.sendDock.addView(sendButton, LinearLayout.LayoutParams(-1, -2).apply {
-            setMargins(spacing, spacing / 2, spacing, spacing)
-        })
+        choiceHint = TextView(activity).apply {
+            label(15, ink = MUTED)
+            gravity = android.view.Gravity.CENTER
+            pad(16, 4)
+            setText(R.string.phone_send_choices)
+            visibility = View.GONE
+        }
+        activity.sendDock.addView(choiceHint)
+        stopControls.addDock(sendButton)
         draftDiscardButton = Button(activity).apply {
             setText(R.string.phone_draft_discard)
             pill(outline = true)
@@ -540,6 +547,9 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         if (draftStatus.text.toString() != localText) draftStatus.text = localText
         sendStatus.visibility = if ((showComposer || reading && recovery) && blockText.isNotEmpty()) View.VISIBLE else View.GONE
         if (sendStatus.text.toString() != blockText) sendStatus.text = blockText
+        choiceHint.visibility = if (showComposer && !local && choices.requiresChoice &&
+            (choices.enabled || choices.ordinaryBlocked == R.string.phone_send_empty ||
+                choices.ordinaryBlocked == R.string.phone_draft_saving)) View.VISIBLE else View.GONE
         sendButton.isEnabled = showComposer && choices.enabled
         if (showingDrafts && selectedDraft != null) {
             sendButton.visibility = View.GONE

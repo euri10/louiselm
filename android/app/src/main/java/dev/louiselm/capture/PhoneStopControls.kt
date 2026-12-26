@@ -2,6 +2,8 @@ package dev.louiselm.capture
 
 import android.app.AlertDialog
 import android.os.SystemClock
+import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -27,6 +29,9 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
     private val sessionSelection get() = activity.sessionSelection
     private val voice get() = activity.voice
 
+    private lateinit var row: LinearLayout
+    private lateinit var stop: Button
+    private lateinit var send: Button
     private var stopCard: PhoneStopCard? = null
     private var replacementFlight: PhoneReplacementFlight? = null
 
@@ -40,6 +45,28 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
 
     fun clearStopCard() {
         stopCard = null
+    }
+
+    /** Reply, Answer and Send occupy the same space to the right of Stop. */
+    fun addDock(sendButton: Button) {
+        send = sendButton
+        stop = Button(activity).apply {
+            setText(R.string.phone_stop_work)
+            contentDescription = activity.getString(R.string.phone_stop_work_description)
+            pill(outline = true)
+            minHeight = dp(58)
+            setOnClickListener {
+                if (isShown && isEnabled) stopCard?.let(::reviewStop)
+            }
+        }
+        row = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            pad(16, 8, 16, 16)
+            addView(stop, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(12) })
+            addView(activity.sessionDock, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(send, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        activity.sendDock.addView(row)
     }
 
     fun addStopCard(page: PhoneControlReply.SessionPage, menu: LinearLayout) {
@@ -81,7 +108,7 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
             voice.showingVoice || sessionScreen.target != target ||
             (!sameTurn && !sameVeto) ||
             authority.period?.isActive(SystemClock.elapsedRealtime()) != true) return R.string.phone_stop_and_send_unavailable
-        if (!authority.canRequestSessionActions) return R.string.phone_unsupported
+        if (!page.operateSessions || !authority.canRequestSessionActions) return R.string.phone_unsupported
         if (!reconciliation.reconciliationLoaded || !reconciliation.answerStorageAvailable) return R.string.phone_send_wait
         val digest = stopDigest(turnId)
         for (action in relatedStops()) {
@@ -99,16 +126,28 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
         stopBlockReason(card.target, card.revision, card.turnId) == null
 
     fun updateStopControl() {
-        val card = stopCard ?: return
-        card.button.isEnabled = stopAvailable(card)
-        val related = relatedStops()
-        card.status.setText(when {
-            related.any { reconciliation.evidence[it.operationId]?.state !in
-                setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED, PhoneActionState.FENCED_NO_EFFECT) } -> R.string.phone_stop_unknown
-            related.any { it.payloadHash == stopDigest(card.turnId) &&
-                reconciliation.evidence[it.operationId]?.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED) } -> R.string.phone_stop_requested
-            else -> R.string.phone_stop_ready
-        })
+        val page = sessionScreen.sessionPage
+        val live = page != null && page.operateSessions && !offline.showingOffline &&
+            !composer.showingDrafts && !voice.showingVoice && activity.foreground
+        row.visibility = if (send.visibility == View.VISIBLE || activity.sessionDock.visibility == View.VISIBLE)
+            View.VISIBLE else View.GONE
+        // Reserve the same width when work ends. A replacement veto stays in the menu.
+        stop.visibility = when {
+            !live -> View.GONE
+            page.stopTurnId != null || page.status in WORKING_SESSION_STATES -> View.VISIBLE
+            else -> View.INVISIBLE
+        }
+        val card = stopCard
+        val reason = if (card == null) R.string.phone_stop_and_send_unavailable
+            else stopBlockReason(card.target, card.revision, card.turnId)
+        stop.isEnabled = reason == null && page?.stopTurnId != null
+        val description = reason?.let(activity::getString)
+        if (stop.stateDescription != description) stop.stateDescription = description
+        if (card != null) {
+            card.button.isEnabled = reason == null
+            card.button.stateDescription = stop.stateDescription
+            card.status.setText(reason ?: R.string.phone_stop_ready)
+        }
     }
 
     /** The reserved replacement is independent of the 20 ordinary waiting places. */

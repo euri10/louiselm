@@ -588,7 +588,6 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         val source = if (live) selectedSource else offline.selectedOffline?.source
         val dock = activity.sessionDock
         dock.removeAllViews()
-        dock.pad(20, 12, 20, 16)
         if (live) addSessionMenu(page)
         else line(activity.getString(R.string.phone_saved_session_state, sessionState(page.status)))
         if (live && page.currentInteractions != null) line(activity.getString(R.string.phone_history_heading))
