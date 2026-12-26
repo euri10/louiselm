@@ -276,20 +276,37 @@ T["to_markdown"]["captures replayed user_chunk events from a resumed session alo
 end
 
 T["to_markdown"]["defaults to a generated path in the current working directory when no path is given"] = function()
+  local cwd, directory = nvim.fn.getcwd(), nvim.fn.tempname()
+  assert(nvim.fn.mkdir(directory) == 1)
+  MiniTest.finally(function()
+    nvim.fn.chdir(cwd)
+    nvim.fn.delete(directory, "rf")
+  end)
+  nvim.fn.chdir(directory)
   local session = fake_session("session-1", "claude")
   local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
   assert(chat:attach(session))
   submit(chat, "hello")
 
-  local written_path, write_error = assert(export(chat))
+  local first = assert(export(chat))
+  local original = read_bytes(first)
+  submit(chat, "another turn")
+  local second = assert(export(chat))
+  for _, path in ipairs({ first, second }) do
+    MiniTest.expect.equality(nvim.fs.dirname(path), nvim.fn.getcwd())
+    MiniTest.expect.equality(path:sub(-3), ".md")
+    MiniTest.expect.equality(nvim.fn.filereadable(path), 1)
+    MiniTest.expect.equality(nvim.fn.getfperm(path), "rw-------")
+  end
+  MiniTest.expect.equality(first ~= second, true)
+  MiniTest.expect.equality(read_bytes(first), original)
+  MiniTest.expect.equality(read_bytes(second):find("another turn", 1, true) ~= nil, true)
 
-  MiniTest.expect.equality(write_error, nil)
-  MiniTest.expect.equality(written_path:sub(1, #nvim.fn.getcwd()), nvim.fn.getcwd())
-  MiniTest.expect.equality(written_path:sub(-3), ".md")
-  MiniTest.expect.equality(nvim.fn.filereadable(written_path), 1)
-
-  nvim.fn.delete(written_path)
-  chat:dispose()
+  MiniTest.expect.equality(assert(export(chat, nil, first)), first)
+  MiniTest.expect.equality(read_bytes(first), read_bytes(second))
 end
 
 T["to_markdown"]["reports an error when no chat session is open"] = function()

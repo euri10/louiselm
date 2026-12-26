@@ -25,6 +25,41 @@ T["publishes private bytes and replaces the previous destination"] = function()
   MiniTest.expect.equality(nvim.fn.glob(path .. ".tmp-*", false, true), {})
 end
 
+T["only generated names can take a suffix when the original exists"] = function()
+  local path = temp_dir .. "/export.md"
+  assert(PrivateFile.write(nvim.uv, path, "old", "record", "create"))
+  local replaced, failure = PrivateFile.write(nvim.uv, path, "new", "record", "create")
+  MiniTest.expect.equality(replaced, false)
+  MiniTest.expect.equality(assert(failure):find("EEXIST", 1, true) ~= nil, true)
+  local written, err, other = PrivateFile.write(nvim.uv, path, "new", "record", "unique")
+  assert(written, err)
+  MiniTest.expect.equality(nvim.fn.readfile(path), { "old" })
+  MiniTest.expect.equality(nvim.fn.readfile(assert(other)), { "new" })
+  MiniTest.expect.equality(nvim.fn.getfperm(other), "rw-------")
+  MiniTest.expect.equality(nvim.fn.glob(path .. ".tmp-*", false, true), {})
+end
+
+T["a competing writer cannot be replaced at either generated name"] = function()
+  local path = temp_dir .. "/export.md"
+  local attempts = {}
+  local uv = setmetatable({}, { __index = nvim.uv })
+  function uv.fs_link(source, destination)
+    attempts[#attempts + 1] = destination
+    assert(nvim.fn.writefile({ "competitor" }, destination) == 0)
+    return nvim.uv.fs_link(source, destination)
+  end
+  local written, err = PrivateFile.write(uv, path, "new", "record", "unique")
+  MiniTest.expect.equality(written, false)
+  MiniTest.expect.equality(assert(err):find("EEXIST", 1, true) ~= nil, true)
+  MiniTest.expect.equality(#attempts, 2)
+  MiniTest.expect.equality(attempts[1], path)
+  MiniTest.expect.equality(attempts[2] ~= path, true)
+  for _, destination in ipairs(attempts) do
+    MiniTest.expect.equality(nvim.fn.readfile(destination), { "competitor" })
+  end
+  MiniTest.expect.equality(nvim.fn.glob(path .. ".tmp-*", false, true), {})
+end
+
 for _, case in ipairs({
   { operation = "fs_mkstemp", action = "create temporary" },
   { operation = "fs_write", action = "write" },

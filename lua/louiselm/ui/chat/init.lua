@@ -2562,7 +2562,7 @@ end
 ---mapping from recorded turns to text.
 ---@param self louiselm.ui.Chat
 ---@param session_id? string Session id; defaults to the current session.
----@param path? string Destination file path; defaults to a generated path in the current working directory.
+---@param path? string Explicit paths replace existing files. Defaults create a new file in the current working directory.
 ---@param callback fun(path: string?, error_message: string?) Completion on the editor loop.
 ---@return fun()? cancel
 ---@return string? error_message Immediate validation error.
@@ -2612,11 +2612,12 @@ function Chat:to_markdown(session_id, path, callback)
       return
     end
     local markdown = OutputProvenance.markdown(Transcript.render(view.transcript:snapshot(), state), provenance)
-    local written = PrivateFile.write(nvim.uv, destination, markdown, "markdown transcript", "replace")
+    local written, _, created =
+      PrivateFile.write(nvim.uv, destination, markdown, "markdown transcript", path and "replace" or "unique")
     if not written then
       finish(nil, "could not write markdown file: " .. destination)
     else
-      finish(destination, nil)
+      finish(created or destination, nil)
     end
   end)
   self.markdown_reads[cancel] = view

@@ -6,9 +6,10 @@ local M = {}
 ---@param path string Destination path.
 ---@param content string Encoded file bytes.
 ---@param name string File description used in returned errors.
----@param rename_action "replace"|"publish"|"create" Use create for an immutable, exclusive destination.
+---@param rename_action "replace"|"publish"|"create"|"unique" Use create for an exclusive destination or unique to allow a suffix on collision.
 ---@return boolean written
 ---@return string? error_message Failed filesystem operation and its detail.
+---@return string? destination Actual path for successful exclusive writes.
 function M.write(uv, path, content, name, rename_action)
   local file, temporary_or_error = uv.fs_mkstemp(path .. ".tmp-XXXXXX")
   if file == nil then
@@ -32,9 +33,14 @@ function M.write(uv, path, content, name, rename_action)
     uv.fs_unlink(temporary)
     return false, "could not close " .. name .. ": " .. tostring(close_error)
   end
-  if rename_action == "create" then
-    -- A second publisher must never replace a file awaiting receipt.
-    local linked, link_error = uv.fs_link(temporary, path)
+  if rename_action == "create" or rename_action == "unique" then
+    local linked, link_error, code = uv.fs_link(temporary, path)
+    if rename_action == "unique" and code == "EEXIST" then
+      -- Reuse mkstemp's suffix without rewriting the bytes. Both links are exclusive.
+      local stem, extension = path:match("^(.*)(%.[^./]+)$")
+      path = (stem or path) .. "-" .. temporary:sub(-6) .. (extension or "")
+      linked, link_error = uv.fs_link(temporary, path)
+    end
     local removed, unlink_error = uv.fs_unlink(temporary)
     if not linked then
       return false, "could not create " .. name .. ": " .. tostring(link_error)
@@ -42,7 +48,7 @@ function M.write(uv, path, content, name, rename_action)
     if not removed then
       return false, "could not unlink temporary " .. name .. ": " .. tostring(unlink_error)
     end
-    return true, nil
+    return true, nil, path
   end
   local renamed, rename_error = uv.fs_rename(temporary, path)
   if not renamed then
