@@ -687,8 +687,12 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         if (page.source.truncated && page.entries.none { it.truncated }) line(activity.getString(R.string.phone_truncated))
         if (live) {
             val request = page.currentPermission != null || page.currentInteractions != null
-            val error = sessionPriority(page.status, page.failure, page.unreadTurnId) == SessionPriority.ERROR
-            if (!request || page.failure != null || error) state(page)
+            val priority = sessionPriority(page.status, page.failure, page.unreadTurnId)
+            val error = priority == SessionPriority.ERROR
+            if (!request || error) state(page)
+            if (page.failure == "warning" && (request || priority != SessionPriority.WARNING)) {
+                line(activity.getString(R.string.phone_session_warning))
+            }
             if (error) dock.addView(Button(activity).apply {
                 setText(R.string.setup_back)
                 pill()

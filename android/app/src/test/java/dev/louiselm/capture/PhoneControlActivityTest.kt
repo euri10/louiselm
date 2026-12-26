@@ -8404,7 +8404,11 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.failure = "warning"
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
         repeat(5) { drainBackground() }
-        assertTrue(visibleText("Temporary warning"))
+        assertTrue(visibleText("Replacement"))
+        assertFalse(visibleText("Old request"))
+        val labels = visibleLabels(activity.conversation)
+        assertEquals(1, labels.count { it == activity.getString(R.string.phone_state_waiting_permission) })
+        assertEquals(1, labels.count { it == "Temporary warning" })
         assertFalse(shownButtonText("Answer").isEnabled)
         old.performClick()
         repeat(5) { drainBackground() }
