@@ -633,6 +633,7 @@ louiselm.session.TranscriptEntryKind:
     | "reasoning"
     | "tool_call"
     | "compaction"
+    | "plan"
 ```
 
 ### louiselm.session.TranscriptEntry
@@ -640,10 +641,11 @@ louiselm.session.TranscriptEntryKind:
 - `compaction: (louiselm.session.Compaction)?` -- Complete compaction snapshot at its first-seen position.
 - `handoff_source_session_id: string?` -- Source Session identity for a Handoff user entry.
 - `id: string?` -- ACP tool call id for a "tool_call" entry.
-- `kind: "assistant"|"compaction"|"reasoning"|"tool_call"|"user"`
+- `kind: "assistant"|"compaction"|"plan"|"reasoning"|"tool_call"...(+1)`
+- `markdown_text: string?` -- Dispatched prompt including context when it differs from the visible text.
 - `raw: table?` -- Every field seen across this tool call's ACP notifications.
 - `retain_from: integer?` -- Earliest entry retained alongside this summary; fixed on first sight.
-- `text: string?` -- Accumulated text for a "user", "assistant", or "reasoning" entry.
+- `text: string?` -- Visible text for a user, assistant, reasoning or plan entry.
 - `tool_result: (louiselm.session.ToolResult)?` -- Observed outcome, separate from the raw ACP payload.
 
 ### louiselm.session.TranscriptIdentity

@@ -274,7 +274,12 @@ Session creation/loading options when an operation needs no supplied servers.
   (or `agent_transcript:/absolute/session.jsonl`). Collection records this
   caller-declared source using metadata only; it does not verify Session
   ownership or read its contents.
-  Markdown exports include a provenance comment and the full transcript.
+  `:LouiselmToMarkdown` exports the full transcript with a provenance comment.
+  It includes context sent with each prompt and proposed plans shown for
+  review. Check for private details before sharing. Leave the path blank to
+  create a new file in the current directory. For an existing file, press
+  Enter or Escape to keep it. Only **Replace** overwrites it. Headless
+  transcript export requires an unused path.
   Ordinary Sessions report `not_managed`. Missing or unverifiable provenance
   is reported as `unknown`.
 - **Read JSONL in place.** `:LouiselmJsonl` toggles compact summaries in the

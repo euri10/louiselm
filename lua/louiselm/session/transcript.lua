@@ -1,11 +1,9 @@
 ---Structured session transcript recording and markdown rendering.
 ---
----A transcript is a plain sequence of blocks reconstructed from a session's typed
----event stream plus the user's own submitted prompt text -- a live-turn prompt never
----arrives as an ACP event (the local client is what sends it), so `record_user` is
----the client-side capture point for it. Each block is one of:
----  - "user": text the local client submitted, or, for a resumed session, text the
----    agent replayed as `user_chunk` events.
+---A transcript records typed Session events in order.
+---  - "user": visible prompt text or replayed user chunks. Markdown also
+---    includes the context blocks sent with a live prompt.
+---  - "plan": proposed plan text presented for review.
 ---  - "assistant": agent response text, accumulated across consecutive `chunk`
 ---    events.
 ---  - "reasoning": agent reasoning text (`agent_thought_chunk` events), kept
@@ -19,7 +17,7 @@
 ---interleaved with assistant text render as separate, ordered blocks.
 ---
 ---`M.render` turns a snapshot of these blocks into markdown: one `## User`,
----`## Assistant`, or `## Reasoning` section per block holding the full text, or one
+---`## Proposed plan`, `## Assistant`, or `## Reasoning` section per text block, or one
 ---`## Tool` section per tool call holding a `<sub>` line with its title/status and a
 ---`<details>` block (collapsed by default) with a `vim.inspect` dump of its full raw
 ---payload, in arrival order. This format is a dependency of later blog tooling
@@ -27,7 +25,8 @@
 ---rather than a templating system.
 ---
 ---`M.render_compact` renders the same snapshot for Handoff context (louiselm-93wl):
----user and assistant text survive in full, tool calls reduce to their caption line
+---visible prompt and assistant text survive, proposals and attached context are
+---omitted, tool calls reduce to their caption line
 ---with no payload, reasoning blocks are dropped entirely, and `[resource]` blocks
 ---injected into replayed user entries are stripped. It is the same deterministic
 ---mapping constraint: never fold compaction into `M.render`.
@@ -35,11 +34,12 @@
 ---retaining overlap for the current user instruction and open tools. Unusable
 ---or ambiguous summaries fall back to `M.render_compact`.
 
----@alias louiselm.session.TranscriptEntryKind "user"|"assistant"|"reasoning"|"tool_call"|"compaction"
+---@alias louiselm.session.TranscriptEntryKind "user"|"assistant"|"reasoning"|"tool_call"|"compaction"|"plan"
 
 ---@class louiselm.session.TranscriptEntry
 ---@field kind louiselm.session.TranscriptEntryKind
----@field text? string Accumulated text for a "user", "assistant", or "reasoning" entry.
+---@field text? string Visible text for a user, assistant, reasoning or plan entry.
+---@field markdown_text? string Dispatched prompt including context when it differs from the visible text.
 ---@field handoff_source_session_id? string Source Session identity for a Handoff user entry.
 ---@field id? string ACP tool call id for a "tool_call" entry.
 ---@field tool_result? louiselm.session.ToolResult Observed outcome, separate from the raw ACP payload.
@@ -139,42 +139,45 @@ local function merge_tool_call(self, data)
   end
 end
 
----Ingest one typed session event. Only the events a transcript export needs carry
----content here (`chunk`, `user_chunk`, `thought_chunk`, `tool_call_started`,
----`tool_call_finished`); state/permission/usage events are silently ignored.
+---@param prompt table[]
+---@return string
+local function prompt_text(prompt)
+  local parts = {}
+  for _, block in ipairs(prompt) do
+    if type(block) == "table" then
+      if block.type == "text" and type(block.text) == "string" then
+        parts[#parts + 1] = block.text
+      elseif block.type == "resource" and type(block.resource) == "table" and type(block.resource.text) == "string" then
+        parts[#parts + 1] = block.resource.text
+      elseif block.type == "resource_link" and type(block.uri) == "string" then
+        parts[#parts + 1] = "[resource: " .. block.uri .. "]"
+      elseif type(block.type) == "string" then
+        parts[#parts + 1] = "[" .. block.type .. "]"
+      end
+    end
+  end
+  return table.concat(parts, "\n")
+end
+
+---Record transcript content without retaining interaction responses.
 ---@param self louiselm.session.Transcript
 ---@param event louiselm.session.Event
 ---@return integer? assistant_index Entry extended by nonempty assistant text, otherwise nil.
 function Transcript:record(event)
   if event.type == "prompt_dispatched" then
-    local text = event.data.display_text
-    if text == nil then
-      local parts = {}
-      for _, block in ipairs(event.data.prompt) do
-        if type(block) == "table" then
-          if block.type == "text" and type(block.text) == "string" then
-            parts[#parts + 1] = block.text
-          elseif
-            block.type == "resource"
-            and type(block.resource) == "table"
-            and type(block.resource.text) == "string"
-          then
-            parts[#parts + 1] = block.resource.text
-          elseif block.type == "resource_link" and type(block.uri) == "string" then
-            parts[#parts + 1] = "[resource: " .. block.uri .. "]"
-          elseif type(block.type) == "string" then
-            parts[#parts + 1] = "[" .. block.type .. "]"
-          end
-        end
-      end
-      text = table.concat(parts, "\n")
+    local sent = prompt_text(event.data.prompt)
+    local entry = { kind = "user", text = event.data.display_text or sent }
+    if entry.text ~= sent then
+      entry.markdown_text = sent
     end
-    local entry = { kind = "user", text = text }
     self.entries[#self.entries + 1] = entry
     self.dispatched[event.data.turn_id] = entry
     self.break_text = false
   elseif event.type == "interaction_requested" then
     self.break_text = true
+    if event.data.kind == "plan_review" and event.data.plan_content ~= nil then
+      self.entries[#self.entries + 1] = { kind = "plan", text = event.data.plan_content }
+    end
   elseif event.type == "compaction_updated" then
     for _, entry in ipairs(self.entries) do
       if entry.kind == "compaction" and entry.id == event.data.id then
@@ -185,6 +188,10 @@ function Transcript:record(event)
     -- A marker is not a coverage manifest. Preserve the current instruction
     -- and tools whose final results may arrive after this boundary.
     local retain_from = math.max(1, #self.entries)
+    -- Without a prompt, retain the last block that existed before plan export.
+    while retain_from > 1 and self.entries[retain_from].kind == "plan" do
+      retain_from = retain_from - 1
+    end
     for index = #self.entries, 1, -1 do
       if self.entries[index].kind == "user" then
         retain_from = index
@@ -359,9 +366,12 @@ local function render_entry(entry)
       lines[#lines + 1] = "<sub>Handoff from Session: `" .. entry.handoff_source_session_id .. "`</sub>"
       lines[#lines + 1] = ""
     end
-    lines[#lines + 1] = entry.text or ""
+    lines[#lines + 1] = entry.markdown_text or entry.text or ""
     lines[#lines + 1] = ""
     return lines
+  end
+  if entry.kind == "plan" then
+    return { "## Proposed plan", "", entry.text or "", "" }
   end
   if entry.kind == "assistant" then
     return { "## Assistant", "", entry.text or "", "" }
@@ -457,7 +467,7 @@ local function render_compact_entry(entry)
   if entry.kind == "assistant" then
     return { "## Assistant", "", entry.text or "", "" }
   end
-  if entry.kind == "reasoning" then
+  if entry.kind == "reasoning" or entry.kind == "plan" then
     return nil
   end
   return {

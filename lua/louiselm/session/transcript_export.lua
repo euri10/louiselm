@@ -59,7 +59,7 @@ local DEFAULT_IO_HOOKS = {
 ---@param api louiselm.session.SessionLoader Headless session API already constructed for the target agent's definition.
 ---@param agent_name string Named agent to load the session from.
 ---@param acp_session_id string Agent-side ACP session identifier to load.
----@param path string Destination markdown file path.
+---@param path string New Markdown file path. Existing destinations are refused.
 ---@param timeout_ms? integer Milliseconds to wait for the agent to finish loading. Defaults to 60000.
 ---@return string? path Markdown file written, on success.
 ---@return string? error_message Validation, load, or filesystem error.
@@ -99,9 +99,12 @@ function M.export(api, agent_name, acp_session_id, path, timeout_ms)
   local state = session:inspect()
   local provenance = Provenance.initial({ kind = "not_managed" })
   local markdown = Provenance.markdown(Transcript.render(transcript:snapshot(), state), provenance)
-  local written = PrivateFile.write(nvim.uv, path, markdown, "markdown transcript", "replace")
+  local written = PrivateFile.write(nvim.uv, path, markdown, "markdown transcript", "create")
   session:dispose()
   if not written then
+    if nvim.uv.fs_lstat(path) then
+      return nil, "markdown file already exists: " .. path
+    end
     return nil, "could not write markdown file: " .. path
   end
   return path
@@ -124,7 +127,7 @@ end
 ---@param definitions table<string, louiselm.agent.Definition> Named agent definitions, same shape `louiselm.session.Api` normally takes.
 ---@param agent_name string Named agent to load the session from.
 ---@param acp_session_id string Agent-side ACP session identifier to load.
----@param path string Destination markdown file path.
+---@param path string New Markdown file path. Existing destinations are refused.
 ---@param io_hooks? louiselm.session.TranscriptExportIoHooks Injected for tests; defaults to real stdout/stderr/`:cquit`.
 function M.run(definitions, agent_name, acp_session_id, path, io_hooks)
   local hooks = nvim.tbl_extend("force", DEFAULT_IO_HOOKS, io_hooks or {})

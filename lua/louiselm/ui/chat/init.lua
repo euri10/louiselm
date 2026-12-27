@@ -149,7 +149,7 @@ local nvim = vim
 ---@field session_id fun(self: louiselm.ui.Chat): string?, string? Return the current agent-scoped ACP session identifier.
 ---@field collect_forensics fun(self: louiselm.ui.Chat, callback?: fun(path: string?, error_message?: string)): boolean, string? Collect and queue a Forensics resource link.
 ---@field latest_forensics_path fun(self: louiselm.ui.Chat): string?, string? Return the most recently collected Forensics record path for the current session.
----@field to_markdown fun(self: louiselm.ui.Chat, session_id: string?, path: string?, callback: fun(path: string?, error_message: string?)): fun()?, string? Export a full transcript after a current provenance read.
+---@field to_markdown fun(self: louiselm.ui.Chat, session_id: string?, path: string?, callback: fun(path: string?, error_message: string?)): fun()?, string? Export Markdown with sent context and proposed plans. Confirm replacement with Keep selected by default.
 ---@field open_handoff fun(self: louiselm.ui.Chat, target_session: louiselm.session.Session, source_session_id?: string): integer?, string? Open an editable Handoff brief and compacted context for a target Session.
 ---@field submit_handoff fun(self: louiselm.ui.Chat, buffer: integer): boolean, string? Start admission with one filled takeover task. The review closes on dispatch and stays editable after refusal.
 ---@field abandon_handoff fun(self: louiselm.ui.Chat, buffer: integer): boolean, string? Close a review unless admission is pending.
@@ -2572,8 +2572,8 @@ end
 ---mapping from recorded turns to text.
 ---@param self louiselm.ui.Chat
 ---@param session_id? string Session id; defaults to the current session.
----@param path? string Explicit paths replace existing files. Defaults create a new file in the current working directory.
----@param callback fun(path: string?, error_message: string?) Completion on the editor loop.
+---@param path? string Ask before replacing an existing file. Omit for a unique file in the current working directory.
+---@param callback fun(path: string?, error_message: string?) Completion on the editor loop. Keeping the original returns two nil values.
 ---@return fun()? cancel
 ---@return string? error_message Immediate validation error.
 function Chat:to_markdown(session_id, path, callback)
@@ -2589,7 +2589,7 @@ function Chat:to_markdown(session_id, path, callback)
     return nil, session_id ~= nil and "session is not attached" or "no chat session is open"
   end
   local state = view.session:inspect()
-  local destination = path or default_markdown_path(state)
+  local destination = path and nvim.fs.abspath(path) or default_markdown_path(state)
   local binding = { kind = "not_managed" }
   local completed = false
   local cancel_read
@@ -2621,9 +2621,27 @@ function Chat:to_markdown(session_id, path, callback)
       finish(nil, "transcript export cancelled")
       return
     end
+    local mode = path and "create" or "unique"
+    local existing = path and nvim.uv.fs_lstat(destination)
+    if existing then
+      if nvim.fn.confirm("Replace " .. destination .. "?", "&Keep\n&Replace", 1) ~= 2 then
+        finish(nil, nil)
+        return
+      end
+      -- A native dialog can process editor events while awaiting the answer.
+      if completed or self.disposed or self.views[id] ~= view then
+        finish(nil, "transcript export cancelled")
+        return
+      end
+      local current = nvim.uv.fs_lstat(destination)
+      if not current or existing.dev ~= current.dev or existing.ino ~= current.ino then
+        finish(nil, "markdown destination changed: " .. destination)
+        return
+      end
+      mode = "replace"
+    end
     local markdown = OutputProvenance.markdown(Transcript.render(view.transcript:snapshot(), state), provenance)
-    local written, _, created =
-      PrivateFile.write(nvim.uv, destination, markdown, "markdown transcript", path and "replace" or "unique")
+    local written, _, created = PrivateFile.write(nvim.uv, destination, markdown, "markdown transcript", mode)
     if not written then
       finish(nil, "could not write markdown file: " .. destination)
     else

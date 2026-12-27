@@ -84,7 +84,11 @@ T["demo API"]["startup opens an idle chat before any prompt or diff"] = function
   assert(nvim.wait(1000, function()
     return #view.transcript:snapshot() > 0
   end))
-  MiniTest.expect.equality(view.transcript:snapshot()[1], { kind = "user", text = "fix the calculator" })
+  MiniTest.expect.equality(view.transcript:snapshot()[1], {
+    kind = "user",
+    text = "fix the calculator",
+    markdown_text = "Current buffer: " .. runtime.session.calculator_path .. "\nfix the calculator",
+  })
 end
 
 T["demo API"]["real Chat keeps busy submissions and drops queued UI work after disposal"] = function()

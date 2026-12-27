@@ -1129,7 +1129,7 @@ function M.register()
     end)
   end, {
     nargs = "?",
-    desc = "Export a louiselm session transcript to markdown; takes an optional session id",
+    desc = "Export Markdown for the current or named Session with sent context and proposed plans. Keep is the default for existing files.",
     force = true,
   })
 

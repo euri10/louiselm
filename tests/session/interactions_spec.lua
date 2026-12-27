@@ -122,6 +122,26 @@ T["publishes validated direct and wrapped interactions with exact response shape
   end
 end
 
+T["Markdown keeps the review proposal without adding answers or feedback"] = function()
+  local session, _, request = harness()
+  session:on(function(event)
+    if event.type == "interaction_requested" then
+      if event.data.kind == "plan_review" then
+        assert(event.respond({ outcome = "cancelled", feedback = "private feedback" }))
+      else
+        assert(event.respond({ outcome = "accepted", answers = { ["Which database?"] = { "Redis" } } }))
+      end
+    end
+  end)
+  request(1, "question", false)
+  request(2, "plan_review", true)
+  local markdown = require("louiselm.session.transcript").render(session.transcript:snapshot(), session:inspect())
+  assert(markdown:find("# Plan\n\nAdd storage.", 1, true))
+  for _, value in ipairs({ "Which database?", "Redis", "private feedback" }) do
+    MiniTest.expect.equality(markdown:find(value, 1, true), nil)
+  end
+end
+
 T["headless and observational listeners cancel both kinds without approving a plan"] = function()
   local session, _, request, replies = harness()
   local seen = 0

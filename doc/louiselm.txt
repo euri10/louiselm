@@ -741,8 +741,8 @@ Commands                                                   *louiselm-commands*
     Arguments: none
 
 :LouiselmToMarkdown                                      *:LouiselmToMarkdown*
-    Export a louiselm session transcript to markdown; takes an optional
-    session id
+    Export Markdown for the current or named Session with sent context and
+    proposed plans. Keep is the default for existing files.
     Arguments: optional
 
 :LouiselmTutor                                                *:LouiselmTutor*

@@ -4946,7 +4946,11 @@ T["new"]["headless prompts reach attached Chat once without consuming its draft"
   end, 10))
   local transcript = view.transcript:snapshot()
   MiniTest.expect.equality(#transcript, 3)
-  MiniTest.expect.equality(transcript[3], { kind = "user", text = "human draft\nsecond line" })
+  MiniTest.expect.equality(transcript[3], {
+    kind = "user",
+    text = "human draft\nsecond line",
+    markdown_text = "staged instructions\nhuman draft\nsecond line",
+  })
   MiniTest.expect.equality(view.draft.contexts, {})
 end
 

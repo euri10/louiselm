@@ -42,6 +42,67 @@ end
 
 T["record"] = MiniTest.new_set()
 
+T["record"]["only Markdown adds dispatched context and the exact proposed plan in order"] = function()
+  local transcript = Transcript.new()
+  local function record(kind, data)
+    transcript:record(event({ type = kind, session_id = "s", data = data }))
+  end
+  record("prompt_dispatched", {
+    turn_id = 1,
+    display_text = "review this",
+    prompt = { { type = "text", text = "selection" }, { type = "text", text = "review this" } },
+  })
+  record("chunk", { text = "before" })
+  local plan = "Review these changes\n\n- item one\n- item two"
+  record("interaction_requested", { kind = "plan_review", plan_content = plan })
+  record("interaction_retired", { request_ids = { 1 } })
+  record("chunk", { text = "after" })
+  record("interaction_requested", { kind = "question", questions = { { question = "private question" } } })
+  record("interaction_requested", { kind = "plan_review" })
+  local entries = transcript:snapshot()
+  local markdown = Transcript.render(entries, state())
+  local start = assert(markdown:find("## Proposed plan\n\n" .. plan, 1, true))
+  assert(assert(markdown:find("before", 1, true)) < start)
+  assert(assert(markdown:find("after", 1, true)) > start)
+  MiniTest.expect.equality(count_occurrences(markdown, plan), 1)
+  MiniTest.expect.equality(count_occurrences(markdown, "## Proposed plan"), 1)
+  MiniTest.expect.equality(count_occurrences(markdown, "selection"), 1)
+  MiniTest.expect.equality(count_occurrences(markdown, "private"), 0)
+
+  local original = {
+    { kind = "user", text = "review this" },
+    { kind = "assistant", text = "before" },
+    { kind = "assistant", text = "after" },
+  }
+  MiniTest.expect.equality(Transcript.render_compact(entries, state()), Transcript.render_compact(original, state()))
+  local summary = { id = "c", status = "completed", summary = { { type = "text", text = "summary" } } }
+  record("compaction_updated", summary)
+  original[4] = { kind = "compaction", compaction = summary, retain_from = 1 }
+  MiniTest.expect.equality(
+    Transcript.render_handoff(transcript:snapshot(), state()),
+    Transcript.render_handoff(original, state())
+  )
+end
+
+T["record"]["a proposal cannot displace summary overlap when there is no user prompt"] = function()
+  local function handoff(with_plan)
+    local transcript = Transcript.new()
+    transcript:record(event({ type = "chunk", data = { text = "last assistant message" } }))
+    if with_plan then
+      transcript:record(event({
+        type = "interaction_requested",
+        data = { kind = "plan_review", plan_content = "new proposal" },
+      }))
+    end
+    transcript:record(event({
+      type = "compaction_updated",
+      data = { id = "c", status = "completed", summary = { { type = "text", text = "summary" } } },
+    }))
+    return Transcript.render_handoff(transcript:snapshot(), state())
+  end
+  MiniTest.expect.equality(handoff(true), handoff(false))
+end
+
 T["Handoff uses the latest completed summary with boundary overlap and subsequent conversation"] = function()
   local transcript = Transcript.new()
   local function record(kind, data)

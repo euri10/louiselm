@@ -120,6 +120,21 @@ T["export"]["reports a real agent crash during session/load as the export error"
   api:dispose()
 end
 
+T["export"]["headless export refuses an existing file"] = function()
+  local api = assert(Session.new({ mock = mock_definition() }))
+  local path = nvim.fn.tempname() .. ".md"
+  MiniTest.finally(function()
+    api:dispose()
+    nvim.fn.delete(path)
+  end)
+  assert(nvim.fn.writefile({ "keep this" }, path, "b") == 0)
+  local written, err = TranscriptExport.export(api, "mock", "prior-acp-session", path)
+  MiniTest.expect.equality(read_bytes(path), "keep this")
+  MiniTest.expect.equality(written, nil)
+  assert(err and err:find("already exists", 1, true))
+  MiniTest.expect.equality(api:list_sessions(), {})
+end
+
 T["export"]["loads a session, captures its replayed history, and exports the full transcript"] = function()
   local api = assert(Session.new({ mock = mock_definition({ replay_user_message = "what did we decide last time" }) }))
   local path = nvim.fn.tempname() .. ".md"

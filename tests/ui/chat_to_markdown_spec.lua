@@ -275,6 +275,85 @@ T["to_markdown"]["captures replayed user_chunk events from a resumed session alo
   chat:dispose()
 end
 
+T["to_markdown"]["only explicit Replace overwrites an existing file"] = function()
+  -- Without an attached UI, confirm() always returns its default.
+  local child = MiniTest.new_child_neovim()
+  MiniTest.finally(child.stop)
+  child.start({ "--noplugin", "-u", "NONE", "-i", "NONE" })
+  child.api.nvim_ui_attach(120, 24, { rgb = true })
+  child.lua([[
+    vim.opt.rtp:prepend(vim.fn.getcwd())
+    local api = assert(require("louiselm.session").new({
+      mock = {
+        provider = "test-service",
+        command = vim.v.progpath,
+        args = { "--headless", "--noplugin", "-u", "tests/mock/init.lua", "-c",
+          "lua require('louiselm.dev.mock_agent').run()" },
+      },
+    }))
+    local chat = assert(require("louiselm.ui.chat").new(api))
+    assert(chat:new_session("mock"))
+    local path = vim.fn.tempname() .. ".md"
+    assert(vim.fn.writefile({ "keep this" }, path, "b") == 0)
+    local original = assert(vim.uv.fs_stat(path))
+    local function write(destination)
+      local done, written, err
+      assert(chat:to_markdown(nil, destination, function(value, reason)
+        done, written, err = true, value, reason
+      end))
+      assert(vim.wait(3000, function() return done end))
+      assert(err == nil, err)
+      return written
+    end
+    for _, key in ipairs({ "\r", "k", vim.keycode("<Esc>") }) do
+      vim.api.nvim_feedkeys(key, "nt", false)
+      assert(write(path) == nil)
+      assert(vim.deep_equal(vim.fn.readfile(path, "b"), { "keep this" }))
+      assert(vim.uv.fs_stat(path).ino == original.ino)
+    end
+    local fresh = assert(write(path .. ".new"))
+    vim.api.nvim_feedkeys("r", "nt", false)
+    assert(write(path) == path and vim.fn.getfperm(path) == "rw-------")
+    assert(vim.deep_equal(vim.fn.readfile(path, "b"), vim.fn.readfile(fresh, "b")))
+    vim.fn.delete(fresh)
+    vim.fn.delete(path)
+    chat:dispose()
+    api:dispose()
+  ]])
+end
+
+T["to_markdown"]["exports the dispatched context once without pending attachments"] = function()
+  local session = fake_session("session-1", "claude")
+  local chat = assert(Chat.new(fake_api()))
+  local path = nvim.fn.tempname() .. ".md"
+  MiniTest.finally(function()
+    chat:dispose()
+    nvim.fn.delete(path)
+  end)
+  assert(chat:attach(session))
+  assert(chat:queue_context({ label = "buffer", uri = "file:///buffer.lua" }))
+  assert(chat:queue_context({ label = "file", uri = "file:///other.lua" }))
+  assert(chat:queue_context({ label = "selection", text = "selected lines" }))
+  assert(chat:queue_context({ label = "diagnostics", text = "missing symbol" }))
+  submit(chat, "please explain")
+  assert(chat:queue_context({ label = "pending", text = "not submitted" }))
+  local content = read_bytes(assert(export(chat, nil, path)))
+  local previous = 0
+  for _, value in ipairs({
+    "file:///buffer.lua",
+    "file:///other.lua",
+    "selected lines",
+    "missing symbol",
+    "please explain",
+  }) do
+    local start = assert(content:find(value, 1, true), value)
+    assert(start > previous)
+    MiniTest.expect.equality(content:find(value, start + 1, true), nil)
+    previous = start
+  end
+  MiniTest.expect.equality(content:find("not submitted", 1, true), nil)
+end
+
 T["to_markdown"]["defaults to a generated path in the current working directory when no path is given"] = function()
   local cwd, directory = nvim.fn.getcwd(), nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory) == 1)
@@ -304,9 +383,6 @@ T["to_markdown"]["defaults to a generated path in the current working directory 
   MiniTest.expect.equality(first ~= second, true)
   MiniTest.expect.equality(read_bytes(first), original)
   MiniTest.expect.equality(read_bytes(second):find("another turn", 1, true) ~= nil, true)
-
-  MiniTest.expect.equality(assert(export(chat, nil, first)), first)
-  MiniTest.expect.equality(read_bytes(first), read_bytes(second))
 end
 
 T["to_markdown"]["reports an error when no chat session is open"] = function()
