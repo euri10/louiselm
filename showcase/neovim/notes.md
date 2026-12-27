@@ -1,0 +1,21 @@
+# Checkout in Neovim
+
+Run `node showcase/neovim/replay.mjs` from the repository root.
+It writes six PNGs to `~/.cache/louiselm-showcase/neovim/`.
+Use `--step` to pause after each picture and press Enter to continue.
+The replay needs Node 24, the repository's Playwright and
+`.deps/snacks.nvim`, Chrome, DejaVu Sans Mono, util-linux script,
+Neovim, SQLite and Python 3.
+
+The editor runs in a temporary home. The scripted Agent reports an invented
+Model and context counts. The replay approves the assignments and selects
+Allow once in the Tests Session. The Agent reports a result without running
+npm. With `--external`, it waits for another responder in the disposable
+editor. It starts no phone or service.
+
+Run `node showcase/neovim/check.mjs` to compare two fresh runs, one stepped.
+The replay checks the visible text before saving each frame.
+
+Once both offline captures exist, run `node showcase/hero.mjs`. It pairs
+`neovim/permission.png` with `phone/permission.png` under
+`~/.cache/louiselm-showcase/` and writes `hero.png` there.
