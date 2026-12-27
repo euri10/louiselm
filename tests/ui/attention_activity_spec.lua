@@ -187,13 +187,21 @@ T["scripted paste delays eligibility by thirty seconds"] = function()
 
   local f = fixture()
   f.ready("unseen")
+  f.attention:permission_required({ acp_session_id = "waiting", current_turn = 1 }, { request_id = 1 })
+  f.settle()
   f.advance(10000)
   nvim.api.nvim_paste("fixture", true, -1)
   f.settle()
   f.advance(29999)
   MiniTest.expect.equality(f.eligible, {})
   f.advance(1)
-  MiniTest.expect.equality(f.eligible, { { session_id = "unseen", value = true, at_ms = 40000 } })
+  table.sort(f.eligible, function(a, b)
+    return a.session_id < b.session_id
+  end)
+  MiniTest.expect.equality(f.eligible, {
+    { session_id = "unseen", value = true, at_ms = 40000 },
+    { session_id = "waiting", value = true, at_ms = 40000 },
+  })
 end
 
 T["each streamed paste chunk restarts the inactivity delay"] = function()
@@ -252,6 +260,17 @@ T["superseded timers never rearm or repeat eligibility"] = function()
   MiniTest.expect.equality(f.eligible, { { session_id = "unseen", value = true, at_ms = 40000 } })
   f.advance(60000)
   MiniTest.expect.equality(#f.eligible, 1)
+end
+
+T["a new prompt clears only its own pending failure"] = function()
+  local f = fixture()
+  for _, id in ipairs({ "retry", "other" }) do
+    f.attention:session_failed({ acp_session_id = id, current_turn = 1 })
+  end
+  f.settle()
+  f.attention:prompt_started("retry")
+  f.advance(30000)
+  MiniTest.expect.equality(f.eligible, { { session_id = "other", value = true, at_ms = 30000 } })
 end
 
 T["seen resumed and disposed entries cannot notify through pending timers"] = function()

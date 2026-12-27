@@ -122,6 +122,15 @@ T["captured order keeps resumed request IDs and typed options separate"] = funct
   eq(again.digest, report.digest)
 end
 
+T["a preview starting at the resumed prompt contains only that turn"] = function()
+  local input = selection()
+  input.from = fixture.second[4].timestamp
+  local report = assert(preview(input))
+  eq(#report.candidates, 1)
+  eq(report.candidates[1].connection_id, "resumed-connection")
+  eq(report.candidates[1].usage.total_tokens, 15)
+end
+
 T["missing completion remains absent and invalid starting options exclude a turn"] = function()
   local input, records = selection()
   records[5].payload.result.configOptions = nil

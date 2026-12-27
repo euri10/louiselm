@@ -637,6 +637,29 @@ T["updates one completed tool row across replay notifications and late payloads"
   )
 end
 
+T["a titleless replay update still finds its tool after intervening prose"] = function()
+  local owner = new_buffer()
+  -- Synthetic interleaving of the completed call and late update from louiselm-r141 above.
+  owner:render({
+    type = "tool_call_finished",
+    session_id = "buffer-test",
+    data = { toolCallId = "read", title = "Read file", status = "completed" },
+  }, true)
+  owner:render({ type = "chunk", session_id = "buffer-test", data = { text = "answer" } }, true)
+  owner:render({
+    type = "tool_call_finished",
+    session_id = "buffer-test",
+    data = { toolCallId = "read", status = "failed" },
+  }, true)
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(owner.buffer, -6, -1, false), {
+    "Read file  Failed",
+    "",
+    "answer",
+    "",
+    "> ",
+  })
+end
+
 T["renders hidden buffers and deletes buffer-local resources on repeated disposal"] = function()
   local entered, submitted, edited = 0, 0, 0
   local owner = new_buffer({

@@ -4433,6 +4433,44 @@ T["chat"]["schedules session events before touching buffers"] = function()
   chat:dispose()
 end
 
+T["chat"]["an assistant-first replay from a fast callback leaves the draft separate"] = function()
+  local restored = fake_session("session-1", "codex")
+  restored.state.source = "loaded"
+  restored.state.status = "starting"
+  local chat = assert(Chat.new(fake_api()))
+  local timer = assert(nvim.uv.new_timer())
+  MiniTest.finally(function()
+    timer:close()
+    chat:dispose()
+  end)
+  assert(chat:attach(restored))
+  settle_decision_focus() -- Drain the initial usage history callback before replay.
+  nvim.api.nvim_buf_set_lines(chat:buffer(), -2, -1, false, { "> draft" })
+  local rendered, failure
+  timer:start(0, 0, function()
+    local ok, err = pcall(function()
+      assert(nvim.in_fast_event())
+      for _, text in ipairs({ "previous", " answer" }) do
+        restored:emit({ type = "chunk", session_id = "session-1", data = { text = text } })
+      end
+    end)
+    if not ok then
+      failure = err
+    end
+    nvim.schedule(function()
+      rendered = true
+    end)
+  end)
+  assert(nvim.wait(1000, function()
+    return rendered
+  end))
+  MiniTest.expect.equality(failure, nil)
+  MiniTest.expect.equality(
+    nvim.api.nvim_buf_get_lines(chat:buffer(), -4, -1, false),
+    { "previous answer", "", "> draft" }
+  )
+end
+
 T["chat"]["renders replayed user and assistant chunks before a new prompt"] = function()
   local restored = fake_session("session-1", "codex")
   local chat = assert(Chat.new(fake_api()))
@@ -5458,6 +5496,10 @@ T["chat"]["reports stable ACP identities for new and resumed sessions"] = functi
   MiniTest.expect.equality(chat:session_id(), "claude/created-acp")
   assert(chat:attach(loaded))
   MiniTest.expect.equality(chat:session_id(), "codex/loaded-acp")
+  loaded.state.name = "renamed"
+  assert(chat:switch("session-1"))
+  assert(chat:switch("session-2"))
+  MiniTest.expect.equality(chat:session_id(), "codex/loaded-acp")
   chat:dispose()
 end
 
@@ -5825,6 +5867,42 @@ local function opencode_permission()
   }
   data.operation = require("louiselm.permission.gates").from_acp(data)
   return data
+end
+
+T["chat"]["Sessions can reuse a permission request ID without sharing a decision"] = function()
+  local first, second = fake_session("first", "opencode"), fake_session("second", "opencode")
+  local chat = assert(Chat.new(fake_api(), { start_insert_on_switch = false }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(first))
+  assert(chat:attach(second))
+  local replies = {}
+  -- Synthetic ordering. Both peers use request 11 from the fixture above.
+  local function request(session)
+    session:emit({
+      type = "permission_requested",
+      session_id = session.state.id,
+      data = opencode_permission(),
+      respond = function(result)
+        replies[#replies + 1] = { session.state.id, result.outcome }
+        return true
+      end,
+    })
+    settle_decision_focus()
+  end
+
+  request(first)
+  MiniTest.expect.equality(nvim.api.nvim_get_current_buf(), chat:buffer("second"))
+  request(second)
+  MiniTest.expect.equality(chat.decisions:active_session() == second, true)
+  decision_view().choose(2)
+  MiniTest.expect.equality(replies, { { "second", { outcome = "selected", optionId = "once" } } })
+  assert(chat:switch("first"))
+  settle_decision_focus()
+  MiniTest.expect.equality(chat.decisions:active_session() == first, true)
+  decision_view().cancel()
+  MiniTest.expect.equality(replies[2], { "first", { outcome = "cancelled" } })
 end
 
 T["chat"]["shows OpenCode permission context and scrollable details without changing the gate"] = function()

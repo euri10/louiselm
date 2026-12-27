@@ -107,6 +107,14 @@ T["rank"]["weighs a primary phase trait above a secondary-only trait"] = functio
   MiniTest.expect.equality(secondary_only.score < primary_only.score, true)
 end
 
+T["rank"]["changing only the phase can turn a continue into a handoff"] = function()
+  local value = request()
+  value.agents[2].capabilities = { "coding" }
+  MiniTest.expect.equality(keys(assert(Routing.rank(value)).candidates)[1], "continue:alpha/sonnet")
+  value.phase = assert(Phase.parse("implementation"))
+  MiniTest.expect.equality(keys(assert(Routing.rank(value)).candidates)[1], "handoff:beta/flash")
+end
+
 T["rank"]["is deterministic for fixed inputs"] = function()
   MiniTest.expect.equality(assert(Routing.rank(request())), assert(Routing.rank(request())))
 end

@@ -322,7 +322,9 @@ T["command"]["collects Forensics for an explicit Session while no chat is open"]
   end)
   Command.register()
 
-  nvim.api.nvim_cmd({ cmd = "LouiselmForensics", args = { "codex", "absent-acp" } }, {})
+  MiniTest.expect.no_error(function()
+    nvim.cmd("LouiselmForensics codex absent-acp")
+  end)
 
   MiniTest.expect.equality(#notifications, 1)
   -- Reaching process-wide resolution is the point: a chat-only command would
@@ -355,7 +357,7 @@ T["command"]["names the explicit form when a bare collection has no chat to diag
   )
 end
 
-T["command"]["writes a record for an explicit Session named beside an open chat"] = function()
+T["command"]["collects an explicit Session and opens the latest chat record without a path"] = function()
   local state_home = nvim.fn.tempname()
   assert(nvim.fn.mkdir(state_home, "p") == 1)
   local original_state_home = nvim.env.XDG_STATE_HOME
@@ -388,6 +390,28 @@ T["command"]["writes a record for an explicit Session named beside an open chat"
   local message = notifications[#notifications].message
   MiniTest.expect.equality(message:find("Forensics record written to", 1, true) ~= nil, true)
   MiniTest.expect.equality(message:find(state_home, 1, true) ~= nil, true)
+
+  -- The bare viewer follows the latest collection in this chat.
+  local latest
+  for _ = 1, 2 do
+    notifications = {}
+    nvim.api.nvim_cmd({ cmd = "LouiselmForensics" }, {})
+    assert(nvim.wait(2000, function()
+      return #notifications > 0
+    end))
+    local path = assert(notifications[1].message:match("Forensics record written to (.+)$"))
+    latest = nvim.json.decode(table.concat(nvim.fn.readfile(path), "\n")).id
+  end
+  local chat_buffer = nvim.api.nvim_get_current_buf()
+  MiniTest.expect.no_error(function()
+    nvim.cmd("LouiselmForensicsView")
+  end)
+  assert(nvim.wait(2000, function()
+    return nvim.api.nvim_get_current_buf() ~= chat_buffer
+  end))
+  local heading = nvim.api.nvim_buf_get_lines(0, 0, 1, false)
+  nvim.api.nvim_set_current_buf(chat_buffer)
+  MiniTest.expect.equality(heading, { "# Session Forensics " .. latest })
 end
 
 T["command"]["collects an explicit source then exports its selected redacted JSONL range"] = function()
@@ -448,6 +472,7 @@ T["command"]["collects an explicit source then exports its selected redacted JSO
   local record_bytes = table.concat(nvim.fn.readfile(record_path), "\n")
   local record = nvim.json.decode(record_bytes)
   MiniTest.expect.equality(record.subject, { agent = "subject", acp_session_id = "subject-acp" })
+  MiniTest.expect.equality(record.diagnosing_session, nil)
   MiniTest.expect.equality(record.evidence_sources[1].state, "omitted")
   MiniTest.expect.equality(record.evidence_sources[3].path, source)
   MiniTest.expect.equality(record.evidence_sources[3].state, "present")

@@ -300,9 +300,15 @@ T["connect"]["defers agent callbacks from fast events"] = function()
   client:close()
 end
 
-T["connect"]["rejects unhandled requests from a real peer outside fast events"] = function()
+T["connect"]["real peer"] = MiniTest.new_set({ parametrize = { { false }, { true } } })
+T["connect"]["real peer"]["answers handled and unhandled requests outside fast events"] = function(handled)
   local root = nvim.fn.getcwd()
   local errors, responses, notifications = {}, {}, {}
+  local method
+  local function on_request(request, respond)
+    method = request.method
+    assert(respond({ outcome = { outcome = "cancelled" } }))
+  end
   local client = assert(Acp.connect({
     provider = "test-service",
     command = nvim.v.progpath,
@@ -315,6 +321,7 @@ T["connect"]["rejects unhandled requests from a real peer outside fast events"] 
       "lua require('louiselm.dev.mock_agent').run({ mode = 'permission' })",
     },
   }, {
+    on_request = handled and on_request or nil,
     on_error = function(message)
       errors[#errors + 1] = message
     end,
@@ -356,12 +363,17 @@ T["connect"]["rejects unhandled requests from a real peer outside fast events"] 
     nvim.wait(3000, function()
       return completed ~= nil
     end, 10),
-    "unhandled reverse request left the mock waiting"
+    "reverse request left the mock waiting"
   )
 
-  MiniTest.expect.equality(responses, {
-    { id = 1001, error = { code = -32601, message = "Method not found" }, fast = false },
-  })
+  if handled then
+    MiniTest.expect.equality(method, "session/request_permission")
+    MiniTest.expect.equality(responses, { { id = 1001, fast = false } })
+  else
+    MiniTest.expect.equality(responses, {
+      { id = 1001, error = { code = -32601, message = "Method not found" }, fast = false },
+    })
+  end
   MiniTest.expect.equality(completed.stopReason, "end_turn")
   MiniTest.expect.equality(#notifications > 0, true)
   MiniTest.expect.equality(errors, {})

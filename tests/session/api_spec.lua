@@ -2572,10 +2572,13 @@ T["new"]["loads an existing ACP session and receives replayed history"] = functi
   })
   respond(process, 2, {})
 
-  wait_ready(session)
+  assert(nvim.wait(6000, function()
+    return ready ~= nil
+  end, 10))
   MiniTest.expect.equality(ready.error, nil)
   MiniTest.expect.equality(ready.session, session)
   MiniTest.expect.equality(events[1].data.content.text, "previous answer")
+  MiniTest.expect.equality(Session.identity("prior-acp"), "agent/prior-acp")
   MiniTest.expect.equality(session:inspect().acp_session_id, "prior-acp")
   MiniTest.expect.equality(session:inspect().config_options[1].current_value, true)
   MiniTest.expect.equality(session:inspect().status, "ready")
@@ -4174,6 +4177,19 @@ T["new"]["ignores malformed usage_update telemetry when no context has ever arri
 
   api:dispose()
   restore_processes(original_system)
+end
+
+T["new"]["rejects non-finite usage even when a decoder accepts it"] = function()
+  local validation = require("louiselm.session.validation")
+  for _, invalid in ipairs({ math.huge, 0 / 0 }) do
+    for _, update in ipairs({
+      { used = invalid, size = 10 },
+      { used = 1, size = invalid },
+      { used = 1, size = 10, cost = { amount = invalid, currency = "USD" } },
+    }) do
+      MiniTest.expect.equality({ validation.usage_update(update) }, { nil, nil, false })
+    end
+  end
 end
 
 T["new"]["accepts an over-full context window"] = function()

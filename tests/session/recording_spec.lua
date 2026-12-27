@@ -153,15 +153,24 @@ T["headless unmeasured turns survive reopen and resumed local ordinals"] = funct
     return done and not first:inspect().recording_pending
   end)
   local second = new_session(directory, nil, first:inspect().acp_session_id)
+  local committed
+  local function before_dispatch(turn_id)
+    local rows = query(directory .. "/turns.sqlite3", "SELECT id FROM turns")
+    committed = nvim.tbl_contains(rows, function(row)
+      return row.id == turn_id
+    end, { predicate = true })
+    return true
+  end
   done = false
   local next_id = assert(second:prompt("also not stored", function(_, err)
     assert(err == nil, err)
     done = true
-  end))
+  end, nil, nil, before_dispatch))
   wait_for(function()
     return done and not second:inspect().recording_pending
   end)
   MiniTest.expect.equality(id ~= next_id, true)
+  MiniTest.expect.equality(committed, true)
   local rows = query(directory .. "/turns.sqlite3", "SELECT * FROM turns ORDER BY prepared_at, id")
   MiniTest.expect.equality(#rows, 2)
   MiniTest.expect.equality(rows[1].provider, "test-service")
