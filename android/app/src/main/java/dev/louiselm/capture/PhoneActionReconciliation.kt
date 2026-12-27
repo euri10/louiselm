@@ -42,6 +42,9 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
     private var reconciliationCursor: String? = null
     private val fastUntil = mutableMapOf<String, Long>()
     private val reconcilePoll = Runnable { reconcilePendingActions() }
+    private val settlingEnd = Runnable {
+        if (activity.foreground && activity.deviceUsable()) activity.render(preserveStatus = true)
+    }
 
     fun rememberPending(pending: PendingPhoneAction) {
         pendingActions = pendingActions.filterNot { it.operationId == pending.operationId } + pending
@@ -59,7 +62,16 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
         if (action.action == 3 || action.action == 9 || action.action == 14) {
             fastUntil[action.operationId] = SystemClock.elapsedRealtime() + FAST_WINDOW_MS
         }
+        if (action.action == 3) {
+            // A missing answer becomes a warning when the window ends, not at the next slow poll.
+            activity.handler.removeCallbacks(settlingEnd)
+            activity.handler.postDelayed(settlingEnd, FAST_WINDOW_MS)
+        }
     }
+
+    /** This Send left moments ago. Until the short window ends, a missing answer is not a result. */
+    fun settling(operationId: String): Boolean =
+        fastUntil[operationId]?.let { SystemClock.elapsedRealtime() < it } == true
 
     fun markReviewed(operationId: String) {
         reviewedFences.add(operationId)
@@ -75,6 +87,8 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     sessionScreen.target == PhoneControlTarget(item.controllerId, item.subjectId)
             visible && now < until && when (actionEvidence[item.operationId]?.state) {
                 null, PhoneActionState.ACCEPTED, PhoneActionState.DISPATCHED -> true
+                // The computer records a Send as unknown until its editor accepts it.
+                PhoneActionState.UNKNOWN -> item.action == 3
                 else -> false
             }
         }.mapTo(mutableSetOf()) { it.operationId }
@@ -85,6 +99,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
     fun cancelPoll() {
         fastUntil.clear()
         activity.handler.removeCallbacks(reconcilePoll)
+        activity.handler.removeCallbacks(settlingEnd)
     }
 
     fun invalidateAvailability() {

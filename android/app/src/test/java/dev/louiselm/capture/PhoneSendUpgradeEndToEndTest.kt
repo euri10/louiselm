@@ -280,16 +280,13 @@ class PhoneSendUpgradeEndToEndTest {
             assertEquals(PhoneActionState.ACCEPTED, accepted.state)
             assertTrue(accepted.completedEvidence.isEmpty())
 
-            // The read-only card owns the submission. The editor is for the next instruction.
+            // The retained copy owns the submission. The editor is for the next instruction.
             val retained = drafts.list(key)
             assertTrue(retained.damaged.isEmpty())
             assertFalse(retained.drafts.any { it.source == submitted.source })
             val copy = submitted.copy(submitted = PhoneDraftSubmission(reference.revision, text))
             assertEquals(mapOf(reference to copy), retained.submissions)
-            val card = button(activity, controls, R.string.phone_submission_put_back).parent as ViewGroup
-            val body = views(card).filterIsInstance<TextView>().single { it.isShown && it.text.toString() == text }
-            assertFalse(body is EditText)
-            assertTrue(hasText(activity, controls, R.string.phone_submission_accepted))
+            assertFalse("normal progress needs no card", hasText(activity, controls, R.string.phone_submission_heading))
             assertEquals("", input.text.toString())
             assertTrue("the next instruction remains editable", input.isEnabled)
             assertEquals(1, posted)

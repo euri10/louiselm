@@ -253,11 +253,12 @@ class PhoneSendEndToEndTest {
                     button(R.string.phone_reply).performClick()
                     controls().filterIsInstance<EditText>().single().setText(text)
                     drain()
-                    val accepted = setOf(R.string.phone_submission_accepted, R.string.phone_submission_sent, R.string.phone_submission_queued,
-                        R.string.phone_action_completed)
-                        .map { activity.getString(it) }
-                    assertTrue("recovered evidence must reach the Send UI", controls().filterIsInstance<TextView>().any {
-                        it.text.toString() in accepted
+                    assertTrue("recovered evidence must reach the Send UI", activity.reconciliation.evidence.values.any {
+                        it.action == 3 && it.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.QUEUED,
+                            PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)
+                    })
+                    assertFalse("normal progress needs no warning", controls().filterIsInstance<TextView>().any {
+                        it.isShown && it.text == activity.getString(R.string.phone_submission_heading)
                     })
                     val warned = controls().filterIsInstance<TextView>().any {
                         it.isShown && it.text.toString() == activity.getString(R.string.phone_send_repeat)
@@ -395,11 +396,12 @@ class PhoneSendEndToEndTest {
                     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
                     drain()
                     assertTrue("the foreground Activity must reconcile the original Send", reconciled)
-                    val accepted = setOf(R.string.phone_submission_accepted, R.string.phone_submission_sent, R.string.phone_submission_queued,
-                        R.string.phone_action_completed)
-                        .map { activity.getString(it) }
-                    assertTrue("recovered evidence must reach the current Send UI", controls().filterIsInstance<TextView>().any {
-                        it.text.toString() in accepted
+                    assertTrue("recovered evidence must reach the current Send UI", activity.reconciliation.evidence.values.any {
+                        it.action == 3 && it.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.QUEUED,
+                            PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)
+                    })
+                    assertFalse("normal progress needs no warning", controls().filterIsInstance<TextView>().any {
+                        it.isShown && it.text == activity.getString(R.string.phone_submission_heading)
                     })
                     assertEquals("reconciliation must not send again", 2, posted)
                     // Replacing a working period can reconnect the desktop controller;

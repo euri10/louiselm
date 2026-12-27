@@ -35,7 +35,7 @@
     <string name="saved_choose">Choose Session</string>
     <string name="saved_other">Use in another Session</string>
     <string name="saved_space">%1$s of %2$d MiB used</string>
-    <string name="saved_expiry">Copies without a bookmark are removed after 30 days.</string>
+    <string name="saved_expiry">The phone keeps a copy of each Session you open, so you can read it offline. Copies without a bookmark are removed after 30 days.</string>
     <string name="saved_bookmark">Keep offline</string>
     <string name="saved_unbookmark">Remove bookmark</string>
     <string name="saved_menu">Saved options</string>

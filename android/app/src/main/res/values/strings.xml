@@ -149,6 +149,7 @@
     <string name="phone_composer_heading">Messages</string>
     <string name="phone_send_hint">New message</string>
     <string name="phone_send_ready">Review your message before sending.</string>
+    <string name="phone_send_sending">Sending…</string>
     <string name="phone_send_pending">Checking your send…</string>
     <string name="phone_send_unknown">The previous send\'s result is unknown.</string>
     <string name="phone_send_blocked_unknown">Your earlier message may have run. Check on your laptop. Don’t resend.</string>

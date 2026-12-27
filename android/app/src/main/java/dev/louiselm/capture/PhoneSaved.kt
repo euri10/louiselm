@@ -280,6 +280,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
             SavedTab.OFFLINE -> data.copies?.let { listing ->
                 line(phrase(R.string.saved_space, Formatter.formatShortFileSize(activity, listing.copies.sumOf { it.bytes }),
                     data.budget / 1_048_576))
+                if (listing.copies.isNotEmpty()) line(R.string.saved_expiry)
                 for (copy in listing.copies.sortedByDescending { it.refreshedAtMs }) {
                     val pin = Button(activity).apply {
                         val bookmark = if (copy.pinned) R.drawable.ic_saved_bookmarked else R.drawable.ic_saved_bookmark
@@ -291,7 +292,6 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
                     row(copy.version, copy.source, "", metadata(copy.source, copy.refreshedAtMs, status),
                         pin.contentDescription.toString(), null, pin) { offline.openSaved(copy) }
                 }
-                line(R.string.saved_expiry)
                 offline.addDamaged(listing)
             }
             SavedTab.VOICE -> data.recordings?.let { list ->

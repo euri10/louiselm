@@ -85,7 +85,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private lateinit var editorRow: LinearLayout
     lateinit var editorBox: FrameLayout
         private set
-    val inlineVoice get() = !showingDrafts && !offline.showingOffline && submittedViews.isEmpty() && sendInput.isShown
+    val inlineVoice get() = !showingDrafts && !offline.showingOffline && sendInput.isShown
     private lateinit var sendInput: EditText
     private lateinit var sendButton: Button
     private lateinit var choiceHint: TextView
@@ -130,6 +130,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val history: Button, val copy: Button, val discard: Button,
         val copyNotice: TextView, val discardNotice: TextView)
     private val submittedViews = linkedMapOf<PhoneSubmittedDraft, SubmittedViews>()
+    /** This screen is posting an ordinary Send. Meaningful only while the Activity is busy. */
+    private var postingSend = false
     private val failedDraftCleanup = mutableSetOf<String>()
     private val dirtyDrafts = linkedMapOf<Pair<String, PhoneControlTarget>, PhoneDraft>()
     private val draftGeneration = AtomicLong()
@@ -517,11 +519,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         }
         val earlierSends = sends.filter { it.draft !in submissions }
         val earlierMessage = replacementMessage ?: when {
-            earlierSends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.COMPLETED } -> R.string.phone_action_completed
-            earlierSends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.DISPATCHED } -> R.string.phone_submission_sent
-            earlierSends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.QUEUED } -> R.string.phone_submission_queued
+            // The conversation and the waiting list already show normal progress.
             earlierSends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.REMOVED } -> R.string.phone_submission_removed
-            earlierSends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.ACCEPTED } -> R.string.phone_submission_accepted
             else -> null
         }
         replacementStatus.visibility = if (showComposer && earlierMessage != null) View.VISIBLE else View.GONE
@@ -541,7 +540,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             choices.ordinaryBlocked.takeIf { saving } ?: savedLabel.takeIf {
             hasNextText && saved && !activity.busy && (reconciliation.reconciliationLoaded || !unlocked)
         }
-        val recovery = evidenceBlock != null && evidenceBlock != R.string.phone_send_wait
+        val recovery = evidenceBlock != null && evidenceBlock != R.string.phone_send_wait && evidenceBlock != R.string.phone_send_sending
         val reading = selected && unlocked && sessionScreen.sessionPage != null
         checkPreviousSendButton.visibility = if ((reading || showComposer) && recovery) View.VISIBLE else View.GONE
         checkPreviousSendButton.isEnabled = unlocked && !activity.busy && reconciliation.reconciliationLoaded
@@ -634,16 +633,45 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
 
     private fun hasSendBlock() = draftSource?.let { activity.draftStore.id(it) in blockedSends } == true
 
+    /**
+     * No answer yet, either moments after this Send or before the first check on this screen.
+     * It still blocks another Send, but it is not a result the operator has to act on.
+     */
+    private fun awaitingFirstAnswer(action: PendingPhoneAction): Boolean {
+        if (action.action != 3) return false
+        val record = reconciliation.evidence[action.operationId]
+            ?: return !reconciliation.reconciliationLoaded || reconciliation.settling(action.operationId)
+        return record.state == PhoneActionState.UNKNOWN && record.acceptedEvidence.isEmpty() &&
+            record.dispatchedEvidence.isEmpty() && reconciliation.settling(action.operationId)
+    }
+
+    /** Normal progress of a direct Send in a live Session. The conversation shows it, so it needs no card. */
+    private fun progressesNormally(reference: PhoneSubmittedDraft, related: List<PendingPhoneAction>): Boolean {
+        val page = sessionScreen.sessionPage ?: return false
+        if (showingDrafts || offline.showingOffline || page.status != "ready" && page.status !in WORKING_SESSION_STATES ||
+            page.queue?.uncertain == true) return false
+        val actions = related.filter { it.draft == reference }
+        if (actions.isEmpty()) return postingSend && activity.busy
+        val action = actions.singleOrNull()?.takeIf { it.action == 3 } ?: return false
+        return checkingSend?.first?.operationId == action.operationId || awaitingFirstAnswer(action) ||
+            reconciliation.evidence[action.operationId]?.state in
+            setOf(PhoneActionState.ACCEPTED, PhoneActionState.QUEUED, PhoneActionState.DISPATCHED)
+    }
+
     private fun previousSendBlockReason(related: List<PendingPhoneAction>): Int? {
-        val states = related.map { reconciliation.evidence[it.operationId]?.state }
+        val waiting = related.filter(::awaitingFirstAnswer)
+        val states = (related - waiting.toSet()).map { reconciliation.evidence[it.operationId]?.state }
         return when {
-            checkingSend != null || activity.busy && untrackedSubmissions(related).isNotEmpty() -> R.string.phone_send_wait
+            checkingSend != null || postingSend && activity.busy && untrackedSubmissions(related).isNotEmpty() -> R.string.phone_send_sending
+            activity.busy && untrackedSubmissions(related).isNotEmpty() -> R.string.phone_send_wait
             hasSendBlock() || untrackedSubmissions(related).isNotEmpty() || states.any { it == null || it == PhoneActionState.UNKNOWN } ||
                 uncertainReservationActions(related).isNotEmpty() ->
                 R.string.phone_send_blocked_unknown
             PhoneActionState.DETAILS_REMOVED in states -> R.string.phone_send_history_missing
             PhoneActionState.REJECTED in states -> R.string.phone_send_rejected
             related.any(::requiresSendReview) -> R.string.phone_send_review
+            waiting.any { reconciliation.settling(it.operationId) } -> R.string.phone_send_sending
+            waiting.isNotEmpty() -> R.string.phone_send_wait
             else -> null
         }
     }
@@ -850,7 +878,9 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     }
 
     private fun renderSubmittedCards(show: Boolean, related: List<PendingPhoneAction>, key: Pair<String, PhoneControlTarget>?) {
-        val visible = if (show) submissions.filterValues { it.source.receiver to it.source.target == key } else emptyMap()
+        val visible = if (show) submissions.filter { (reference, draft) ->
+            draft.source.receiver to draft.source.target == key && !progressesNormally(reference, related)
+        } else emptyMap()
         val spacing = (8 * activity.resources.displayMetrics.density).toInt()
         if (submittedViews.keys.toList() != visible.keys.toList()) {
             clearSubmittedViews()
@@ -1367,6 +1397,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         loadedRevisions.clear()
         blockedSends.clear()
         checkingSend = null
+        postingSend = false
         submissions.clear()
         clearSubmittedViews()
         failedDraftCleanup.clear()
@@ -1709,6 +1740,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                     SystemClock.elapsedRealtime(), submitted, permitted)
             }
         }, { outcome ->
+            postingSend = false
             if (!activity.foreground) return@actTask
             if (outcome == PhoneControlOutcome.REVOKED || outcome == PhoneControlOutcome.UNAUTHENTICATED ||
                 outcome == PhoneControlOutcome.EXPIRED) {
@@ -1728,7 +1760,11 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             }
             activity.render()
             reconciliation.scheduleReconciliation(0)
-        }, reviewCurrent = { checkSendReview(review) }, before = { reconciliation.reconciliationLoaded = false }) { attempt, _ ->
+        }, reviewCurrent = { checkSendReview(review) }, before = {
+            reconciliation.reconciliationLoaded = false
+            postingSend = true
+        }) { attempt, _ ->
+            postingSend = false
             activity.busy = false
             if (!activity.foreground || authority.period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@actTask
             reconciliation.rememberAttempt(attempt)

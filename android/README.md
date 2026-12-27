@@ -429,12 +429,16 @@ the next Send goes straight to the Agent.
 Older waiting messages, including ordinary Sends added during cancellation
 or pause, stay paused until an explicit **Continue**.
 
-After either ordinary Send or the interrupting choice is attempted with a reserved action,
-the exact reviewed message and context appear in a read-only **Previous
-message** card. Its status distinguishes accepted (delivery not confirmed),
-waiting in queue, sent to Agent (result not known yet), confirmed completion,
-refusal, and an unknown delivery or later outcome. The **New message**
-box is empty. Typing there creates a separate local edit. **Not sent yet.
+After an ordinary Send the **New message** box is empty. The phone shows
+**Sending…** until the computer answers, and Send stays off for that moment.
+Normal progress needs nothing more: the conversation shows your message, and
+the waiting list shows a queued one. The microphone stays in the message box.
+
+If the result is still unknown after about six seconds, if the Send was
+refused or interrupted, or if the Session is no longer live, the exact reviewed
+message and context appear in a read-only **Previous message** card with a
+status and the next step. After **Stop current work and do this next** the card
+appears at once and follows each step. **Saved** lists every retained copy. Typing there creates a separate local edit. **Not sent yet.
 Saved on this phone.** confirms a successful local save. **Clear text** clears
 only that edit and its selected context.
 
@@ -571,6 +575,8 @@ and bookmarks. It lasts about eight seconds, longer with some accessibility
 settings. Opening another item, changing tabs, deleting again, leaving the
 screen or locking the phone ends Undo. Restarting never undoes a deletion.
 
+The phone keeps a copy of each Session you open, so you can read it offline.
+Copies without a bookmark are removed after 30 days.
 Tap a bookmark to keep an offline copy or release it. Change the limit in
 **Settings → Offline storage**. Use **More voice recordings** to load another
 page. If a store fails, the others remain available. Try **Retry loading saved

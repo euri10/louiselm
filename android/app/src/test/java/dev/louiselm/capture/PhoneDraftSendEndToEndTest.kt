@@ -262,7 +262,7 @@ class PhoneDraftSendEndToEndTest {
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_reply) }.performClick()
             assertEquals("Newer edit after the uncertain Send", controls2().filterIsInstance<EditText>().single().text.toString())
             assertEquals("Newer edit after the uncertain Send", store.list(secret).drafts.single().text)
-            assertTrue(controls2().filterIsInstance<TextView>().any { it.text == activity2.getString(R.string.phone_action_completed) })
+            assertTrue(activity2.reconciliation.evidence.values.any { it.action == 3 && it.state == PhoneActionState.COMPLETED })
             assertEquals(3, posts)
             assertTrue(controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_send) }.isEnabled)
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_send) }.performClick()
@@ -273,6 +273,9 @@ class PhoneDraftSendEndToEndTest {
             drain2()
             assertEquals(4, posts)
             assertEquals("", controls2().filterIsInstance<EditText>().single().text.toString())
+            // Without an answer, the quiet wait ends and the message shows as unknown.
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(7))
+            drain2()
             assertTrue(controls2().filterIsInstance<TextView>().any {
                 it !is EditText && it.text.toString() == "Newer edit after the uncertain Send"
             })

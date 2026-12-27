@@ -364,7 +364,8 @@ class PhoneSendRecoveryActivityTest {
         drain()
         submit(text)
         val original = pending.pending().single()
-        assertTrue(hasLabel("Sent to Agent. Result not known yet."))
+        assertFalse("Normal progress shows no card", hasLabel("Previous message"))
+        assertEquals(text, listing().submissions.getValue(requireNotNull(original.draft)).text)
         phone.previouslyDispatched += original.operationId
         phone.evidenceState = PhoneActionState.UNKNOWN
         phone.sessionStatus = "error"

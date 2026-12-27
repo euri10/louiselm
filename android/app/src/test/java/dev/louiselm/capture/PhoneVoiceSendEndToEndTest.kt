@@ -248,7 +248,7 @@ class PhoneVoiceSendEndToEndTest {
             holdHistory = false
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
             drainNext()
-            assertTrue(visible().filterIsInstance<TextView>().any { it.text == next.getString(R.string.phone_action_completed) })
+            assertTrue(next.reconciliation.evidence.values.any { it.action == 3 && it.state == PhoneActionState.COMPLETED })
             assertTrue(store.list(secret).submissions.isEmpty())
             assertEquals("Later phone edit", store.list(secret).drafts.single().text)
             val originalSource = store.list(secret).drafts.single().source
