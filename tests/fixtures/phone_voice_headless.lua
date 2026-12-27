@@ -22,7 +22,8 @@ local agent = {
   },
 }
 assert(Louise.setup({
-  -- Voice transcription needs only the default read connection.
+  -- The phone opens the voice recorder from Reply, which a read-only Session does not show.
+  phone_control = { enabled = true },
   capture = { service = { assert(nvim.env.LOUISELM_TEST_CAPTURE) } },
   agents = { codex = agent },
 }))

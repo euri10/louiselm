@@ -634,6 +634,8 @@ Original recordings, voice associations and pending action identities are separa
 ### Session voice recordings
 
 Open an authorized Session on the unlocked phone to record a voice instruction.
+A Session marked “Read only. Reply in Neovim.” has no voice recorder. **Record a
+note** on the Home screen always works.
 The screen discloses the phone → paired computer → OpenAI transcription
 route. **Stop voice recording** saves the original locally and requests
 transcription through the paired computer when the configured capability and
