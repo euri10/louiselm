@@ -167,7 +167,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # Building this pinned br takes 31 minutes. The script checks a cached one.
+      # Building this pinned br takes at least 31 minutes. The script checks a cached one.
       - uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/louiselm-native-br

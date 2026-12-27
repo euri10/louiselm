@@ -120,8 +120,10 @@ maintainer rather than falling back to one.
   resolve. If either read fails, regenerate evidence before proceeding.
   Use `--status` for a summary or `--status --json` for full advice.
   The helper no longer forwards arbitrary arguments to just one read.
-  Use the coordinated build pinned by `scripts/build-ci-br` for guarded
+  Use the upstream build pinned by `scripts/build-ci-br` for guarded
   `br coordination reclaim`. Qualify it by commit and build profile.
+  Report `br` bugs upstream and do not patch them here. Avoid `br sync --merge`
+  while beads_rust #661 is open: a comment can move to the wrong issue.
   A version number alone cannot establish tracker compatibility.
   Never roll back only the binary.
   Reconcile later writes before restoring a paired tracker and binary backup.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build the qualified br, or accept a cached one. CI keys its cache on this file.
+# Build the pinned upstream br, or accept a cached one. CI keys its cache on this file.
 set -euo pipefail
-revision=72611339ae89495b7ac387e21e11d7a50c80d25f
+revision=e69db8ba203f28ce79c140fd992126c4abc3bf9a
 output="$RUNNER_TEMP/louiselm-native-br"
 qualified() {
 	"$1" version --json | jq -e --arg revision "$revision" '.commit == $revision'
@@ -11,7 +11,7 @@ if [[ -x $output ]]; then
 	exit
 fi
 git init --quiet "$RUNNER_TEMP/qualified-br"
-git -C "$RUNNER_TEMP/qualified-br" fetch --depth=1 https://github.com/euri10/beads_rust.git "$revision"
+git -C "$RUNNER_TEMP/qualified-br" fetch --depth=1 https://github.com/Dicklesworthstone/beads_rust.git "$revision"
 git -C "$RUNNER_TEMP/qualified-br" checkout --quiet --detach FETCH_HEAD
 test "$(git -C "$RUNNER_TEMP/qualified-br" rev-parse HEAD)" = "$revision"
 cd "$RUNNER_TEMP/qualified-br"
