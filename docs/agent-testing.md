@@ -79,16 +79,27 @@ The direct quality gates are:
 ```bash
 stylua --check .
 lua-language-server --check . --checklevel=Warning
+python3 scripts/test-luals.py
 python3 scripts/test-lua-runner.py
 ./scripts/test-lua
+python3 skills/louiselm-usage-reflect/scripts/test_query.py "$PWD"
 ./scripts/generate-api-appendix --check
 ./scripts/generate-luacats --check
 ./scripts/generate-vimdoc --check
 ./scripts/generate-plugin-version --check
 ```
 
+`.luarc.json` makes accidental globals and dead code blocking diagnostics.
+`test-luals.py` opens a separate consumer workspace with the plugin on the
+library path. It checks the diagnostic code and line for each type error and
+requires the valid configuration to stay clean. The usage skill test runs its
+real Neovim bridge against a disposable database.
+
 Permission fixtures must set and verify their intended modes even under
-`umask 077` (louiselm-recording-fixture-umask-69fu8).
+`umask 077` (louiselm-recording-fixture-umask-69fu8). The Lua runner tests
+also exercise a long checkout containing spaces and the word `new`, wrapped
+folder paths, and an editor exit with a temporary path longer than a Linux
+Unix socket address.
 
 Usage benchmark harness changes also run `python3 scripts/test-usage-benchmark.py`.
 It injects SQLite exits, signals and timeout into disposable synthetic captures
@@ -138,8 +149,22 @@ physical Android acceptance. CI runs it in the `capture-neovim` job.
 
 They are separate crates with separate lockfiles, not a workspace, so a gate run
 in one says nothing about the others. CI runs each as a separate job.
+Cache Cargo downloads only. Give each checkout or displaced-source experiment
+its own target directory. A reused target can run a different checkout's test
+binary even with an unchanged lockfile (louiselm-9j3r6).
 `usage-cli` links the system SQLite library (development headers and pkg-config
 are required to build it); its offline tests never read the operator's histories.
+
+After the Capture tests, run `python3 scripts/test-capture-isolated.py inventory`
+from the repository root. It compares Cargo's compiled list of ignored tests
+with the CI groups. Assign any new ignored test to a group that supplies its
+fixtures. Only the disposable receiver child is launched by another test.
+The HTTPS read test runs both with Android and with Neovim alone. Each group
+checks the exact selection before running its tests one at a time. Follow the
+namespace setup in CI. The clock group binds `/proc/uptime` over itself in a
+private mount namespace so the data stays readable but the mount ID changes.
+It then covers the clock with a non-procfs source. Both must fail at the
+mount check.
 
 Phone namespace-exclusion changes also run the ignored
 `real_receiver_and_offline_cutoff_share_exclusion` integration test in a
@@ -293,11 +318,15 @@ reporting one missing dependency, because `skills/discovery.lua` degrades to a
 data. CI installs `lyaml` itself, so this gap is only ever hit locally
 (louiselm-zpsj).
 
-Run one file with `./scripts/test-lua tests/schema/dsl_spec.lua`. The runner
-returns nonzero if collection fails or finds no cases, and lets MiniTest's
-reporter finish the asynchronous run and report test failures. Its offline
-regression is `python3 scripts/test-lua-runner.py`; CI runs it alongside
-the suite. For interactive debugging, start `nvim -u ./tests/minimal_init.lua` and run
+Run one file with `./scripts/test-lua tests/schema/dsl_spec.lua`. Each selected
+file must contribute cases. The headless runner requires a completed MiniTest
+report, a passing result for every case and no uncaught Lua errors from editor
+callbacks. MiniTest records skips as notes. The ordinary suite allows notes
+for timing and missing native fixtures. CI sets `LOUISELM_TEST_NO_NOTES=1`
+when the native fixtures must run. Exercise both modes and early exits with
+`python3 scripts/test-lua-runner.py`.
+
+For interactive debugging, start `nvim -u ./tests/minimal_init.lua` and run
 `:lua MiniTest.run()`; starting Neovim without `--headless` intentionally keeps
 the editor open.
 

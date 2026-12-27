@@ -209,12 +209,12 @@ jobs:
           rustup toolchain install
           sudo apt-get update
           sudo apt-get install --yes libsqlite3-dev pkg-config
+      # Cache downloads only. A shared target can run a different checkout's
+      # test executable when source timestamps go backwards (louiselm-9j3r6).
       - uses: actions/cache@v6
         with:
-          path: |
-            ~/.cargo/registry
-            usage-cli/target
-          key: cargo-usage-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('usage-cli/Cargo.lock') }}
+          path: ~/.cargo/registry
+          key: cargo-sources-usage-${{ runner.os }}-${{ hashFiles('usage-cli/Cargo.lock') }}
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --all-features --locked -- -D warnings
       - run: cargo test --all-features --locked
@@ -352,33 +352,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - part: answers and sending
-            tests: >-
-              phone_control::http::interaction_tests::pinned_android_and_desktop_answer_the_same_question_once
-              cli::service::tests::phone_send::one_enrollment_sends_to_selected_agents_across_restarts
-              cli::service::tests::phone_send::unavailable_send_then_reviewed_send_after_enablement
-              cli::service::tests::phone_send::reviewed_drafts_survive_send_orderings_and_reconcile
-              cli::service::tests::phone_send::cleanup::completed_send_cleanup_survives_restart_without_replaying
-              cli::service::tests::phone_send::cleanup::owner_fenced_send_cleanup_survives_restart_without_replaying
-          - part: reading and voice
-            tests: >-
-              phone_control::http::interaction_tests::pinned_android_reconciles_answers_and_rejects_permissions
-              phone_control::http::tests::https_read_reaches_a_real_headless_session
-              phone_control::http::selection_tests::android_selection_reaches_a_real_owner_with_no_sessions
-              phone_control::http::create_tests::android_creation_and_replay_survive_controller_replacement
-              phone_control::http::voice_tests::pinned_receiver_and_android_review_archived_voice
-              phone_control::http::voice_job_tests::pinned_android_recording_reaches_authorized_receiver_and_editable_draft
-          - part: settings and requests
-            tests: >-
-              phone_control::http::interaction_tests::pinned_android_and_desktop_answer_plans_and_question_sets
-              phone_control::http::settings_tests::pinned_android_displays_acknowledged_session_settings
-              phone_control::http::setting_write_tests::personal_android_changes_advertised_session_setting
-              phone_control::http::setting_write_tests::personal_android_closes_quiet_and_working_sessions
-              phone_control::http::queue_tests::personal_android_changes_the_session_queue
-              phone_control::http::permission_tests::pinned_android_reads_current_permission_until_desktop_resolution
-              phone_control::http::interaction_tests::pinned_android_reads_current_interaction_until_desktop_resolution
-              phone_control::http::voice_job_tests::send::reviewed_voice_reaches_only_the_selected_native_session
+        part: [answers and sending, reading and voice, settings and requests]
     steps:
       - uses: actions/checkout@v7
       # Match the Android job's cache paths and keys. Only that job saves them.
@@ -448,7 +422,7 @@ jobs:
 
       - name: Test phone-control end to end
         env:
-          TESTS: ${{ matrix.tests }}
+          PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
           export JAVA_HOME="$JAVA_HOME_25_X64"
@@ -458,13 +432,9 @@ jobs:
           LOUISELM_TEST_NVIM="$(command -v nvim)"
           export LOUISELM_TEST_NVIM
           rustup toolchain install
+          cargo fetch --manifest-path capture-service/Cargo.toml --locked
           cargo build --manifest-path capture-service/Cargo.toml --locked --bin louiselm-capture
-          run() { cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$1" -- --exact --ignored "${@:2}"; }
-          for test in $TESTS; do
-            # Cargo otherwise succeeds when an exact test filter matches nothing.
-            run "$test" --list | grep -Fx "$test: test"
-            run "$test"
-          done
+          python3 scripts/test-capture-isolated.py "$PART"
 
   format:
     name: stylua
@@ -508,6 +478,7 @@ jobs:
       # undefined-global rather than reporting diagnostics and exiting 0.
       - name: Check
         run: lua-language-server --check . --checklevel=Warning
+      - run: python3 scripts/test-luals.py
 
       - uses: rhysd/action-setup-vim@v1
         with:
@@ -604,6 +575,9 @@ jobs:
       - name: Verify usage benchmark failure artifacts
         run: python3 scripts/test-usage-benchmark.py
 
+      - name: Test the usage skill against a disposable database
+        run: python3 skills/louiselm-usage-reflect/scripts/test_query.py "$PWD"
+
   capture-service:
     name: cargo (capture-service)
     runs-on: ubuntu-latest
@@ -618,14 +592,13 @@ jobs:
           set -eu
           rustup toolchain install
 
-      - name: Cache cargo
+      - name: Cache Cargo downloads only
         uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            capture-service/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('capture-service/Cargo.lock') }}
+          key: cargo-sources-capture-${{ runner.os }}-${{ hashFiles('capture-service/Cargo.lock') }}
 
       - name: Format
         run: cargo fmt --check
@@ -636,6 +609,7 @@ jobs:
       - name: Test
         run: cargo test --all-features --locked
 
+      - run: python3 ../scripts/test-capture-isolated.py inventory
       - name: Test phone host reference candidate
         run: python3 ../scripts/test-phone-host.py
 
@@ -650,21 +624,21 @@ jobs:
             set -eu
             ip link set lo up
             ip addr add 10.254.0.1/32 dev lo
-            for spec in \
-              phone_namespace_scope:real_receiver_and_offline_cutoff_share_exclusion \
-              phone_revoke_lock:offline_forget_succeeds_after_receiver_death_with_duplicate_and_paused_neovim
-            do
-              target=${spec%%:*}
-              test_name=${spec#*:}
+            exec setpriv --reuid "$1" --regid "$2" --init-groups \
+              env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" "LOUISELM_TEST_NVIM=$6" LANG=C.UTF-8 \
+              "LOUISELM_HOST_NET=$7" python3 ../scripts/test-capture-isolated.py exclusion
+          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}" "$(command -v nvim)" "$(readlink /proc/self/ns/net)"
+
+      - name: Reject a substituted boot clock
+        run: |
+          sudo unshare --mount --propagation private -- /bin/sh -c '
+            set -eu
+            for source in /proc/uptime /dev/null; do
+              mount --bind "$source" /proc/uptime
               setpriv --reuid "$1" --regid "$2" --init-groups \
-                env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" "LOUISELM_TEST_NVIM=$6" LANG=C.UTF-8 \
-                cargo test --offline --locked --test "$target" -- --ignored --exact "$test_name" --list |
-                grep -Fx "$test_name: test"
-              setpriv --reuid "$1" --regid "$2" --init-groups \
-                env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" "LOUISELM_TEST_NVIM=$6" LANG=C.UTF-8 \
-                cargo test --offline --locked --test "$target" -- --ignored --exact "$test_name"
+                env -i "HOME=$3" "PATH=$4" LANG=C.UTF-8 python3 ../scripts/test-capture-isolated.py clock
             done
-          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}" "$(command -v nvim)"
+          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH"
 
       - name: Test personal phone approval and durable startup
         run: |
@@ -673,9 +647,9 @@ jobs:
             mount -t tmpfs -o mode=0755 tmpfs /run
             ip link set lo up
             exec setpriv --reuid "$1" --regid "$2" --init-groups \
-              env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 cargo test --offline --locked \
-              --test personal_phone_startup -- --ignored --test-threads=1
-          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}"
+              env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 \
+              "LOUISELM_HOST_NET=$6" python3 ../scripts/test-capture-isolated.py startup
+          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}" "$(readlink /proc/self/ns/net)"
 
       - name: Test capture without transcription credentials
         run: |
@@ -683,9 +657,9 @@ jobs:
             set -eu
             ip link set lo up
             exec setpriv --reuid "$1" --regid "$2" --init-groups \
-              env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 cargo test --offline --locked \
-              --test voice_cli -- --ignored --exact missing_transcription_configuration_preserves_real_capture_upload
-          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}"
+              env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 \
+              "LOUISELM_HOST_NET=$6" python3 ../scripts/test-capture-isolated.py voice
+          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}" "$(readlink /proc/self/ns/net)"
 
       - name: Test registration consumers in private namespaces
         run: |
@@ -696,10 +670,9 @@ jobs:
             chown "$1:$2" /run/louiselm-phone-host
             ip link set lo up
             exec setpriv --reuid "$1" --regid "$2" --init-groups \
-              env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 cargo test --offline --locked \
-              --test managed_registration_cli -- --ignored --exact \
-              pair_and_serve_consume_registration_without_granting_authority
-          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}"
+              env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 \
+              "LOUISELM_HOST_NET=$6" python3 ../scripts/test-capture-isolated.py registration
+          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}" "$(readlink /proc/self/ns/net)"
 
       - name: Documentation
         env:
@@ -721,8 +694,7 @@ jobs:
           version: stable
       - name: Test signed editor discovery without a write registrar
         run: |
-          LOUISELM_TEST_NVIM="$(command -v nvim)" cargo test --locked --lib \
-            phone_control::http::roster_tests::signed_editor_roster -- --exact --ignored
+          LOUISELM_TEST_NVIM="$(command -v nvim)" python3 ../scripts/test-capture-isolated.py roster
 
       - name: Test native phone admission ordering
         working-directory: .
@@ -739,29 +711,22 @@ jobs:
             set -eu
             mount -t tmpfs -o mode=0755 tmpfs /run
             ip link set lo up
-            for test_name in pending_commit_is_fenced_after_offline_forget_and_survives_restart \
-              restart_refuses_outstanding_proofs_and_requests_but_keeps_approval; do
-              setpriv --reuid "$1" --regid "$2" --init-groups \
-                env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" "LOUISELM_TEST_NVIM=$6" LANG=C.UTF-8 \
-                cargo test --offline --locked --test personal_phone_pending_forget -- --ignored --exact "$test_name" --list |
-                grep -Fx "$test_name: test"
-              setpriv --reuid "$1" --regid "$2" --init-groups \
-                env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" "LOUISELM_TEST_NVIM=$6" LANG=C.UTF-8 \
-                cargo test --offline --locked --test personal_phone_pending_forget -- --ignored --exact "$test_name"
-            done
-          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}" "$(command -v nvim)"
+            exec setpriv --reuid "$1" --regid "$2" --init-groups \
+              env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" "LOUISELM_TEST_NVIM=$6" LANG=C.UTF-8 \
+              "LOUISELM_HOST_NET=$7" python3 ../scripts/test-capture-isolated.py pending
+          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}" "$(command -v nvim)" "$(readlink /proc/self/ns/net)"
 
       - name: Test Neovim phone-control boundaries
         working-directory: .
+        env:
+          LOUISELM_TEST_NO_NOTES: "1"
         run: |
           set -eu
           ./scripts/install-test-deps
-          LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            ./scripts/test-lua tests/phone_control/real_verifier_spec.lua
-          LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            ./scripts/test-lua tests/phone_control/real_clock_spec.lua
-          LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            ./scripts/test-lua tests/phone_control/real_process_spec.lua
+          export LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture"
+          for spec in real_verifier real_clock real_process transport native_owner_integration action_controller; do
+            ./scripts/test-lua "tests/phone_control/${spec}_spec.lua"
+          done
           sudo timeout 120 unshare --mount --pid --fork --mount-proc --propagation private -- /bin/sh -c '
             set -eu
             i=0
@@ -771,26 +736,17 @@ jobs:
             done
             mount -t proc proc /proc
             exec setpriv --reuid "$1" --regid "$2" --init-groups \
-              env "HOME=$3" "PATH=$4" "LOUISELM_TEST_CAPTURE=$5" LOUISELM_TEST_PROC_MULTIREAD=1 \
+              env "HOME=$3" "PATH=$4" "LOUISELM_TEST_CAPTURE=$5" LOUISELM_TEST_PROC_MULTIREAD=1 LOUISELM_TEST_NO_NOTES=1 \
               ./scripts/test-lua tests/phone_control/proc_multiread_spec.lua
-          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$PWD/capture-service/target/debug/louiselm-capture"
-          LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            ./scripts/test-lua tests/phone_control/transport_spec.lua
-          LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            ./scripts/test-lua tests/phone_control/native_owner_integration_spec.lua
+          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$LOUISELM_TEST_CAPTURE"
           sudo timeout 120 unshare --mount --net --propagation private -- /bin/sh -c '
             set -eu
             mount -t tmpfs -o mode=0755 tmpfs /run
             ip link set lo up
             for spec in action_journal action_phase_journal action_dispatch; do
               setpriv --reuid "$1" --regid "$2" --init-groups \
-                env "HOME=$3" "PATH=$4" "LOUISELM_TEST_CAPTURE=$5" LOUISELM_TEST_PHONE_NAMESPACE=1 \
+                env "HOME=$3" "PATH=$4" "LOUISELM_TEST_CAPTURE=$5" LOUISELM_TEST_PHONE_NAMESPACE=1 LOUISELM_TEST_NO_NOTES=1 \
                 ./scripts/test-lua "tests/phone_control/${spec}_spec.lua"
             done
-          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$PWD/capture-service/target/debug/louiselm-capture"
-          LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            ./scripts/test-lua tests/phone_control/action_controller_spec.lua
-          LOUISELM_TEST_NVIM="$(command -v nvim)" \
-            LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            cargo test --manifest-path capture-service/Cargo.toml --locked --lib \
-              phone_control::http::tests::https_read_reaches_a_real_headless_session -- --exact --ignored
+          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$LOUISELM_TEST_CAPTURE"
+          LOUISELM_TEST_NVIM="$(command -v nvim)" python3 scripts/test-capture-isolated.py editor

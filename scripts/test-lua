@@ -1,18 +1,18 @@
 #!/usr/bin/env sh
 set -eu
 
-if [ "$#" -gt 1 ]; then
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ -z "$1" ]; }; then
   echo "usage: $0 [test-file]" >&2
   exit 2
 fi
 
-if [ "$#" -eq 1 ]; then
-  export LOUISELM_TEST_FILE="$1"
-  command='lua MiniTest.run_file(vim.env.LOUISELM_TEST_FILE)'
-else
-  command='lua MiniTest.run()'
+# A spec or a scheduled callback can quit Neovim successfully before MiniTest
+# finishes. Only the reporter can confirm that all collected cases ran.
+result=$(mktemp -d)
+trap 'rm -f "$result/passed"; rmdir "$result"' EXIT
+LOUISELM_TEST_FILE="${1-}" LOUISELM_TEST_RESULT="$result/passed" \
+  nvim --headless --noplugin -i NONE -u ./tests/minimal_init.lua -c 'luafile tests/run.lua' -c '1cquit'
+if [ ! -f "$result/passed" ]; then
+  echo "Neovim exited before the test report" >&2
+  exit 1
 fi
-
-# MiniTest's reporter exits after asynchronous execution. Reaching this fallback
-# means collection failed or found no cases, so it must not report success.
-exec nvim --headless --noplugin -u ./tests/minimal_init.lua -c "$command" -c '1cquit'

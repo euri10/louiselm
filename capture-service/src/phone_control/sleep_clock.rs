@@ -309,7 +309,16 @@ mod tests {
     #[test]
     #[ignore = "requires a disposable mount namespace with replaced proc clock sources"]
     fn replaced_proc_clock_sources_are_rejected() {
-        assert!(sample().is_err());
+        // A bind of procfs has a new mount ID. An ordinary file also loses
+        // the procfs identity. A failure to parse uptime proves neither.
+        let reason = sample().unwrap_err().to_string();
+        assert!(
+            matches!(
+                reason.as_str(),
+                "boot clock mount changed" | "boot clock mount is unavailable"
+            ),
+            "{reason}"
+        );
     }
 
     #[test]

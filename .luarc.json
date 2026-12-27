@@ -1,0 +1,14 @@
+{
+  "runtime.version": "LuaJIT",
+  "diagnostics.neededFileStatus": {
+    "global-element": "Any"
+  },
+  "diagnostics.severity": {
+    "code-after-break": "Warning",
+    "empty-block": "Warning",
+    "redundant-return": "Warning",
+    "unreachable-code": "Warning",
+    "unused-function": "Warning",
+    "unused-label": "Warning"
+  }
+}
