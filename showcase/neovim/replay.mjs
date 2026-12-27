@@ -16,6 +16,8 @@ import { chromium } from 'playwright';
 const {values} = parseArgs({options: {step: {type: 'boolean'}, external: {type: 'boolean'}}});
 const root = resolve(import.meta.dirname, '../..');
 const output = process.env.SHOWCASE_OUTPUT || join(homedir(), '.cache/louiselm-showcase/neovim');
+const font = 'NotoSansM Nerd Font Mono';
+const fonts = globSync(join(homedir(), '.cache/louiselm-showcase/fonts/NotoSansMNerdFontMono-{Regular,Bold}.ttf'));
 const grid = {cols: 94, rows: 24};
 const margin = 20;
 // Resolve an asdf shim before dropping the caller's HOME and PATH.
@@ -30,6 +32,7 @@ const env = {
   XDG_DATA_HOME: join(home, 'data'), TMPDIR: home, LANG: 'C.UTF-8',
   PATH: dirname(nvim) + ':/usr/bin:/bin', TERM: 'xterm-256color', COLORTERM: 'truecolor',
   SHOWCASE_ROOT: root,
+  SHOWCASE_THEME: join(homedir(), '.local/share/nvim/site/pack/core/opt/nvim'),
 };
 const cues = new Map(['assigned', 'workers', 'review'].map(name => [name, Promise.withResolvers()]));
 const server = createServer({allowHalfOpen: true}, socket => {
@@ -50,20 +53,27 @@ try {
   // PTY stream, including cursor motion, colors, borders and wide cells.
   const viewer = join(root, 'node_modules/playwright-core/lib/vite/traceViewer');
   const html = join(home, 'terminal.html');
-  writeFileSync(html, `<body style="margin:${margin}px;background:#14161b">`);
+  writeFileSync(html, `<body style="margin:${margin}px;background:#303446">`);
   await page.goto(pathToFileURL(html).href);
   await page.addStyleTag({path: globSync(join(viewer, 'xtermModule*.css'))[0]});
-  await page.evaluate(async ({url, grid}) => {
+  await page.evaluate(async ({url, grid, font, fonts}) => {
+    for (const file of fonts) {
+      const weight = file.endsWith('-Bold.ttf') ? 'bold' : 'normal';
+      const face = new FontFace(font, `url("${file}")`, {weight});
+      document.fonts.add(await face.load());
+    }
     const { Terminal } = (await import(url)).default;
     const term = window.term = new Terminal({
-      ...grid, fontSize: 18, lineHeight: 1.15, fontFamily: 'DejaVu Sans Mono', scrollback: 0,
-      theme: {background: '#14161b'},
+      ...grid, fontSize: 18, lineHeight: 1.15, scrollback: 0,
+      fontFamily: `"${font}", "Noto Sans Mono", monospace`,
+      theme: {background: '#303446'},
     });
     term.open(document.body);
     term.focus();
     window.screenText = () => Array.from({length: term.rows}, (_, i) =>
       term.buffer.active.getLine(i).translateToString(true)).join('\n');
-  }, {grid, url: pathToFileURL(globSync(join(viewer, 'assets/xtermModule-*.js'))[0]).href});
+  }, {grid, font, fonts: fonts.map(file => pathToFileURL(file).href),
+    url: pathToFileURL(globSync(join(viewer, 'assets/xtermModule-*.js'))[0]).href});
   editor = spawn('script', ['-qefc',
     `stty rows ${grid.rows} cols ${grid.cols}; exec nvim -n -i NONE --noplugin --listen "$XDG_RUNTIME_DIR/editor" -u "$SHOWCASE_ROOT/showcase/neovim/init.lua"`,
     '/dev/null'], {env, cwd, stdio: ['pipe', 'pipe', 'inherit']});
@@ -85,7 +95,7 @@ try {
   async function frame(name, ...parts) {
     await see(...parts);
     const text = await page.evaluate(() => screenText());
-    assert(text.includes('ACP options: Model=Sol'), 'missing Model in ' + name);
+    assert(text.includes('ACP options: Model=Demo Model'), 'missing Model in ' + name);
     assert(text.includes('Telemetry: context='), 'missing usage in ' + name);
     const unsafe = text.replace(/\b(?:n\/a|demo\/(?:a|b|checkout)|context=(?:320|480|640)\/8000|3\/3)\b/g, '');
     assert(!/[\\/@]|[a-f0-9]{12,}|session-(?![123]\b)/i.test(unsafe), 'unexpected path or ID in ' + name);

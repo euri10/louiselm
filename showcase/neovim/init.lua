@@ -4,7 +4,9 @@ local root = assert(nvim.env.SHOWCASE_ROOT)
 nvim.opt.runtimepath:prepend(root)
 nvim.opt.runtimepath:prepend(root .. "/.deps/snacks.nvim")
 nvim.o.termguicolors = true
-nvim.cmd.colorscheme("default")
+nvim.opt.runtimepath:prepend(assert(nvim.env.SHOWCASE_THEME))
+require("catppuccin").setup({ flavour = "frappe" })
+nvim.cmd.colorscheme("catppuccin")
 nvim.opt.fillchars:append({ eob = " " })
 nvim.o.laststatus = 0
 nvim.o.showmode = false
@@ -41,19 +43,6 @@ require("snacks").setup({
     },
   },
 })
-
-local highlight = nvim.api.nvim_set_hl
-highlight(0, "WinBar", { fg = "#9caabc", bold = true })
-highlight(0, "WinBarNC", { link = "WinBar" })
-highlight(0, "LouiselmStatusWarning", { fg = "#ffd354", bold = true })
-highlight(0, "LouiselmStatusReady", { fg = "#64dca8", bold = true })
-highlight(0, "LouiselmStatusActive", { fg = "#91bcff", bold = true })
-highlight(0, "LouiselmAcpValue", { fg = "#bed2eb" })
-highlight(0, "SnacksPickerListCursorLine", { bg = "#314361" })
-highlight(0, "FloatTitle", { fg = "#ffe08a", bold = true })
-highlight(0, "NormalFloat", { bg = "#202938" })
-highlight(0, "SnacksPickerBorder", { fg = "#7895bb" })
-highlight(0, "SnacksPickerTotals", { fg = "#97acc8" })
 
 assert(require("louiselm").setup({
   agents = {

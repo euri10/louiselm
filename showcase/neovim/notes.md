@@ -4,8 +4,15 @@ Run `node showcase/neovim/replay.mjs` from the repository root.
 It writes six PNGs to `~/.cache/louiselm-showcase/neovim/`.
 Use `--step` to pause after each picture and press Enter to continue.
 The replay needs Node 24, the repository's Playwright and
-`.deps/snacks.nvim`, Chrome, DejaVu Sans Mono, util-linux script,
+`.deps/snacks.nvim`, Chrome, NotoSansM Nerd Font Mono, util-linux script,
 Neovim, SQLite and Python 3.
+
+The editor reads only Catppuccin from the installed Neovim packages.
+It uses Frappe from `~/.local/share/nvim/site/pack/core/opt/nvim`
+(commit `0fc09c2756ba025daca0ade5134665cadd78c5c9`).
+For local font files, put `NotoSansMNerdFontMono-Regular.ttf` and
+`NotoSansMNerdFontMono-Bold.ttf` in `~/.cache/louiselm-showcase/fonts/`.
+Without the Nerd Font the terminal falls back to system Noto Sans Mono.
 
 The editor runs in a temporary home. The scripted Agent reports an invented
 Model and context counts. The replay approves the assignments and selects

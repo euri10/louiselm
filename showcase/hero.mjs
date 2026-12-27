@@ -15,8 +15,8 @@ try {
   }});
   const page = await browser.newPage({offline: true, viewport: {width: 900, height: 510}, deviceScaleFactor: 3});
   await page.setContent(`<!doctype html><style>
-    body { margin: 0; height: 100vh; display: flex; align-items: center; background: #14161b }
-    #phone { border: 1px solid #728095; border-radius: 14px; margin-left: 6px }
+    body { margin: 0; height: 100vh; display: flex; align-items: center; background: #303446 }
+    #phone { border: 1px solid #737994; border-radius: 14px; margin-left: 6px }
   </style><img width="664" src="${screen('neovim')}"><img id="phone" width="214" src="${screen('phone')}">`);
   await page.evaluate(() => Promise.all(Array.from(document.images, image => image.decode())));
   const path = join(root, 'hero.png');

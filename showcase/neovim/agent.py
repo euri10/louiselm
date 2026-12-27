@@ -86,7 +86,7 @@ for line in sys.stdin:
     elif method == "session/new":
         send(id=msg["id"], result={"sessionId": next(ids), "configOptions": [{
             "id": "model", "category": "model", "name": "Model", "type": "select",
-            "currentValue": "sol", "options": [{"value": "sol", "name": "Sol"}],
+            "currentValue": "demo", "options": [{"value": "demo", "name": "Demo Model"}],
         }]})
     elif method == "session/prompt":
         send(method="session/update", params={
