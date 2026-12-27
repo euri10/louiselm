@@ -1636,6 +1636,29 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    fun newSessionSaysNothingWasSentWhenTheFingerprintIsCancelled() {
+        PhoneScreenFixture.sendSupported = true
+        openNewSession()
+        choice("Project. Choose a project").performClick()
+        choice("atlas. ${projects.first().path}").performClick()
+        choice("Agent. Choose an Agent").performClick()
+        shownButtonText("codex").performClick()
+        shownButtonText("Create Session").performClick()
+        repeat(3) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.prompts)
+        requireNotNull(PhoneScreenFixture.error).invoke(true)
+        repeat(5) { drainBackground() }
+        assertTrue(visibleLabels(activity.window.decorView).toString(), visibleText("Authentication cancelled. Action not sent."))
+        assertTrue(activity.sheetVisible)
+        assertTrue(activity.pendingActionsStore.pendingForAdmission().isEmpty())
+        assertTrue(choice("Project. atlas. ${projects.first().path}").isShown)
+        assertTrue(choice("Agent. codex").isShown)
+        shownButtonText("Create Session").performClick()
+        repeat(3) { drainBackground() }
+        assertEquals(2, PhoneScreenFixture.prompts)
+    }
+
+    @Test
     fun newSessionPauseClearsTheSheet() {
         openNewSession()
         choice("Project. Choose a project").performClick()
