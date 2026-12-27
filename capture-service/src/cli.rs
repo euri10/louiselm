@@ -10,7 +10,8 @@ use std::{
 
 use clap::{CommandFactory, Parser};
 use qrcode::{
-    QrCode,
+    EcLevel, QrCode, Version,
+    bits::Bits,
     render::{svg, unicode},
 };
 use serde::Serialize;
@@ -772,8 +773,22 @@ fn configure_network(
     Ok(())
 }
 
-fn pairing_qr(payload: &str) -> Result<QrCode, qrcode::types::QrError> {
-    QrCode::with_error_correction_level(payload.as_bytes(), qrcode::EcLevel::L)
+fn pairing_qr(offer: &crate::PairingOffer) -> Result<QrCode, CliError> {
+    let payload = serde_json::to_string(offer)?;
+    // Version 8-L has 1552 bits. One 64-character uppercase hex segment costs
+    // 13 + 32 * 11 bits, leaving room for two 12-bit headers and 145 JSON bytes.
+    // Automatic segmentation can instead merge alternating digits and letters into byte mode.
+    if payload.len() <= 64 + 145
+        && let Some((before, after)) = payload.rsplit_once(&offer.token)
+    {
+        let mut bits = Bits::new(Version::Normal(8));
+        bits.push_byte_data(before.as_bytes())?;
+        bits.push_alphanumeric_data(offer.token.as_bytes())?;
+        bits.push_byte_data(after.as_bytes())?;
+        bits.push_terminator(EcLevel::L)?;
+        return Ok(QrCode::with_bits(bits, EcLevel::L)?);
+    }
+    Ok(QrCode::with_error_correction_level(payload, EcLevel::L)?)
 }
 
 fn pair(paths: &Paths, svg_path: Option<&Path>) -> Result<(), CliError> {
@@ -791,8 +806,7 @@ fn pair(paths: &Paths, svg_path: Option<&Path>) -> Result<(), CliError> {
         now_ms(),
         PAIRING_TTL_MS,
     )?;
-    let payload = serde_json::to_string(&offer)?;
-    let code = pairing_qr(&payload)?;
+    let code = pairing_qr(&offer)?;
     if let Some(path) = svg_path {
         let rendered = code
             .render::<svg::Color>()
@@ -1045,12 +1059,39 @@ mod tests {
                 600_000,
             )
             .expect("offer");
+        assert_eq!(offer.token.len(), 64);
+        assert!(
+            offer
+                .token
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F'))
+        );
         let payload = serde_json::to_string(&offer).expect("json");
         assert_eq!(payload.len(), 201);
-        assert_eq!(pairing_qr(&payload).expect("qr").width(), 49);
+        assert_eq!(pairing_qr(&offer).expect("qr").width(), 49);
         registry
             .consume(&offer.token, "Pixel", 1_800_000_000_001)
             .expect("pair");
+    }
+
+    #[test]
+    fn pairing_qr_with_alternating_digits_and_letters() {
+        let mut offer = crate::PairingOffer {
+            version: 2,
+            receiver_url: "https://192.168.10.100:7391".into(),
+            receiver_identity_sha256: "ad".repeat(32),
+            token: "A1A1A1A1A1A141A181A1A1A1A1A1A1A1".repeat(2),
+            expires_at_ms: 1_800_000_600_000,
+        };
+        assert_eq!(serde_json::to_vec(&offer).expect("json").len(), 201);
+        assert_eq!(pairing_qr(&offer).expect("qr").width(), 49);
+
+        offer.receiver_url = "https://abcdefghijklmn.example:7391".into();
+        assert_eq!(serde_json::to_vec(&offer).expect("json").len(), 209);
+        assert_eq!(pairing_qr(&offer).expect("qr").width(), 49);
+        offer.receiver_url = "https://abcdefghijklmno.example:7391".into();
+        assert_eq!(serde_json::to_vec(&offer).expect("json").len(), 210);
+        assert!(pairing_qr(&offer).expect("larger qr").width() > 49);
     }
 
     #[test]

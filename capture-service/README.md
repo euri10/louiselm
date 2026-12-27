@@ -318,6 +318,9 @@ revocable device credential; only hashes of tokens and credentials are
 persisted by the receiver. Renewing the TLS certificate with the same persisted
 receiver key does not require re-pairing; replacing the key does.
 
+Pairing offers up to 209 bytes use a 49 × 49 QR grid (version 8) for every
+token. Longer receiver URLs can require a larger grid.
+
 `status` reports the selected profile, bind and advertised URL, whether that
 configuration is phone-reachable, the paired-device count, and each device's
 last successful delivery time. A paired device with only the loopback default
