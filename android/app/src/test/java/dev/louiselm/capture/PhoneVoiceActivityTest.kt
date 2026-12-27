@@ -262,13 +262,9 @@ class PhoneVoiceActivityTest {
     }
 
     private fun create(target: PhoneControlTarget? = VoiceScreenFixture.target) {
-        val app = RuntimeEnvironment.getApplication()
-        val intent = Intent(app, PhoneControlActivity::class.java)
-        if (target != null) intent.putExtra(PhoneControlActivity.ATTENTION, true)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, target.controllerId)
-            .putExtra(PhoneControlActivity.SUBJECT_ID, target.subjectId)
-        screen = Robolectric.buildActivity(PhoneControlActivity::class.java, intent)
+        screen = Robolectric.buildActivity(PhoneControlActivity::class.java)
         activity = screen.get()
+        activity.sessionScreen.target = target
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
         executor = VoiceBackground()
         ReflectionHelpers.setField(activity, "networkExecutor", executor)

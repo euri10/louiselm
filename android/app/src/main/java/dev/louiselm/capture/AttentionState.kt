@@ -3,8 +3,6 @@ package dev.louiselm.capture
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
-import org.json.JSONArray
-import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.util.UUID
@@ -13,7 +11,7 @@ import java.util.UUID
 internal fun validAttentionInstallation(fid: String): Boolean =
     fid.length == 22 && fid.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '-' }
 
-/** Exact authenticated receiver wire body; no callback metadata or inbox content. */
+/** Exact authenticated receiver wire body; no callback metadata or Session content. */
 internal fun attentionInstallationBody(fid: String): ByteArray {
     require(validAttentionInstallation(fid)) { "invalid notification installation ID" }
     return JSONObject().put("fid", fid).toString().toByteArray(Charsets.UTF_8)
@@ -21,7 +19,7 @@ internal fun attentionInstallationBody(fid: String): ByteArray {
 
 /** App-private, pairing-scoped push state. Call on a background thread.
  * Shared preferences serialize short state transitions; no network or presentation runs under its lock.
- * A failed durable write throws IOException and must not be acknowledged as delivered/seen.
+ * A failed durable write throws IOException and must not be acknowledged as delivered.
  */
 internal class AttentionState(
     context: Context,
@@ -43,10 +41,6 @@ internal class AttentionState(
 
     fun owner(): String? = synchronized(preferences) {
         currentBinding()?.takeIf { enabled() }
-    }
-
-    fun blocked(expected: String): Boolean = synchronized(preferences) {
-        currentBinding() == expected && preferences.getBoolean("blocked", false)
     }
 
     fun enable(): Boolean = synchronized(preferences) {
@@ -112,16 +106,10 @@ internal class AttentionState(
         true
     }
 
-    fun seen(expected: String, generation: Long): Boolean = synchronized(preferences) {
-        if (currentBinding() != expected) return false
-        persist(preferences.edit().putLong("seen", maxOf(generation, preferences.getLong("seen", 0))))
-        true
-    }
-
     fun deliver(expected: String, generation: Long, show: () -> Boolean): Boolean {
         val previous: Long
         synchronized(preferences) {
-            if (owner() != expected || generation <= preferences.getLong("seen", 0)) return false
+            if (owner() != expected || generation <= 0) return false
             previous = preferences.getLong("notified", 0)
             if (generation <= previous) return false
             persist(preferences.edit().putLong("notified", generation))
@@ -136,27 +124,6 @@ internal class AttentionState(
         return delivered
     }
 
-    fun cache(expected: String, snapshot: AttentionSnapshot): Boolean = synchronized(preferences) {
-        if (currentBinding() != expected || blocked(expected)) return false
-        if (snapshot.generation < preferences.getLong("cached_generation", 0)) return false
-        val payload = snapshot.encode()
-        AttentionSnapshot.parse(payload)
-        persist(preferences.edit().putString("snapshot", payload).putLong("cached_generation", snapshot.generation))
-        true
-    }
-
-    fun cached(expected: String): AttentionSnapshot? = synchronized(preferences) {
-        if (currentBinding() != expected || blocked(expected)) return null
-        val payload = preferences.getString("snapshot", null) ?: return null
-        try {
-            AttentionSnapshot.parse(payload)
-        } catch (error: JSONException) {
-            throw IOException("stored Attention inbox is invalid", error)
-        } catch (error: IllegalArgumentException) {
-            throw IOException("stored Attention inbox is invalid", error)
-        }
-    }
-
     private fun update(expected: String, change: SharedPreferences.Editor.() -> Unit): Boolean = synchronized(preferences) {
         if (owner() != expected) return false
         persist(preferences.edit().apply(change))
@@ -168,22 +135,3 @@ internal class AttentionState(
         if (!editor.commit()) throw IOException("notification state could not be persisted")
     }
 }
-
-private fun AttentionSnapshot.encode(): String = JSONObject()
-    .put("generation", generation)
-    .put("items", JSONArray(items.map { item ->
-        JSONObject()
-            .put("subject_kind", "session")
-            .put("subject_id", item.subjectId)
-            .put("session_name", item.sessionName)
-            .put("phone_control", item.phoneControl?.let { target ->
-                JSONObject().put("controller_id", target.controllerId).put("subject_id", target.subjectId)
-            })
-            .put("kind", item.kind.name.lowercase())
-            .put("source_operation_id", item.sourceOperationId)
-            .put("created_at_ms", item.createdAtMs)
-            .put("eligible", item.eligible)
-            .put("stopped", item.stopped)
-            .put("reason", item.kind.reason)
-    }))
-    .toString()

@@ -124,6 +124,25 @@ class MainActivityTest {
     private lateinit var workExecutor: PausedExecutorService
 
     @Test
+    @Config(shadows = [AttentionFixturePairing::class], instrumentedPackages = ["dev.louiselm.capture"])
+    fun oldInboxCannotRepopulateHomeOrEraseSavedWork() {
+        val id = recordFixture()
+        drainStatus()
+        controller.close()
+        val preferences = activity.getSharedPreferences("attention-push", Context.MODE_PRIVATE)
+        assertTrue(preferences.edit().putString("owner", "fixture-pair")
+            .putLong("cached_generation", 7).putString("snapshot", sessionAttentionPayload).commit())
+        createActivity()
+        settleSetup()
+        val labels = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
+        assertTrue(labels.contains("Sessions"))
+        assertFalse(labels.any { it.contains("fixture-session") || it.contains("Attention inbox") })
+        assertFalse(views(activity.window.decorView).any { it is PhoneSessionCard })
+        assertEquals(sessionAttentionPayload, preferences.getString("snapshot", null))
+        assertEquals(id, CaptureStore(activity).uploadableFor("aa".repeat(32)).single().id)
+    }
+
+    @Test
     fun launcherShowsSessionsWithOfflineRecordingAndOnlyHomeTools() {
         val labels = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }
         assertTrue("Open directly on Sessions", labels.contains("Sessions"))
@@ -784,7 +803,7 @@ class MainActivityTest {
 
     @Test
     @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
+        shadows = [AttentionFixturePairing::class],
         instrumentedPackages = ["dev.louiselm.capture"],
     )
     fun destroyedActivityIgnoresQueuedCaptureCompletion() {
@@ -805,7 +824,7 @@ class MainActivityTest {
 
     @Test
     @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
+        shadows = [AttentionFixturePairing::class],
         instrumentedPackages = ["dev.louiselm.capture"],
     )
     fun reopeningReconcilesSaveInterruptedBeforeEnqueue() {
@@ -823,7 +842,7 @@ class MainActivityTest {
 
     @Test
     @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
+        shadows = [AttentionFixturePairing::class],
         instrumentedPackages = ["dev.louiselm.capture"],
     )
     fun backgroundStopQueuesBeforeMainThreadCompletion() {
@@ -836,7 +855,7 @@ class MainActivityTest {
 
     @Test
     @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
+        shadows = [AttentionFixturePairing::class],
         instrumentedPackages = ["dev.louiselm.capture"],
     )
     fun failedSaveDoesNotQueueWork() {
@@ -852,7 +871,7 @@ class MainActivityTest {
     @Test
     @Config(
         sdk = [37],
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
+        shadows = [AttentionFixturePairing::class],
         instrumentedPackages = ["dev.louiselm.capture"],
     )
     fun deniedReceiverAccessKeepsRecordingLocalAcrossRestart() {
@@ -866,7 +885,7 @@ class MainActivityTest {
 
     @Test
     @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
+        shadows = [AttentionFixturePairing::class],
         instrumentedPackages = ["dev.louiselm.capture"],
     )
     fun reopeningSkipsUnownedMigratedRejectedAndUploadedCaptures() {

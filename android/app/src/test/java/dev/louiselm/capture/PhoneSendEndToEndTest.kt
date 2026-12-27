@@ -1,7 +1,6 @@
 package dev.louiselm.capture
 
 import android.app.KeyguardManager
-import android.content.Intent
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
@@ -158,14 +157,14 @@ class PhoneSendEndToEndTest {
             } else reply
         }
         fun open(oldTarget: Boolean = false, historyProof: JSONObject? = null) {
-            val intent = Intent(app, PhoneControlActivity::class.java)
-            if (oldTarget) {
-                intent.putExtra(PhoneControlActivity.ATTENTION, true)
-                intent.putExtra(PhoneControlActivity.CONTROLLER_ID, requireNotNull(System.getenv("LOUISELM_E2E_OLD_CONTROLLER")))
-                intent.putExtra(PhoneControlActivity.SUBJECT_ID, requireNotNull(System.getenv("LOUISELM_E2E_OLD_SUBJECT")))
-            }
             (app as CaptureApplication).phoneAct.lock()
-            val screen = Robolectric.buildActivity(PhoneControlActivity::class.java, intent)
+            val screen = Robolectric.buildActivity(PhoneControlActivity::class.java)
+            if (oldTarget) {
+                screen.get().sessionScreen.target = PhoneControlTarget(
+                    requireNotNull(System.getenv("LOUISELM_E2E_OLD_CONTROLLER")),
+                    requireNotNull(System.getenv("LOUISELM_E2E_OLD_SUBJECT")),
+                )
+            }
             val activity = screen.get()
             ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
             val executor = PausedExecutorService()

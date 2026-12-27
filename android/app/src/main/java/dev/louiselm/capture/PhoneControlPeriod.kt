@@ -40,8 +40,8 @@ internal class PhoneControlPeriod(
         if (!isActive(nowMs) || request.grantId != grant.grantId || request.grantRevision != grant.revision ||
             request.receiverIdentity != grant.receiverIdentity || request.periodId != periodId) return null
         if (!readOnly && request.action == 89) return null
-        if (readOnly && request.action !in setOf(1, 2, 12) && request.action !in 48..50 &&
-            request.action !in 81..90) return null
+        if (readOnly && request.action !in setOf(1, 2, 12, 89, 90) && request.action !in 48..50 &&
+            request.action !in 81..85) return null
         val current = key ?: return null
         return Signature.getInstance("SHA256withECDSA").run {
             initSign(current)

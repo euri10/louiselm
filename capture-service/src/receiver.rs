@@ -22,14 +22,13 @@ use crate::hex::lower_hex;
 use crate::permissions::set_private_permissions;
 use crate::time::now_ms;
 use crate::{
-    AttentionStore, CaptureDraft, CaptureSource, IngestOutcome, MAX_CAPTURE_BYTES, PairingRegistry,
-    Store, StoreError,
+    CaptureDraft, CaptureSource, IngestOutcome, MAX_CAPTURE_BYTES, PairingRegistry, Store,
+    StoreError,
 };
 
 #[derive(Clone)]
 struct ReceiverState {
     store: Store,
-    attention: Option<AttentionStore>,
     pairing: Arc<PairingRegistry>,
     uploads: PathBuf,
     receiver_identity_sha256: String,
@@ -38,6 +37,7 @@ struct ReceiverState {
 /// Authenticated HTTP boundary for pairing devices and ingesting recordings.
 pub struct Receiver {
     state: ReceiverState,
+    notifications: bool,
     phone_control: Option<Router>,
 }
 
@@ -49,37 +49,6 @@ impl Receiver {
     /// Returns an I/O error when the identity is malformed or upload storage cannot be created.
     pub fn new(
         store: Store,
-        pairing: Arc<PairingRegistry>,
-        uploads: impl AsRef<Path>,
-        receiver_identity_sha256: &str,
-    ) -> Result<Self, std::io::Error> {
-        Self::with_optional_attention(store, None, pairing, uploads, receiver_identity_sha256)
-    }
-
-    /// Construct a receiver that also exposes the authenticated Attention inbox.
-    ///
-    /// # Errors
-    ///
-    /// Returns an I/O error when the identity is malformed or upload storage cannot be created.
-    pub fn with_attention(
-        store: Store,
-        attention: AttentionStore,
-        pairing: Arc<PairingRegistry>,
-        uploads: impl AsRef<Path>,
-        receiver_identity_sha256: &str,
-    ) -> Result<Self, std::io::Error> {
-        Self::with_optional_attention(
-            store,
-            Some(attention),
-            pairing,
-            uploads,
-            receiver_identity_sha256,
-        )
-    }
-
-    fn with_optional_attention(
-        store: Store,
-        attention: Option<AttentionStore>,
         pairing: Arc<PairingRegistry>,
         uploads: impl AsRef<Path>,
         receiver_identity_sha256: &str,
@@ -99,13 +68,20 @@ impl Receiver {
         Ok(Self {
             state: ReceiverState {
                 store,
-                attention,
                 pairing,
                 uploads: uploads.as_ref().to_path_buf(),
                 receiver_identity_sha256: receiver_identity_sha256.to_ascii_lowercase(),
             },
+            notifications: false,
             phone_control: None,
         })
+    }
+
+    /// Enable paired installation registration and private wake references.
+    #[must_use]
+    pub fn with_notifications(mut self) -> Self {
+        self.notifications = true;
+        self
     }
 
     pub(crate) fn with_phone_control(mut self, router: Router) -> Self {
@@ -120,9 +96,8 @@ impl Receiver {
             .route("/v1/pair", post(pair))
             .route("/v1/pairing-status", post(pairing_status))
             .route("/v1/captures/{id}", put(upload));
-        let router = if self.state.attention.is_some() {
+        let router = if self.notifications {
             router
-                .route("/v1/attention", get(attention))
                 .route("/v1/attention/wake", post(wake_references))
                 .route("/v1/attention/installation", put(register_installation))
         } else {
@@ -223,21 +198,6 @@ async fn wake_references(
         generation,
         references,
     }))
-}
-
-async fn attention(
-    State(state): State<ReceiverState>,
-    headers: HeaderMap,
-) -> Result<Json<crate::AttentionSnapshot>, ApiError> {
-    authenticate(&state, &headers).await?;
-    let store = state
-        .attention
-        .ok_or_else(|| ApiError::internal("Attention inbox is unavailable"))?;
-    let snapshot = tokio::task::spawn_blocking(move || store.snapshot())
-        .await
-        .map_err(|_| ApiError::internal("Attention snapshot is unavailable"))?
-        .map_err(|_| ApiError::internal("Attention snapshot is unavailable"))?;
-    Ok(Json(snapshot))
 }
 
 #[derive(Deserialize)]

@@ -2,7 +2,6 @@ package dev.louiselm.capture
 
 import android.app.KeyguardManager
 import android.content.DialogInterface
-import android.content.Intent
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
@@ -87,10 +86,8 @@ class PhoneQueueEndToEndTest {
                 reply
             }
         }
-        val intent = Intent(app, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, target.controllerId)
-            .putExtra(PhoneControlActivity.SUBJECT_ID, target.subjectId)
-        val screen = Robolectric.buildActivity(PhoneControlActivity::class.java, intent)
+        val screen = Robolectric.buildActivity(PhoneControlActivity::class.java)
+        screen.get().sessionScreen.target = target
         val activity = screen.get()
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
         val executor = PausedExecutorService()

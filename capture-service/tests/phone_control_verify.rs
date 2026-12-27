@@ -283,6 +283,25 @@ fn cli_uses_its_local_receiver_and_emits_only_the_closed_result() {
 }
 
 #[test]
+fn retired_phone_inbox_frames_cannot_be_forwarded_or_relabelled() {
+    for (action, kind) in [
+        (86, "dismiss_stopped_attention"),
+        (87, "read_recorded_attention"),
+        (88, "mark_recorded_attention_seen"),
+    ] {
+        let (mut value, receiver) = frame();
+        value["request"]["action"] = json!(action);
+        for label in [kind, "mark_answer_seen", "resolve_notification"] {
+            value["type"] = json!(label);
+            assert_eq!(
+                verify(&value, &receiver),
+                Err(PhoneControlError::Unsupported)
+            );
+        }
+    }
+}
+
+#[test]
 fn refuses_ambiguous_or_unsupported_wire_values() {
     let (good, receiver) = frame();
     for (path, value, code) in [

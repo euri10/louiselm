@@ -31,8 +31,8 @@ even when marked active. Capture no longer settles them or releases claims.
 Keep a pre-upgrade backup if rollback is needed. The first open of Attention
 upgrades its private snapshot to schema 2 under the inbox lock. It preserves
 Session conditions and dismissal evidence, drops retired Run and supply cards,
-and advances the generation once if cards were removed. Refresh the phone to
-replace any cached inbox. The previous binary cannot read the upgraded snapshot.
+and advances the generation once if cards were removed. The previous binary
+cannot read the upgraded snapshot.
 
 Enable the receiver separately before the phone setup below. Transcription
 requires its own opt-in and `LOUISELM_CAPTURE_OPENAI_API_KEY`; it sends pending
@@ -98,7 +98,8 @@ phone-control forget --device-id DEVICE_UUID
 
 Phone control also requires `LOUISELM_PHONE_CONTROL_ENABLED=true` and the
 receiver opt-in. Its routes and local sockets are absent when unset. Pairing a
-device lets it upload recordings and read the Attention inbox if enabled.
+device lets it upload recordings and register for generic alerts when enabled.
+Pairing alone reveals no Session names, IDs or targets.
 For Session access, start enrollment on the computer for that paired device.
 Wait for both keys. Compare the eight-digit code with the phone, inspect the submitted
 public keys (`enrolled_key` for acting and `read_key` for unlocked-device
@@ -170,10 +171,10 @@ revocation is still attempted; inspect device status before retrying.
 `disable` revokes workspace access while retaining capture;
 `forget` revokes both. Re-enabling needs a new enrollment and approval. The
 Neovim controller must use the same capture state directory as the receiver
-and keep phone control enabled. With Attention enabled,
-a Session card can open its bounded current conversation after the
-phone unlocks. An old controller or Session identity fails closed; opening a
-card neither resolves Attention nor admits a Session action.
+and keep phone control enabled. After unlock, Session cards and private
+notification taps use signed reads. An old controller or Session identity
+cannot select a replacement. Only reading the exact live answer can clear
+its unread state. Pending requests remain until decided.
 
 Phone action evidence is retained without automatic expiry in the private
 capture state directory, without prompts or result copies. A currently
@@ -495,9 +496,12 @@ carry an optional inert `session_name` (nonblank, single-line, at most 256 UTF-8
 bytes), supplied by the trusted editor controller from the chosen name or local
 `session-N` fallback. This label never changes item identity or generic push
 payloads. It is stored with the condition; subsequent events use the current name.
-The local Attention interface is revision 3 and the Android receiver interface
-is revision 2. Stored items without a name remain valid. Paired devices can
-`GET /v1/attention` with their pairing credential; that route is read-only.
+The local Attention interface is revision 3. Stored items without a name
+remain valid. The receiver no longer exposes this snapshot over HTTPS.
+`GET /v1/attention` returns an empty 404. Phones cannot dismiss items or
+read recorded answers through Capture. Update older inbox apps before
+this service change to avoid blocking their alerts. See the
+[Android upgrade notes](../android/README.md#attention-notifications).
 
 Dismissing verified stopped Session turns removes the entire selection in one
 write. If a selected stop becomes uncertain, refresh and review the selection
@@ -517,9 +521,8 @@ or missing evidence do not qualify. Keep the state
 local to a machine with a unique, stable Linux machine ID. Capture collects
 unused origin files on a subsequent load.
 
-The phone sees only the existing `stopped` flag. The inbox, stop handoff and
-dismissal formats are unchanged from `5046278f`. Either component can update
-first. Both the plugin and receiver must support origins when the turn is
+The `stopped` flag, stop handoff and dismissal evidence stay local.
+Both the plugin and receiver must support origins when the turn is
 created. For an older unknown turn, use `:LouiselmResume!` once to open the
 matching Session and read it. If resumption is impossible, an operator who
 has independently verified the obsolete turn can use the authenticated
@@ -558,7 +561,7 @@ A later plugin that replaces `vim.paste` without delegating to the installed
 handler bypasses paste activity detection; Attention does not overwrite it.
 
 With push explicitly enabled, `serve` submits eligible Attention generations to every active
-paired device with a registered Firebase Installation ID (FID). The inbox remains available without
+paired device with a registered Firebase Installation ID (FID). The local inbox remains available without
 push configuration. Enable the sender with `LOUISELM_PUSH_ENABLED=true` and
 `LOUISELM_ATTENTION_ENABLED=true`, and set `GOOGLE_APPLICATION_CREDENTIALS`
 in the service's `capture.env` to an external Google **service-account JSON key
@@ -602,7 +605,8 @@ decimal-string `generation`, high Android priority, and collapse key
 background SDK display would bypass local generation validation and deduplication.
 The app owns the fixed generic text and local notification tag. No Attention kind, Session identity, path,
 prompt, transcript, or caller-authored display text is serialized to Google.
-The authenticated private inbox remains the source of work details.
+A paired phone can fetch only opaque references from `POST /v1/attention/wake`.
+Opening the original Session requires approved read access and an unlocked phone.
 
 Delivery passes run once per second and refresh eligibility/generation before
 each device's attempt. A confirmed generation is not submitted

@@ -1,6 +1,7 @@
 package dev.louiselm.capture
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -27,7 +28,8 @@ class AttentionSyncTest {
             binding = "fetch-new"
             PhoneControlResult.Value(listOf(WakeReference(9, "ab".repeat(16))))
         }) { _, _ -> error("obsolete publication") }
-        assertNull(state.cached(binding))
+        assertFalse(RuntimeEnvironment.getApplication().getSharedPreferences("attention-push",
+            android.content.Context.MODE_PRIVATE).contains("snapshot"))
         assertNull(state.readyOwner())
     }
 
@@ -54,7 +56,8 @@ class AttentionSyncTest {
         assertEquals("pair", state.readyOwner())
         assertEquals(UploadAttempt.Success, sync())
         assertEquals(listOf(true, false), rotations)
-        assertNull(state.cached("pair"))
+        assertFalse(RuntimeEnvironment.getApplication().getSharedPreferences("attention-push",
+            android.content.Context.MODE_PRIVATE).contains("snapshot"))
         assertNull(state.pendingWake("pair"))
         assertEquals(8L, state.expandedThrough("pair"))
     }

@@ -75,22 +75,16 @@ struct HttpState {
     controllers: Arc<ControllerRegistry>,
     evidence: Arc<Result<ActionEvidenceStore, ActionEvidenceError>>,
     attention: Option<crate::AttentionStore>,
-    attention_history_root: Option<PathBuf>,
     voice_root: Option<PathBuf>,
     voice_transcription_enabled: bool,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The router receives its existing service state"
-)]
 pub(super) fn router(
     authority: Arc<Authority>,
     pairing: Arc<PairingRegistry>,
     controllers: Arc<ControllerRegistry>,
     evidence: Arc<Result<ActionEvidenceStore, ActionEvidenceError>>,
     attention: Option<crate::AttentionStore>,
-    attention_history_root: Option<PathBuf>,
     voice_root: Option<PathBuf>,
     voice_transcription_enabled: bool,
 ) -> Router {
@@ -110,7 +104,6 @@ pub(super) fn router(
             controllers,
             evidence,
             attention,
-            attention_history_root,
             voice_root,
             voice_transcription_enabled,
         })
@@ -277,9 +270,6 @@ async fn process_http(
         }
         Ok(Started::Read { permit, request }) => {
             match request.action {
-                86 => return finish_attention_dismiss(state, credential, *permit).await,
-                87 => return finish_recorded_attention_read(state, credential, *permit).await,
-                88 => return finish_recorded_attention_seen(state, credential, *permit).await,
                 84 | 85 => return finish_voice_mutation(state, credential, *permit).await,
                 81 | 82 => return finish_voice(state, credential, *permit).await,
                 48 => return finish_discovery(state, credential, *permit, *request).await,
@@ -561,7 +551,7 @@ fn begin_http(
         }
         if matches!(
             signed.request.action,
-            1 | 12 | 48 | 49 | 50 | 81 | 82 | 84 | 85 | 86 | 87 | 88 | 89 | 90
+            1 | 12 | 48 | 49 | 50 | 81 | 82 | 84 | 85 | 89 | 90
         ) {
             let permit = state
                 .authority
@@ -584,78 +574,6 @@ fn begin_http(
         }
     }
     process(&state.authority, &device, path, body).map(Started::Response)
-}
-
-async fn finish_attention_dismiss(
-    state: HttpState,
-    credential: String,
-    permit: ReadPermit,
-) -> Result<Value, Refusal> {
-    tokio::task::spawn_blocking(move || {
-        state.authority.dismiss_stopped_attention(
-            &permit,
-            &state.pairing,
-            &credential,
-            state.attention.as_ref(),
-        )
-    })
-    .await
-    .unwrap_or(Err(Refusal::Unavailable))
-}
-
-async fn finish_recorded_attention_read(
-    state: HttpState,
-    credential: String,
-    permit: ReadPermit,
-) -> Result<Value, Refusal> {
-    tokio::task::spawn_blocking(move || {
-        let Some(root) = state.attention_history_root.as_deref() else {
-            state.authority.discard_voice_permit(&permit)?;
-            return Err(Refusal::Unsupported);
-        };
-        let (snapshot, agents) = state.authority.prepare_recorded_attention(
-            &permit,
-            &state.pairing,
-            &credential,
-            state.attention.as_ref(),
-        )?;
-        let Ok(records) = super::attention_history::collect(root, &snapshot, &agents) else {
-            state.authority.discard_voice_permit(&permit)?;
-            return Err(Refusal::Unavailable);
-        };
-        state.authority.finish_recorded_attention(
-            &permit,
-            &state.pairing,
-            &credential,
-            state.attention.as_ref(),
-            root,
-            records,
-        )
-    })
-    .await
-    .unwrap_or(Err(Refusal::Unavailable))
-}
-
-async fn finish_recorded_attention_seen(
-    state: HttpState,
-    credential: String,
-    permit: ReadPermit,
-) -> Result<Value, Refusal> {
-    tokio::task::spawn_blocking(move || {
-        let Some(root) = state.attention_history_root.as_deref() else {
-            state.authority.discard_voice_permit(&permit)?;
-            return Err(Refusal::Unsupported);
-        };
-        state.authority.mark_recorded_attention_seen(
-            &permit,
-            &state.pairing,
-            &credential,
-            state.attention.as_ref(),
-            root,
-        )
-    })
-    .await
-    .unwrap_or(Err(Refusal::Unavailable))
 }
 
 fn ensure_send_ready(state: &HttpState, controller_id: &str) -> Result<(), Refusal> {
@@ -1393,12 +1311,14 @@ mod tests {
         let phone = pairing
             .consume(&offer.token, "fixture phone", 1_001)
             .unwrap();
+        let attention = crate::AttentionStore::new(root.path().join("attention")).unwrap();
         let service = Service::open(
             &root.path().join("grants/state"),
             tls.public_key_sha256(),
             pairing.clone(),
         )
-        .unwrap();
+        .unwrap()
+        .with_attention(Some(attention.clone()));
         let workflow = root.path().join("louiselm/workflow");
         let sockets = service
             .bind(
@@ -1409,15 +1329,14 @@ mod tests {
             .await
             .unwrap();
         let controller_task = tokio::spawn(sockets.serve());
-        let attention = crate::AttentionStore::new(root.path().join("attention")).unwrap();
-        let app = crate::Receiver::with_attention(
+        let app = crate::Receiver::new(
             crate::Store::new(root.path().join("captures")).unwrap(),
-            attention.clone(),
-            pairing,
+            pairing.clone(),
             root.path().join("uploads"),
             tls.public_key_sha256(),
         )
         .unwrap()
+        .with_notifications()
         .with_phone_control(service.router())
         .router();
         let fixture: Value = serde_json::from_str(include_str!(
@@ -1500,6 +1419,29 @@ mod tests {
                 created_at_ms: 1,
             })
             .unwrap();
+        let generation = attention
+            .set_eligible(
+                &crate::AttentionKey {
+                    subject_kind: crate::AttentionSubjectKind::Session,
+                    subject_id: "fixture-session".into(),
+                    kind: crate::AttentionKind::TurnReady,
+                    source_operation_id: "11111111-2222-4333-8444-555555555555".into(),
+                },
+                true,
+            )
+            .unwrap()
+            .generation;
+        super::attention_tests::enable_notifications(&pairing, &phone.credential);
+        assert_eq!(
+            pairing
+                .deliver_notifications(
+                    || Ok(Some(attention.snapshot()?)),
+                    crate::time::now_ms(),
+                    |_, _| Ok(())
+                )
+                .unwrap(),
+            1
+        );
         if std::env::var("LOUISELM_TEST_ANDROID").as_deref() == Ok("1") {
             // Same names and prompts, separate owners. Only the first editor enables control.
             let mut reader = spawn_controller(false);
@@ -1592,7 +1534,7 @@ mod tests {
                         "testDebugUnitTest", "--rerun", "--tests", "dev.louiselm.capture.PhoneControlEndToEndTest"])
                     .env("LOUISELM_E2E_URL", url).env("LOUISELM_E2E_RECEIVER", receiver)
                     .env("LOUISELM_E2E_CREDENTIAL", credential).env("LOUISELM_E2E_DEVICE", device)
-                    .env("LOUISELM_E2E_GRANT", grant_id).env("LOUISELM_E2E_STALE", "1").status().unwrap();
+                    .env("LOUISELM_E2E_GRANT", grant_id).env("LOUISELM_E2E_STALE", generation.to_string()).status().unwrap();
                 let report = std::fs::read_to_string(android.join("app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.PhoneControlEndToEndTest.xml")).unwrap();
                 assert!(report.contains("tests=\"1\"") && report.contains("skipped=\"0\"")
                     && report.contains("failures=\"0\"") && report.contains("errors=\"0\""));
@@ -1600,7 +1542,7 @@ mod tests {
             }).await.unwrap();
             assert!(
                 status.success(),
-                "Android stale Attention integration failed"
+                "Android stopped notification integration failed"
             );
         }
         attention.clear_session("fixture-session").unwrap();
@@ -2397,7 +2339,6 @@ mod tests {
             Arc::new(evidence),
             None,
             None,
-            None,
             false,
         );
         let (_, denied) = post(
@@ -2460,7 +2401,6 @@ mod tests {
             pairing,
             Arc::default(),
             Arc::new(evidence),
-            None,
             None,
             None,
             false,

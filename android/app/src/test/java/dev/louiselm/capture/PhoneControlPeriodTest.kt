@@ -20,7 +20,7 @@ class PhoneControlPeriodTest {
         val subject = "77".repeat(16)
         assertNotNull(period.sign(request(1, phoneControlReadPayload(0, 20), controller, subject, 0), 1))
         assertNull(period.sign(request(3, phoneControlSendPayload("test"), controller, subject, 1), 1))
-        assertNotNull(period.sign(request(86, phoneAttentionDismissPayload(null), "00".repeat(16), "00".repeat(16), 1), 1))
+        assertNotNull(period.sign(request(90, byteArrayOf(1) + ByteArray(16) { 5 }, "00".repeat(16), "00".repeat(16), 1), 1))
     }
 
     @Test

@@ -79,7 +79,6 @@ open class PhoneControlActivity : Activity() {
     internal val settingControls = PhoneSettingControls(this)
     internal val stopControls = PhoneStopControls(this)
     internal val notification = NotificationNavigation(this)
-    internal val attention = PhoneAttentionNavigation(this)
     internal val sessionSelection = PhoneSessionSelection(this)
     internal val sessionScreen = PhoneSessionScreen(this)
     internal val reconciliation = PhoneActionReconciliation(this)
@@ -236,9 +235,8 @@ open class PhoneControlActivity : Activity() {
         if (retained?.history != null) {
             sessionScreen.restoreHistoryPosition(retained.history)
             lockedScroll = retained.scroll
-        } else if (this !is MainActivity) {
-            if (intent.action == NOTIFICATION_ACTION) notification.readIntent(intent)
-            else attention.readIntent(intent)
+        } else if (this !is MainActivity && intent.action == NOTIFICATION_ACTION) {
+            notification.readIntent(intent)
         }
         capture = HomeCapture(this)
         setup = PhoneSetup(this)
@@ -1212,14 +1210,6 @@ open class PhoneControlActivity : Activity() {
 
     companion object {
         internal const val SESSIONS_CHANGED = "dev.louiselm.capture.SESSIONS_CHANGED"
-        internal const val ATTENTION = "dev.louiselm.capture.ATTENTION_TARGET"
-        internal const val CONTROLLER_ID = "dev.louiselm.capture.CONTROLLER_ID"
-        internal const val SUBJECT_ID = "dev.louiselm.capture.SUBJECT_ID"
-        internal const val ATTENTION_COUNT = "dev.louiselm.capture.ATTENTION_COUNT"
-        internal const val ATTENTION_DISMISS = "dev.louiselm.capture.ATTENTION_DISMISS"
-        internal const val ATTENTION_GENERATION = "dev.louiselm.capture.ATTENTION_GENERATION"
-        internal const val ATTENTION_OPERATION_ID = "dev.louiselm.capture.ATTENTION_OPERATION_ID"
-        internal const val ATTENTION_RECORDED = "dev.louiselm.capture.ATTENTION_RECORDED"
         private const val LOCAL_NETWORK_REQUEST = 1
         private const val VOICE_MICROPHONE_REQUEST = 2
     }

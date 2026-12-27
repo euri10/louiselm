@@ -189,21 +189,15 @@ fn prepare(paths: Paths, features: Features) -> Result<Prepared, CliError> {
         let Some(store) = &captures else {
             return Err(CliError::Invalid("receiver storage is unavailable".into()));
         };
-        let receiver = match &attention {
-            Some(attention) => Receiver::with_attention(
-                store.clone(),
-                attention.clone(),
-                pairing.clone(),
-                paths.uploads(),
-                identity.public_key_sha256(),
-            )?,
-            None => Receiver::new(
-                store.clone(),
-                pairing.clone(),
-                paths.uploads(),
-                identity.public_key_sha256(),
-            )?,
-        };
+        let mut receiver = Receiver::new(
+            store.clone(),
+            pairing.clone(),
+            paths.uploads(),
+            identity.public_key_sha256(),
+        )?;
+        if attention.is_some() {
+            receiver = receiver.with_notifications();
+        }
         let receiver = if let Some(admin) = admin {
             let service = if allow_registration {
                 crate::phone_control::Service::open(
@@ -219,10 +213,6 @@ fn prepare(paths: Paths, features: Features) -> Result<Prepared, CliError> {
                 )?
             }
             .with_attention(attention.clone())
-            .with_attention_history_root(Some(
-                super::configured_root("XDG_STATE_HOME", "XDG_STATE_HOME", ".local/state")?
-                    .join("acp-llm-adapter/proxy"),
-            ))
             .with_voice_root(paths.voice_captures())
             .with_voice_transcription_enabled(features.transcription);
             if !service.authority_available() {

@@ -2,7 +2,6 @@ package dev.louiselm.capture
 
 import android.Manifest
 import android.app.KeyguardManager
-import android.content.Intent
 import android.os.Build
 import android.os.Looper
 import android.os.PowerManager
@@ -66,12 +65,11 @@ class PhoneSendAvailabilityEndToEndTest {
             if (keyCreated) secret else null
         }
         val store = PendingPhoneActionStore(app, keyAccess)
-        val intent = Intent(app, PhoneControlActivity::class.java).putExtra(PhoneControlActivity.ATTENTION, true)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, controller).putExtra(PhoneControlActivity.SUBJECT_ID, subject)
         val reviewedDraft = "Full reviewed instruction\nwith another line and é."
 
         fun runScreen(offlineDraft: Boolean = false, check: (PhoneControlActivity, PausedExecutorService) -> Unit) {
-            val screen = Robolectric.buildActivity(PhoneControlActivity::class.java, intent)
+            val screen = Robolectric.buildActivity(PhoneControlActivity::class.java)
+            screen.get().sessionScreen.target = PhoneControlTarget(controller, subject)
             val activity = screen.get()
             ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
             val executor = PausedExecutorService()

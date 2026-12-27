@@ -3,7 +3,6 @@ package dev.louiselm.capture
 import android.Manifest
 import android.app.KeyguardManager
 import android.content.DialogInterface
-import android.content.Intent
 import android.graphics.Rect
 import android.os.Looper
 import android.os.PowerManager
@@ -70,10 +69,8 @@ class PhoneSendRecoveryActivityTest {
     }
 
     private fun open() {
-        val intent = Intent(RuntimeEnvironment.getApplication(), PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
-        controller = Robolectric.buildActivity(PhoneControlActivity::class.java, intent)
+        controller = Robolectric.buildActivity(PhoneControlActivity::class.java)
+        controller.get().sessionScreen.target = PhoneControlTarget("aa".repeat(16), "bb".repeat(16))
         workers = listOf("removalExecutor", "networkExecutor", "receiptExecutor").map { name ->
             ReflectionHelpers.getField<ExecutorService>(activity, name).shutdown()
             PausedExecutorService().also { ReflectionHelpers.setField(activity, name, it) }

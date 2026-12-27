@@ -125,18 +125,18 @@ class PhoneControlEndToEndTest {
             .bufferedReader().use { it.readText() }).getJSONObject("proof").getString("enrolled_key_hash")
         PhoneControlStore(app).saveGrant(PhoneControlGrant(requireNotNull(System.getenv("LOUISELM_E2E_GRANT")), 1,
             config.receiverIdentitySha256, phoneControlPairingBinding(config), key, TEST_PHONE_READ_KEY_HASH))
-        val stale = System.getenv("LOUISELM_E2E_STALE") == "1"
-        val phone = if (stale) {
-            // The old target is gone. Its same-name replacement must never be selected.
-            val task = FutureTask { PinnedHttps.fetchAttention(config) }
-            Thread(task).start()
-            val old = (task.get(30, TimeUnit.SECONDS) as AttentionFetch.Success).snapshot.items.single()
-            val intent = android.content.Intent(app, PhoneControlActivity::class.java)
-                .putExtra(PhoneControlActivity.ATTENTION, true)
-            old.phoneControl?.let {
-                intent.putExtra(PhoneControlActivity.CONTROLLER_ID, it.controllerId)
-                intent.putExtra(PhoneControlActivity.SUBJECT_ID, it.subjectId)
+        val stale = System.getenv("LOUISELM_E2E_STALE")?.toLong()
+        val phone = if (stale != null) {
+            // Resolve the original wake after a same-name replacement has started.
+            val task = FutureTask {
+                val state = AttentionState(app)
+                check(state.enable())
+                val owner = checkNotNull(state.owner())
+                check(state.registered(owner))
+                NotificationTap(checkNotNull(state.notificationNonce(owner)), stale)
             }
+            Thread(task).start()
+            val intent = notificationIntent(app, task.get(30, TimeUnit.SECONDS))
             Robolectric.buildActivity(PhoneControlActivity::class.java, intent)
         } else Robolectric.buildActivity(MainActivity::class.java)
         fun drain(executor: PausedExecutorService) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
@@ -153,9 +153,9 @@ class PhoneControlEndToEndTest {
             phone.setup()
             drain(phoneExecutor)
             repeat(8) { drain(phoneExecutor) }
-            if (stale) {
+            if (stale != null) {
                 assertTrue(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
-                    .any { it.text.toString() == phoneActivity.getString(R.string.phone_stale) })
+                    .any { it.text.toString() == phoneActivity.getString(R.string.notification_session_ended) })
                 assertFalse(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
                     .any { it.text.toString().contains("fixture request") })
                 return

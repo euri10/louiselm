@@ -180,7 +180,8 @@ class AttentionNotificationTest {
         assertTrue(state.enable())
         val owner = checkNotNull(state.owner())
         assertTrue(state.registered(owner))
-        assertTrue(state.cache(owner, AttentionSnapshot.parse(sessionAttentionPayload)))
+        val preferences = context.getSharedPreferences("attention-push", Context.MODE_PRIVATE)
+        assertTrue(preferences.edit().putString("snapshot", sessionAttentionPayload).commit())
         val manager = context.getSystemService(NotificationManager::class.java)
         fun wake(vararg fields: Pair<String, String>) {
             val controller = Robolectric.buildService(AttentionMessagingService::class.java).create()
@@ -208,6 +209,6 @@ class AttentionNotificationTest {
         wake("generation" to "9")
         wake("generation" to "8")
         assertEquals(0, shadowOf(manager).size())
-        assertEquals(1, AttentionState(context).cached(owner)?.items?.size)
+        assertEquals(sessionAttentionPayload, preferences.getString("snapshot", null))
     }
 }

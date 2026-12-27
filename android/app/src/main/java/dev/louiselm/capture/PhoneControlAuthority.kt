@@ -18,7 +18,6 @@ private data class PendingPeriod(val token: Long, val value: PhoneControlPeriod)
  */
 internal class PhoneControlAuthority(private val activity: PhoneControlActivity) {
     private var localTask: Long? = null
-    private val attention get() = activity.attention
     private val composer get() = activity.composer
     private val offline get() = activity.offline
     private val queueControls get() = activity.queueControls
@@ -132,9 +131,9 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         }) { status, _ ->
             updateStatus(status)
             activity.busy = false
-            activity.render(if (attention.invalidTarget()) R.string.phone_stale else null)
+            activity.render()
             if (activity.showingSettings && activity.setup.access) activity.setup.resumed()
-            else if (!attention.invalidTarget()) openReadIfNeeded()
+            else openReadIfNeeded()
         }
     }
 
@@ -273,7 +272,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
                         else activity.render(R.string.phone_unavailable)
                     }
                     else if (sessionScreen.target != null) activity.withNetwork { sessionScreen.readTarget() }
-                    else if (!attention.attentionNavigation) activity.withNetwork { sessionScreen.readSessions(interaction = false) }
+                    else activity.withNetwork { sessionScreen.readSessions(interaction = false) }
                     voice.resumeVoiceJobs()
                 }
             }

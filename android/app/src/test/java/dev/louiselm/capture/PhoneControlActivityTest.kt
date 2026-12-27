@@ -184,14 +184,6 @@ internal object PhoneScreenFixture {
     val evidenceOperationIds = mutableListOf<String>()
     val evidenceRequests = mutableListOf<Pair<PendingPhoneAction, Boolean>>()
     val evidenceFailures = mutableMapOf<String, PhoneControlOutcome>()
-    var dismissed = 1L
-    var dismissalFailure: PhoneControlOutcome? = null
-    val attentionDismissals = mutableListOf<Pair<Long, String?>>()
-    val attentionRecordedReads = mutableListOf<Long>()
-    val attentionSeen = mutableListOf<Pair<Long, List<PhoneRecordedAttention>>>()
-    val recordedAttention = PhoneRecordedAttention("11111111-2222-4333-8444-555555555555",
-        "8ffc0e0c-2d0b-41c2-acc5-3adb34f2efce", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        "codex", "02".repeat(32), "The recorded answer.")
     fun reset() {
         grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH)
         promptCancelled = false
@@ -215,10 +207,7 @@ internal object PhoneScreenFixture {
         evidenceStates.clear(); evidenceUpdatedAt.clear(); previouslyDispatched.clear()
         clearedAlerts = emptyMap(); duringCheck = {}
         notificationBatch = PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        historyFailure = null; attentionDismissals.clear()
-        dismissed = 1L
-        dismissalFailure = null
-        attentionRecordedReads.clear(); attentionSeen.clear()
+        historyFailure = null
         actionHistoryReads = 0; moreActionHistory = false; replacementCancellationHistory = false; actionHistoryCursors.clear()
         exchangeUser = null
         revision = 1; liveSettings = PhoneSessionSettings(); latest = listOf(PhoneControlEntry.Message(1, "assistant", "private session text", false))
@@ -267,31 +256,6 @@ class PhoneScreenClientFixture {
         return PhoneControlResult.Value(PhoneControlTarget("ab".repeat(16), "cd".repeat(16)))
     }
 
-    @Implementation(methodName = "readRecordedAttention")
-    internal fun readRecordedAttention(period: PhoneControlPeriod, generation: Long, now: Long,
-        maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AttentionRecorded> {
-        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        PhoneScreenFixture.attentionRecordedReads += generation
-        return PhoneControlResult.Value(PhoneControlReply.AttentionRecorded("88".repeat(16), generation,
-            listOf(PhoneScreenFixture.recordedAttention)))
-    }
-
-    @Implementation(methodName = "markRecordedAttentionSeen")
-    internal fun markRecordedAttentionSeen(period: PhoneControlPeriod, generation: Long, items: List<PhoneRecordedAttention>,
-        now: Long, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AttentionSeen> {
-        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        PhoneScreenFixture.attentionSeen += generation to items
-        return PhoneControlResult.Value(PhoneControlReply.AttentionSeen("88".repeat(16), generation + 1, items.size.toLong()))
-    }
-    @Implementation(methodName = "dismissStoppedAttention")
-    internal fun dismissStoppedAttention(period: PhoneControlPeriod, generation: Long, operationId: String?, now: Long,
-        maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AttentionDismissed> {
-        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        PhoneScreenFixture.attentionDismissals += generation to operationId
-        PhoneScreenFixture.dismissalFailure?.let { return PhoneControlResult.Failure(it) }
-        val count = PhoneScreenFixture.dismissed
-        return PhoneControlResult.Value(PhoneControlReply.AttentionDismissed("88".repeat(16), generation + minOf(count, 1L), count))
-    }
     @Implementation(methodName = "status")
     internal fun status(): PhoneControlResult<PhoneControlStatus> = PhoneControlResult.Value(PhoneScreenFixture.status)
 
@@ -668,10 +632,13 @@ class PhoneControlActivityTest {
         create()
     }
 
-    private fun create(intent: Intent? = null) {
+    private fun create(target: PhoneControlTarget) = create(null, target)
+
+    private fun create(intent: Intent? = null, selected: PhoneControlTarget? = null) {
         controller = if (intent == null) Robolectric.buildActivity(PhoneControlActivity::class.java)
             else Robolectric.buildActivity(PhoneControlActivity::class.java, intent)
         activity = controller.get()
+        if (selected != null) activity.sessionScreen.target = selected
         controlReceipts(activity)
         activity.removalExecutor.shutdown()
         removals = PausedExecutorService()
@@ -871,12 +838,12 @@ class PhoneControlActivityTest {
     private fun reopenPendingStore(): PendingPhoneActionStore =
         PendingPhoneActionStore(activity, { SecretKeySpec(ByteArray(32) { 7 }, "AES") })
 
-    private fun restartTextDraftSession(intent: Intent): PendingPhoneActionStore {
+    private fun restartTextDraftSession(selected: PhoneControlTarget): PendingPhoneActionStore {
         // Robolectric recreates Activities in one Application. Simulate process
         // loss at that boundary too: drop the process-owned Act key without
         // sending End, then reopen the same ciphertext with a new store.
         (activity.application as CaptureApplication).phoneAct.lock()
-        return openTextDraftSession(intent, reopenPendingStore())
+        return openTextDraftSession(selected, reopenPendingStore())
     }
 
     private fun pendingCiphertext(): ByteArray =
@@ -1265,11 +1232,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.latest = (1L..20L).map { PhoneControlEntry.Message(it, "assistant", "Session history", false) }
         shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess(act = false)
         val content = activity.findViewById<ViewGroup>(android.R.id.content)
         val page = views(content).filterIsInstance<ScrollView>().single { it.isShown }
@@ -1783,20 +1747,23 @@ class PhoneControlActivityTest {
     fun legacyInboxIntentsCannotDismissOrOpenRecordedResults() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         for (intent in listOf(
-            Intent().putExtra(PhoneControlActivity.ATTENTION_DISMISS, "single")
-                .putExtra(PhoneControlActivity.ATTENTION_COUNT, 1)
-                .putExtra(PhoneControlActivity.ATTENTION_OPERATION_ID, "11111111-2222-4333-8444-555555555555"),
-            Intent().putExtra(PhoneControlActivity.ATTENTION_DISMISS, "all").putExtra(PhoneControlActivity.ATTENTION_COUNT, 2),
-            Intent().putExtra(PhoneControlActivity.ATTENTION_RECORDED, true),
+            Intent().putExtra("dev.louiselm.capture.ATTENTION_DISMISS", "single")
+                .putExtra("dev.louiselm.capture.ATTENTION_COUNT", 1)
+                .putExtra("dev.louiselm.capture.ATTENTION_OPERATION_ID", "11111111-2222-4333-8444-555555555555"),
+            Intent().putExtra("dev.louiselm.capture.ATTENTION_DISMISS", "all").putExtra("dev.louiselm.capture.ATTENTION_COUNT", 2),
+            Intent().putExtra("dev.louiselm.capture.ATTENTION_RECORDED", true),
+            Intent().putExtra("dev.louiselm.capture.ATTENTION_TARGET", true)
+                .putExtra("dev.louiselm.capture.CONTROLLER_ID", "aa".repeat(16))
+                .putExtra("dev.louiselm.capture.SUBJECT_ID", "bb".repeat(16)),
         )) {
             controller.close()
-            create(intent.putExtra(PhoneControlActivity.ATTENTION_GENERATION, 42L))
+            create(intent.putExtra("dev.louiselm.capture.ATTENTION_GENERATION", 42L))
             openFixtureAccess(act = false)
             controller.pause().resume()
             repeat(5) { drainBackground() }
-            assertTrue(PhoneScreenFixture.attentionDismissals.isEmpty())
-            assertTrue(PhoneScreenFixture.attentionRecordedReads.isEmpty())
-            assertTrue(PhoneScreenFixture.attentionSeen.isEmpty())
+            assertEquals(0, PhoneScreenFixture.reads)
+            assertTrue(PhoneScreenFixture.receipts.isEmpty())
+            assertTrue(hasText(R.string.phone_no_sessions))
             assertEquals(0, PhoneScreenFixture.prompts)
         }
     }
@@ -1879,7 +1846,6 @@ class PhoneControlActivityTest {
         finishReceipts()
         assertEquals(setOf(b.tag), alertTags())
         assertEquals(1, PhoneScreenFixture.receipts.size)
-        assertTrue(PhoneScreenFixture.attentionSeen.isEmpty())
     }
 
     @Test
@@ -2006,7 +1972,6 @@ class PhoneControlActivityTest {
         assertEquals(0, PhoneScreenFixture.sends)
         assertTrue(visibleText("session-7 (From notification)"))
         assertTrue(visibleText("Reply"))
-        assertTrue(PhoneScreenFixture.attentionSeen.isEmpty())
         finishReceipts()
         assertTrue(PhoneScreenFixture.receipts.isEmpty())
         PhoneScreenFixture.staleRead = true
@@ -2062,11 +2027,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.latest = listOf(question)
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
         openFixtureAccess()
         fun choices() = views(activity.window.decorView).filterIsInstance<RadioButton>().filter { it.isShown }.toList()
@@ -2110,11 +2072,8 @@ class PhoneControlActivityTest {
         ), true, false, "default")
         PhoneScreenFixture.latest = listOf(question)
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), true)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
         openFixtureAccess()
         fun assertReadOnly() {
@@ -2150,11 +2109,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.latest = entries
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(entries, false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -2205,11 +2161,8 @@ class PhoneControlActivityTest {
         val bundled = capturedQuestions()
         PhoneScreenFixture.latest = bundled
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(bundled, false)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", PendingPhoneActionStore(activity, { throw IOException("fixture unavailable") }))
         openFixtureAccess()
         assertTrue(hasText(R.string.phone_answer_storage_unavailable))
@@ -2232,11 +2185,8 @@ class PhoneControlActivityTest {
         ), false, false, "default")
         PhoneScreenFixture.latest = listOf(question)
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", PendingPhoneActionStore(activity, { throw IOException("fixture unavailable") }))
         openFixtureAccess()
         val choice = views(activity.window.decorView).filterIsInstance<RadioButton>().single { it.isShown }
@@ -2256,11 +2206,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.latest = questions
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(questions, false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -2303,7 +2250,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.latest = listOf(question)
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        openTextDraftSession(textDraftIntent())
+        openTextDraftSession(fixtureTarget())
         val expected = listOf("North – Shorter", "South – Dry\nmap", "West")
         assertEquals(expected, views(activity.window.decorView).filterIsInstance<RadioButton>()
             .filter { it.isShown }.map { it.text.toString() }.toList())
@@ -2327,11 +2274,8 @@ class PhoneControlActivityTest {
         }
         PhoneScreenFixture.latest = questions
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(questions, false)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
         openFixtureAccess()
         val notes = questionNotes()
@@ -2352,11 +2296,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.latest = listOf(plan)
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(plan), false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess(act = false)
@@ -2419,11 +2360,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.sessionStatus = "prompting"
         PhoneScreenFixture.stopTurnId = "ab".repeat(16)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess(act = false)
@@ -2450,7 +2388,7 @@ class PhoneControlActivityTest {
         assertEquals(9, store.pending().single().action)
         assertFalse(buttonText("Stop Session").isEnabled)
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
         assertEquals(1, PhoneScreenFixture.stopCalls)
@@ -2465,13 +2403,11 @@ class PhoneControlActivityTest {
         assertEquals(1, store.pending().size)
     }
 
-    private fun textDraftIntent() = Intent(activity, PhoneControlActivity::class.java)
-        .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-        .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+    private fun fixtureTarget() = PhoneControlTarget("aa".repeat(16), "bb".repeat(16))
 
-    private fun openTextDraftSession(intent: Intent, pending: PendingPhoneActionStore? = null): PendingPhoneActionStore {
+    private fun openTextDraftSession(selected: PhoneControlTarget, pending: PendingPhoneActionStore? = null): PendingPhoneActionStore {
         controller.close()
-        create(intent)
+        create(selected)
         val store = pending ?: disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess(act = false)
@@ -2563,8 +2499,8 @@ class PhoneControlActivityTest {
         )
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(plan) + questions, false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         replyInput().setText("ordinary composer")
         views(activity.window.decorView).filterIsInstance<RadioButton>()
             .single { it.isShown && it.text.toString() == "Request changes" }.performClick()
@@ -2582,7 +2518,7 @@ class PhoneControlActivityTest {
         assertTrue(store.pendingForAdmission().isEmpty())
 
         // Construct a fresh Activity, not a retained non-configuration instance.
-        openTextDraftSession(intent, store)
+        openTextDraftSession(selected, store)
         assertEquals("ordinary composer", replyInput().text.toString())
         assertEquals("saved plan feedback", draftInput(R.string.phone_plan_feedback).text.toString())
         val notes = views(activity.window.decorView).filterIsInstance<EditText>()
@@ -2750,8 +2686,8 @@ class PhoneControlActivityTest {
         val entries = if (plan) listOf(PhoneControlEntry.Plan(2, "plan", "Review plan", false))
             else capturedQuestions().map { it.copy(seq = it.seq + 1) }
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(entries, false)
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         val original = if (plan) " prior feedback " else " prior note "
         val newer = " newer local text "
         if (plan) {
@@ -2809,7 +2745,7 @@ class PhoneControlActivityTest {
         repeat(5) { drainBackground() }
         assertFalse(first.isShowing)
         assertEquals(listing.drafts.single().copy(text = newer), durableDraftListing().drafts.single())
-        val restarted = restartTextDraftSession(intent)
+        val restarted = restartTextDraftSession(selected)
         val second = open(newer)
         val copy = queueDialogText(second, "Copy to box") as Button
         val card = copy.parent as ViewGroup
@@ -2853,8 +2789,8 @@ class PhoneControlActivityTest {
         val queue = PhoneSessionQueue(28, false, false, waiting,
             PhoneQueueActive(PhoneQueueEntry("cd".repeat(16), "current work", false), "dispatched"), null)
         PhoneScreenFixture.sessionQueue = queue
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         replyInput().setText("separate composer")
         val text = " review the outline "
         for (index in listOf(0, 2)) {
@@ -2905,14 +2841,14 @@ class PhoneControlActivityTest {
         }
         val reordered = queue.copy(revision = 29, entries = waiting.toMutableList().apply { add(3, removeAt(2)) })
         PhoneScreenFixture.sessionQueue = reordered
-        openTextDraftSession(intent, store)
+        openTextDraftSession(selected, store)
         review(2, waiting[3], "")
         shownButtonText("Show 17 more").performClick()
         review(3, waiting[2], text)
         assertEquals(reordered, PhoneScreenFixture.sessionQueue)
         val changed = queue.copy(revision = 30, entries = waiting.filterIndexed { index, _ -> index != 2 })
         PhoneScreenFixture.sessionQueue = changed
-        openTextDraftSession(intent, store)
+        openTextDraftSession(selected, store)
         review(2, waiting[3], "")
         recover()
         assertEquals(changed, PhoneScreenFixture.sessionQueue)
@@ -2930,7 +2866,7 @@ class PhoneControlActivityTest {
         val question = PhoneControlEntry.Question(13, "question-request", "Anything else?", emptyList(), false, false, "default")
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(plan, question), false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         val prompts = PhoneScreenFixture.prompts
         buttonText("Request changes").performClick()
         val feedback = draftInput(R.string.phone_plan_feedback).apply { setText("latest feedback") }
@@ -2972,7 +2908,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
             listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         replaceEditor().setText("would exceed quota")
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         submitTextAction { dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
@@ -3010,8 +2946,8 @@ class PhoneControlActivityTest {
         val entry = PhoneQueueEntry("ab".repeat(16), "waiting", false)
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false, listOf(entry), null, null)
         PhoneScreenFixture.evidenceState = PhoneActionState.ACCEPTED
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         replyInput().setText("keep composer")
         val text = "explicit replacement"
         replaceEditor().setText(text)
@@ -3090,8 +3026,8 @@ class PhoneControlActivityTest {
         )
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(questions, false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         questionNotes()[0].setText("first note")
         repeat(4) { drainBackground() }
         val notice = views(questionNotes()[0].parent as View).filterIsInstance<TextView>()
@@ -3125,7 +3061,7 @@ class PhoneControlActivityTest {
         repeat(4) { drainBackground() }
         assertTrue(visibleText("Not sent yet. Saved on this phone."))
         assertFalse(references[0].revision == durableDraftListing().revisions[references[0].id])
-        val restarted = restartTextDraftSession(intent)
+        val restarted = restartTextDraftSession(selected)
         assertEquals(listOf("first note", "", ""), questionNotes().map { it.text.toString() })
         val lastCard = previousAnswerText(questionNotes()[1], "Previous notes", "second note", "Accepted. Delivery not confirmed.")
         val previousBody = views(lastCard).filterIsInstance<TextView>().single { it.text.toString() == "second note" }
@@ -3154,8 +3090,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(plan), false)
         PhoneScreenFixture.sessionStatus = "prompting"
         PhoneScreenFixture.answerOutcome = PhoneControlOutcome.UNAVAILABLE
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         buttonText("Request changes").performClick()
         draftInput(R.string.phone_plan_feedback).setText("review feedback")
         repeat(4) { drainBackground() }
@@ -3209,7 +3145,7 @@ class PhoneControlActivityTest {
         val plan = PhoneControlEntry.Plan(12, "plan-request", "Review plan", false)
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(plan), false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         buttonText("Request changes").performClick()
         draftInput(R.string.phone_plan_feedback).setText("not included")
         buttonText("Approve").performClick()
@@ -3230,7 +3166,7 @@ class PhoneControlActivityTest {
         val question = PhoneControlEntry.Question(13, "set", "First?", emptyList(), false, false, "plan")
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question, question.copy(seq = 14, question = "Second?")), false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         questionNotes()[0].setText("first partial note")
         questionNotes()[1].setText("second partial note")
         submitTextAction { button(R.string.phone_question_discuss).performClick() }
@@ -3252,8 +3188,8 @@ class PhoneControlActivityTest {
         val question = PhoneControlEntry.Question(13, "set", "First?", emptyList(), false, false, "default")
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         val text = "previous answer"
         questionNotes().single().setText(text)
         submitTextAction { button(R.string.phone_answer).performClick() }
@@ -3286,7 +3222,7 @@ class PhoneControlActivityTest {
         assertFalse(button(R.string.phone_answer).isEnabled)
         assertTrue(visibleText("Previous answer is unresolved. Check action history."))
 
-        val restarted = restartTextDraftSession(intent)
+        val restarted = restartTextDraftSession(selected)
         assertEquals("newer notes", questionNotes().single().text.toString())
         assertFalse(button(R.string.phone_answer).isEnabled)
         assertEquals(pending, restarted.pending().single())
@@ -3302,7 +3238,7 @@ class PhoneControlActivityTest {
         val plan = PhoneControlEntry.Plan(12, "plan-request", "Review plan", false)
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(plan), false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         val box = draftInput(R.string.phone_plan_feedback)
         buttonText("Request changes").performClick()
         box.setText("local feedback")
@@ -3330,15 +3266,15 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
         PhoneScreenFixture.sessionStatus = "prompting"
         PhoneScreenFixture.evidenceState = PhoneActionState.REJECTED
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         questionNotes().single().setText("refused notes")
         submitTextAction { button(R.string.phone_answer).performClick() }
         val pending = store.pending().single()
 
         PhoneScreenFixture.currentInteractions = null
         PhoneScreenFixture.revision++
-        val restarted = restartTextDraftSession(intent)
+        val restarted = restartTextDraftSession(selected)
         val detached = recoverAnswer("Question notes · Question #13")
         val input = questionNotes(requireNotNull(detached.window).decorView).single()
         assertEquals("", input.text.toString())
@@ -3353,7 +3289,7 @@ class PhoneControlActivityTest {
         val question = PhoneControlEntry.Question(13, "set", "First?", emptyList(), false, false, "default")
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question, question.copy(seq = 14, question = "Second?")), false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         executor.execute {
             val secret = SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")
             for (index in 1..(PhoneDraftStore.MAX_DRAFTS - 3)) {
@@ -3384,8 +3320,8 @@ class PhoneControlActivityTest {
         val question = PhoneControlEntry.Question(13, "set", "First?", emptyList(), false, false, "default")
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         val text = "interrupted answer"
         questionNotes().single().setText(text)
         repeat(4) { drainBackground() }
@@ -3400,7 +3336,7 @@ class PhoneControlActivityTest {
             requireNotNull(activity.draftStore.retainSubmission(original.drafts.single(), text, secret, reference, answer = binding) { true })
         }
         runBackground()
-        openTextDraftSession(intent, store)
+        openTextDraftSession(selected, store)
         val box = questionNotes().single()
         assertEquals("", box.text.toString())
         val previous = previousAnswerText(box, "Previous notes", text, "Not sure if it was sent.")
@@ -3417,7 +3353,7 @@ class PhoneControlActivityTest {
         assertEquals(0, PhoneScreenFixture.answerCalls)
         assertEquals(0, PhoneScreenFixture.prompts)
 
-        val otherSession = textDraftIntent().putExtra(PhoneControlActivity.SUBJECT_ID, "cc".repeat(16))
+        val otherSession = fixtureTarget().copy(subjectId = "cc".repeat(16))
         openTextDraftSession(otherSession, store)
         assertTrue(button(R.string.phone_question_unanswered).isEnabled)
         assertEquals("", questionNotes().single().text.toString())
@@ -3430,7 +3366,7 @@ class PhoneControlActivityTest {
         val question = PhoneControlEntry.Question(13, "set", "First?", emptyList(), false, false, "default")
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         val notes = draftInput(R.string.phone_question_notes)
         notes.setText("reviewed note")
         val prompts = PhoneScreenFixture.prompts
@@ -3454,11 +3390,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
             listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -3501,8 +3434,8 @@ class PhoneControlActivityTest {
         val target = PhoneQueueEntry("ab".repeat(16), "waiting", false)
         val other = PhoneQueueEntry("ac".repeat(16), "other waiting", false)
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false, listOf(target, other), null, null)
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         val text = "submitted text"
         replaceEditor().setText(text)
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
@@ -3540,7 +3473,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sessionQueue = PhoneScreenFixture.sessionQueue?.copy(revision = 8, entries = listOf(other))
         PhoneScreenFixture.revision++
         val queue = requireNotNull(PhoneScreenFixture.sessionQueue)
-        val restarted = restartTextDraftSession(intent)
+        val restarted = restartTextDraftSession(selected)
         assertNull(activity.authority.actPeriod)
         assertFalse(button(R.string.phone_queue_manage).isEnabled)
         openWorkspaceTool("Saved")
@@ -3583,7 +3516,7 @@ class PhoneControlActivityTest {
         repeat(5) { drainBackground() }
         assertEquals(setOf("newer edit just before lock"), durableEditorTexts())
 
-        restartTextDraftSession(intent)
+        restartTextDraftSession(selected)
         assertFalse(button(R.string.phone_queue_manage).isEnabled)
         assertTrue(buttonText("Recover queue replacement").isShown)
         assertEquals("newer edit just before lock", queueDialogInput(recoverQueueDialog()).text.toString())
@@ -3602,7 +3535,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
             listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         replaceEditor().setText("not submitted")
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         repeat(4) { drainBackground() }
@@ -3627,7 +3560,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
             listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         replaceEditor().setText("reviewed text")
         ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
         repeat(4) { drainBackground() }
@@ -3655,13 +3588,13 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.evidenceState = PhoneActionState.REJECTED
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
             listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         replaceEditor().setText("refused change")
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         submitTextAction { dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
         val original = store.pending().single()
-        val restarted = restartTextDraftSession(intent)
+        val restarted = restartTextDraftSession(selected)
         val recovery = recoverQueueDialog()
         assertEquals("", queueDialogInput(recovery).text.toString())
         previousQueueChange(recovery, "refused change", "Change rejected.")
@@ -3677,8 +3610,8 @@ class PhoneControlActivityTest {
         val queue = PhoneSessionQueue(7, true, false,
             listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
         PhoneScreenFixture.sessionQueue = queue
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         val text = "interrupted queue transfer"
         replaceEditor().setText(text)
         ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
@@ -3692,7 +3625,7 @@ class PhoneControlActivityTest {
             requireNotNull(drafts.retainSubmission(original, text, secret, reference, queue.revision) { true })
         }
         runBackground()
-        openTextDraftSession(intent, store)
+        openTextDraftSession(selected, store)
         assertFalse(button(R.string.phone_queue_manage).isEnabled)
         assertFalse(button(R.string.phone_queue_continue).isEnabled)
         val recovery = recoverQueueDialog()
@@ -3715,9 +3648,7 @@ class PhoneControlActivityTest {
         assertEquals(0, PhoneScreenFixture.prompts)
 
         // An orphan cannot retarget or block a different Session's queue.
-        val independent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "cc".repeat(16))
+        val independent = PhoneControlTarget("aa".repeat(16), "cc".repeat(16))
         openTextDraftSession(independent, store)
         assertTrue(button(R.string.phone_queue_manage).isEnabled)
         assertEquals("", replaceEditor().text.toString())
@@ -3733,7 +3664,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.evidenceState = PhoneActionState.FENCED_NO_EFFECT
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
             listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         replaceEditor().setText("fenced change")
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         submitTextAction { dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
@@ -3762,11 +3693,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
             listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -3797,11 +3725,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(8, true, false,
             listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         val other = PhoneControlTarget("aa".repeat(16), "cc".repeat(16))
         PhoneScreenFixture.unavailableReadTargets.add(other)
@@ -3833,11 +3758,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         for ((operation, revision) in listOf("98" to 1L, "99" to 2L)) {
             store.reserve(PhoneControlRequest(PhoneScreenFixture.grant.grantId, PhoneScreenFixture.grant.revision,
@@ -3853,11 +3775,8 @@ class PhoneControlActivityTest {
     @Test
     fun queueAvailabilityMatchesTheDisplayedSessionQueue() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess()
         assertTrue(hasText(R.string.phone_queue_unavailable))
 
@@ -3910,7 +3829,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(1, false, false, listOf(
             PhoneQueueEntry("01".repeat(16), "Also check the lake loop", false),
             PhoneQueueEntry("02".repeat(16), "Then write the release note", false)), null, null)
-        openTextDraftSession(textDraftIntent())
+        openTextDraftSession(fixtureTarget())
     }
 
     @Test
@@ -3983,7 +3902,7 @@ class PhoneControlActivityTest {
         val active = PhoneQueueActive(PhoneQueueEntry("04".repeat(16), "active instruction", false), "dispatched")
         PhoneScreenFixture.latestSource = PhoneScreenFixture.latestSource.copy(truncated = true)
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, false, false, entries, active, null)
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         openFixtureAccess()
         val initialRows = assertWaitingBlocks(entries, paused = false)
         val activeBlock = shownText("Active · dispatched").parent as ViewGroup
@@ -4035,11 +3954,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.revision = 2
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
             listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -4053,7 +3969,7 @@ class PhoneControlActivityTest {
         assertEquals(5, store.pending().single().action)
         assertFalse(button(R.string.phone_queue_manage).isEnabled)
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
         assertEquals(1, PhoneScreenFixture.queueCalls)
@@ -4068,7 +3984,7 @@ class PhoneControlActivityTest {
         assertTrue(button(R.string.phone_queue_manage).isEnabled)
         assertEquals(1, PhoneScreenFixture.queueCalls)
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
         assertFalse(button(R.string.phone_queue_manage).isEnabled)
@@ -4086,11 +4002,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.sessionStatus = "prompting"
         PhoneScreenFixture.stopTurnId = "ab".repeat(16)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
         openFixtureAccess()
         shownButtonText("Session menu").performClick()
@@ -4121,11 +4034,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.stopTurnId = turn
         val waiting = (1..20).map { PhoneQueueEntry(it.toString(16).padStart(32, '0'), "waiting $it", false) }
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(1, false, false, waiting, null, null)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -4184,7 +4094,7 @@ class PhoneControlActivityTest {
         repeat(5) { drainBackground() }
         assertEquals(1, PhoneScreenFixture.replacementDispatches)
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
         assertEquals(1, PhoneScreenFixture.replacementDispatches)
@@ -4205,11 +4115,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.replacementOperationId = original
         PhoneScreenFixture.stopTurnId = turn
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(19, false, false, listOf(waiting), null, null)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, target.controllerId)
-            .putExtra(PhoneControlActivity.SUBJECT_ID, target.subjectId)
         controller.close()
-        create(intent)
+        create(target)
         ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
         openFixtureAccess()
         replyInput().setText("Qa stop replacement")
@@ -4269,11 +4176,8 @@ class PhoneControlActivityTest {
             PhoneQueueEntry("01".repeat(16), "keep waiting", false),
             PhoneQueueEntry("02".repeat(16), "keep waiting second", false),
         ), null, null)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -4366,7 +4270,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.evidenceState = PhoneActionState.QUEUED
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         val input = replyInput()
         input.setText("queued instruction")
         repeat(5) { drainBackground() }
@@ -4441,8 +4345,8 @@ class PhoneControlActivityTest {
         assertEquals(prompts, PhoneScreenFixture.prompts)
         assertTrue(bytes.contentEquals(pendingCiphertext()))
 
-        val intent = activity.intent
-        openTextDraftSession(intent, store)
+        val selected = requireNotNull(activity.sessionScreen.target)
+        openTextDraftSession(selected, store)
         assertEquals("next instruction", replyInput().text.toString())
         submittedCard("reviewed replacement")
         completeHeldReplacement()
@@ -4750,8 +4654,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.sendOutcome = PhoneControlOutcome.UNAVAILABLE
         PhoneScreenFixture.evidenceState = PhoneActionState.ACCEPTED
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         val instruction = "exact submitted text\n  with spacing é"
         val input = replyInput()
         input.setText(instruction)
@@ -4769,7 +4673,7 @@ class PhoneControlActivityTest {
         quietSubmission(instruction)
         val pending = store.pending()
 
-        val reopened = restartTextDraftSession(intent)
+        val reopened = restartTextDraftSession(selected)
         quietSubmission(instruction)
         assertEquals("my next instruction", replyInput().text.toString())
         assertTrue(visibleText("Not sent yet. Saved on this phone."))
@@ -4792,7 +4696,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.sendOutcome = PhoneControlOutcome.UNAVAILABLE
         PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(2, "assistant", "The park route is ready.", false))
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         val instruction = "Add the lake loop to my trip."
         val input = replyInput()
         input.setText(instruction)
@@ -4839,7 +4743,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(2, "assistant", "Question 5?", false))
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         fun check(state: PhoneActionState) {
             PhoneScreenFixture.evidenceState = state
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
@@ -4952,8 +4856,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.sendOutcome = PhoneControlOutcome.UNAVAILABLE
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         val instruction = "keep this\n exactly"
         val input = replyInput()
         input.setText(instruction)
@@ -4977,7 +4881,7 @@ class PhoneControlActivityTest {
         assertEquals(pending, store.pending())
         assertEquals(1, PhoneScreenFixture.sendCalls)
 
-        restartTextDraftSession(intent)
+        restartTextDraftSession(selected)
         assertEquals(instruction, replyInput().text.toString())
         submittedCard(instruction)
         shownButtonText("Remove saved copy").performClick()
@@ -5023,8 +4927,8 @@ class PhoneControlActivityTest {
             PhoneControlSessionSummary("cc".repeat(16), "Independent Session", "mock", "/other", "ready", false, nameTruncated = false),
         )
         PhoneScreenFixture.evidenceState = PhoneActionState.DISPATCHED
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         val input = replyInput()
         val text = "exact crash instruction"
         input.setText(text)
@@ -5065,7 +4969,7 @@ class PhoneControlActivityTest {
         assertBlockedPreviousSend(nonLive = true)
         assertTrue(cipher.contentEquals(pendingCiphertext()))
 
-        val restarted = restartTextDraftSession(intent)
+        val restarted = restartTextDraftSession(selected)
         assertNull(activity.authority.actPeriod)
         shownButtonText("Session menu").performClick()
         assertEquals("new unsent work", replyInput().text.toString())
@@ -5450,7 +5354,7 @@ class PhoneControlActivityTest {
     fun previousSendMissingRefreshKeepsFocusedDispatchForAnotherSession() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         val grant = PhoneScreenFixture.grant
         val text = "same text in another Session"
         val operation = "11".repeat(16)
@@ -5480,7 +5384,7 @@ class PhoneControlActivityTest {
     fun unknownWithoutSavedCopyStillHasItsExactHistoryLink() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         val grant = PhoneScreenFixture.grant
         val operation = "11".repeat(16)
         val unrelated = "12".repeat(16)
@@ -5540,8 +5444,8 @@ class PhoneControlActivityTest {
     fun missingActionIdentityCannotBeClearedByRemovingTheOnlySavedCopy() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
-        val intent = textDraftIntent()
-        val pending = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val pending = openTextDraftSession(selected)
         val text = "interrupted local transfer"
         replyInput().setText(text)
         repeat(5) { drainBackground() }
@@ -5553,7 +5457,7 @@ class PhoneControlActivityTest {
         val other = original.source.copy(target = PhoneControlTarget("aa".repeat(16), "cc".repeat(16)))
         val unrelated = PhoneDraft(other, "unrelated queue edit", emptyList(), PhoneDraftEditor(PhoneDraftInput.QUEUE, "11".repeat(16)))
         assertEquals(PhoneDraftSave.SAVED, store.save(unrelated, key) { true })
-        openTextDraftSession(intent, pending)
+        openTextDraftSession(selected, pending)
         assertTrue(buttonText("Recover queue replacement").isShown)
         val remove = shownButtonText("Remove saved copy")
         assertTrue(remove.isEnabled)
@@ -5626,7 +5530,7 @@ class PhoneControlActivityTest {
         assertEquals(setOf(store.id(original.source)), store.list(key).blockedSends)
         assertTrue(unrelated in store.list(key).drafts)
         assertFalse(visibleText(text))
-        openTextDraftSession(intent, pending)
+        openTextDraftSession(selected, pending)
         replyInput().setText(text)
         repeat(6) { drainBackground() }
         assertBlockedPreviousSend()
@@ -5641,7 +5545,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.revision = 2805
         PhoneScreenFixture.evidenceState = PhoneActionState.DISPATCHED
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         val input = replyInput()
         input.setText("first")
         repeat(5) { drainBackground() }
@@ -5678,7 +5582,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.evidenceState = PhoneActionState.ACCEPTED
         PhoneScreenFixture.returnSendRecord = true
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         val input = replyInput()
         input.setText("first")
         repeat(5) { drainBackground() }
@@ -5716,7 +5620,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.evidenceState = PhoneActionState.FENCED_NO_EFFECT
         PhoneScreenFixture.returnSendRecord = receipt
         PhoneScreenFixture.sendOutcome = PhoneControlOutcome.UNAVAILABLE
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         val input = replyInput()
         input.setText("keep this")
         repeat(5) { drainBackground() }
@@ -5746,8 +5650,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.evidenceState = PhoneActionState.QUEUED
-        val intent = textDraftIntent()
-        val store = openTextDraftSession(intent)
+        val selected = fixtureTarget()
+        val store = openTextDraftSession(selected)
         val input = replyInput()
         for (text in listOf("first queued instruction", "second queued instruction")) {
             input.setText(text)
@@ -5794,7 +5698,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.sendOutcome = PhoneControlOutcome.UNAVAILABLE
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         openFixtureAccess()
         val input = replyInput()
         input.setText("submitted before lock")
@@ -5822,7 +5726,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.sessionStatus = "prompting"
         PhoneScreenFixture.stopTurnId = "ab".repeat(16)
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         val input = replyInput()
         input.setText("not submitted without proof")
         repeat(4) { drainBackground() }
@@ -5911,9 +5815,9 @@ class PhoneControlActivityTest {
         assertEquals("", input.text.toString())
         submittedCard("reviewed replacement")
 
-        val intent = activity.intent
+        val selected = requireNotNull(activity.sessionScreen.target)
         controller.close()
-        create(intent)
+        create(selected)
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
         val reopened = replyInput()
@@ -5992,9 +5896,9 @@ class PhoneControlActivityTest {
         submittedCard("reviewed replacement")
         assertTrue(button(R.string.phone_send).isEnabled)
 
-        val intent = activity.intent
+        val selected = requireNotNull(activity.sessionScreen.target)
         controller.close()
-        create(intent)
+        create(selected)
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
         val reopened = replyInput()
@@ -6107,11 +6011,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.replacementOperationId = original
         PhoneScreenFixture.stopTurnId = turn
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(19, false, false, listOf(waiting), null, null)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, oldTarget.controllerId)
-            .putExtra(PhoneControlActivity.SUBJECT_ID, oldTarget.subjectId)
         controller.close()
-        create(intent)
+        create(oldTarget)
         ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
         openFixtureAccess()
         replyInput().setText("Qa stop replacement")
@@ -6156,11 +6057,8 @@ class PhoneControlActivityTest {
         val original = "13".repeat(16)
         PhoneScreenFixture.stopTurnId = turn
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(1, false, false, emptyList(), null, null)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
         openFixtureAccess()
         val period = requireNotNull(PhoneScreenFixture.lastPeriod)
@@ -6204,11 +6102,8 @@ class PhoneControlActivityTest {
         val turn = "ab".repeat(16)
         PhoneScreenFixture.stopTurnId = turn
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(1, false, false, emptyList(), null, null)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
         openFixtureAccess()
         val oldPeriod = requireNotNull(PhoneScreenFixture.lastPeriod)
@@ -6242,11 +6137,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sessionStatus = "prompting"
         val turn = "ab".repeat(16)
         PhoneScreenFixture.stopTurnId = turn
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
         openFixtureAccess()
         replyInput().setText("keep this draft")
@@ -6278,11 +6170,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.latest = listOf(question)
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -6300,7 +6189,7 @@ class PhoneControlActivityTest {
         assertFalse(buttonText("Answer").isEnabled)
 
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
         assertEquals(1, PhoneScreenFixture.answerCalls)
@@ -6326,11 +6215,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.latest = listOf(question)
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
         PhoneScreenFixture.sessionStatus = "prompting"
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -6356,11 +6242,8 @@ class PhoneControlActivityTest {
         ), false, false, "default")
         PhoneScreenFixture.latest = listOf(question)
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -6381,11 +6264,8 @@ class PhoneControlActivityTest {
         ), false, false, "default")
         PhoneScreenFixture.latest = listOf(question)
         PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -6406,11 +6286,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.stopTurnId = "cd".repeat(16)
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(4, true, false,
             listOf(PhoneQueueEntry("ab".repeat(16), "waiting on desktop", false)), null, null)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -6447,7 +6324,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
         makeSessionBusy()
-        return if (fromSessionList) openRotationSession() else openTextDraftSession(textDraftIntent())
+        return if (fromSessionList) openRotationSession() else openTextDraftSession(fixtureTarget())
     }
 
     private fun makeSessionBusy() {
@@ -6466,7 +6343,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.evidenceState = PhoneActionState.ACCEPTED
-        openTextDraftSession(textDraftIntent())
+        openTextDraftSession(fixtureTarget())
         replyInput().setText("Check the trail")
         repeat(4) { drainBackground() }
         submitTextAction { button(R.string.phone_send).performClick() }
@@ -6769,7 +6646,7 @@ class PhoneControlActivityTest {
         val queue = PhoneSessionQueue(1, true, false,
             listOf(PhoneQueueEntry("01".repeat(16), "older paused instruction", false)), null, null)
         PhoneScreenFixture.sessionQueue = queue
-        val store = openTextDraftSession(textDraftIntent())
+        val store = openTextDraftSession(fixtureTarget())
         replyInput().setText("also wait")
         repeat(5) { drainBackground() }
         val send = button(R.string.phone_send)
@@ -7228,11 +7105,8 @@ class PhoneControlActivityTest {
     @Test
     fun explicitSendRetainsTheCardAndRequiresOwnerFenceBeforeRetry() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val snapshot = File(activity.noBackupFilesDir, "phone-action-pending-v1")
         assertTrue(!snapshot.exists() || snapshot.delete())
         val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
@@ -7297,11 +7171,8 @@ class PhoneControlActivityTest {
     @Test
     fun reopeningReloadsPendingIdentityBeforeAllowingAnotherSend() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val snapshot = File(activity.noBackupFilesDir, "phone-action-pending-v1")
         assertTrue(!snapshot.exists() || snapshot.delete())
         val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
@@ -7343,11 +7214,8 @@ class PhoneControlActivityTest {
     @Test
     fun expiredSendEndsOnlyActAuthorityAndPreservesInput() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val snapshot = File(activity.noBackupFilesDir, "phone-action-pending-v1")
         assertTrue(!snapshot.exists() || snapshot.delete())
         ReflectionHelpers.setField(activity, "pendingActionsStore", PendingPhoneActionStore(activity, { null }))
@@ -7458,11 +7326,8 @@ class PhoneControlActivityTest {
     @Test
     fun lockDismissesTheSelectedContextReview() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess()
         replyInput().setText("private reviewed draft")
         button(R.string.phone_draft_add_context).performClick()
@@ -7485,11 +7350,8 @@ class PhoneControlActivityTest {
     fun selectedContextIsFrozenAndTheExactSendIsReviewed() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.liveSettings = PhoneSessionSettings("model", "effort", "mode")
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val pending = File(activity.noBackupFilesDir, "phone-action-pending-v1")
         assertTrue(!pending.exists() || pending.delete())
         val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
@@ -7544,11 +7406,8 @@ class PhoneControlActivityTest {
     fun failedConfirmedDraftCleanupIsVisibleAndRetriedLocally() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendOutcome = PhoneControlOutcome.UNAVAILABLE
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val pending = File(activity.noBackupFilesDir, "phone-action-pending-v1")
         assertTrue(!pending.exists() || pending.delete())
         val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
@@ -7590,11 +7449,8 @@ class PhoneControlActivityTest {
     fun confirmedSendConsumesOnlyItsSavedSnapshot() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendOutcome = PhoneControlOutcome.UNAVAILABLE
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val snapshot = File(activity.noBackupFilesDir, "phone-action-pending-v1")
         assertTrue(!snapshot.exists() || snapshot.delete())
         val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
@@ -7636,7 +7492,7 @@ class PhoneControlActivityTest {
         assertEquals(1, store.pending().size)
         assertSendCompleted()
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
         replyInput().setText("reviewed instruction")
@@ -7847,11 +7703,8 @@ class PhoneControlActivityTest {
     fun completedOlderSendsCompactWithoutConsumingNewerDraft() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -7883,11 +7736,8 @@ class PhoneControlActivityTest {
     fun completedSendsCompactAcrossSessions() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -7912,11 +7762,8 @@ class PhoneControlActivityTest {
     fun completedSendsWithoutDraftReferencesKeepTheLatestConfirmation() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -7943,11 +7790,8 @@ class PhoneControlActivityTest {
     fun failedNewerDraftSaveKeepsTheSubmittedVersionAndIdentity() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -7980,11 +7824,8 @@ class PhoneControlActivityTest {
     fun removedQueuedSendsCompactWithoutDiscardingTheDraft() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
@@ -8026,11 +7867,8 @@ class PhoneControlActivityTest {
     fun removedActionDetailsKeepTheDraftAndBlockAnotherSend() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendOutcome = PhoneControlOutcome.UNAVAILABLE
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val snapshot = File(activity.noBackupFilesDir, "phone-action-pending-v1")
         assertTrue(!snapshot.exists() || snapshot.delete())
         val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
@@ -8077,7 +7915,7 @@ class PhoneControlActivityTest {
     private fun sendNormally(text: String): EditText {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
-        openTextDraftSession(textDraftIntent())
+        openTextDraftSession(fixtureTarget())
         openFixtureAccess()
         val input = replyInput()
         input.setText(text)
@@ -8164,11 +8002,8 @@ class PhoneControlActivityTest {
     fun lostAcknowledgementReconcilesAfterRestartWithoutResending() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendOutcome = PhoneControlOutcome.UNAVAILABLE
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val snapshot = File(activity.noBackupFilesDir, "phone-action-pending-v1")
         assertTrue(!snapshot.exists() || snapshot.delete())
         val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
@@ -8209,7 +8044,7 @@ class PhoneControlActivityTest {
         assertFalse(visibleText("Previous message"))
         assertEquals("newer instruction", input.text.toString())
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
         val reopened = replyInput()
@@ -8223,11 +8058,8 @@ class PhoneControlActivityTest {
     fun reconciliationRotatesThroughBoundedBatchesAndStopsOnLock() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.evidenceState = PhoneActionState.UNKNOWN
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val snapshot = File(activity.noBackupFilesDir, "phone-action-pending-v1")
         assertTrue(!snapshot.exists() || snapshot.delete())
         val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
@@ -9042,11 +8874,9 @@ class PhoneControlActivityTest {
     @Test
     fun lockingFencesAQueuedRefreshAndDestroyClearsTheEditor() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "01".repeat(16))
+        val selected = PhoneControlTarget("aa".repeat(16), "01".repeat(16))
         controller.close()
-        create(intent)
+        create(selected)
         fun unlock() {
             openFixtureAccess()
         }
@@ -9550,13 +9380,10 @@ class PhoneControlActivityTest {
     }
 
     @Test
-    fun attentionTargetUnlocksAndDisplaysCurrentReadOnlySession() {
+    fun selectedSessionRequiresUnlockAndHidesOnScreenOff() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess()
         assertEquals(1, PhoneScreenFixture.reads)
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("private session text") })
@@ -9567,11 +9394,8 @@ class PhoneControlActivityTest {
     @Test
     fun openingAnAuthorizedSessionAutomaticallySavesAnOfflineCopy() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess()
         val store = PhoneOfflineStore(File(activity.filesDir, "phone-offline-v1"))
         val key = SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")
@@ -9968,11 +9792,8 @@ class PhoneControlActivityTest {
     @Test
     fun staleOperatorRefreshResumesPollingTheSameSession() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess()
         button(R.string.phone_refresh).performClick()
         runBackground()
@@ -9988,11 +9809,8 @@ class PhoneControlActivityTest {
     fun passiveSessionRefreshKeepsControlsUsableAndDoesNotUndoNavigation() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary("bb".repeat(16), "QA A", "agent", "project", "ready", false, nameTruncated = false))
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess()
         replyInput().setText("saved draft")
         repeat(5) { drainBackground() }
@@ -10015,11 +9833,8 @@ class PhoneControlActivityTest {
     @Test
     fun completedPassiveRefreshDoesNotReplaceTheOpenedDraftList() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess()
         replyInput().setText("saved draft")
         repeat(5) { drainBackground() }
@@ -10044,11 +9859,8 @@ class PhoneControlActivityTest {
     @Test
     fun sendDuringPassiveRefreshUsesTheSavedDraftOnce() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
         var initialized = false
         ReflectionHelpers.setField(activity, "pendingActionsStore", PendingPhoneActionStore(activity, { create ->
@@ -10091,11 +9903,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.older = listOf(PhoneControlEntry.Message(1, "user", "first", false),
             PhoneControlEntry.Message(2, "assistant", "second", false))
         PhoneScreenFixture.nextBefore = 3
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess()
         buttonText("Load older messages").performClick()
         drain()
@@ -10132,11 +9941,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.nextBefore = 2
         PhoneScreenFixture.latestSource = PhoneHistorySource("unverified", "unavailable", "unknown", false, false)
         PhoneScreenFixture.olderSource = PhoneHistorySource("unverified", "unavailable", "present", true, true)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess()
         buttonText("Load older messages").performClick()
         drain()
@@ -10154,11 +9960,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.nextBefore = 4
         PhoneScreenFixture.olderNextBefore = 3
         PhoneScreenFixture.olderSource = PhoneHistorySource("not_applicable", "unavailable", "unknown", true, false)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess()
         buttonText("Load older messages").performClick()
         drain()
@@ -10176,11 +9979,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(3, "assistant", "old snapshot", false))
         PhoneScreenFixture.nextBefore = 3
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess()
         PhoneScreenFixture.staleOlder = true
         PhoneScreenFixture.revision = 2
@@ -10201,11 +10001,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(1, "user", "history first", false),
             PhoneControlEntry.Message(2, "assistant", "history second", false))
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess()
 
         PhoneScreenFixture.revision = 2
@@ -10230,11 +10027,8 @@ class PhoneControlActivityTest {
     fun revocationDuringRefreshRemovesAllProtectedContent() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(1, "user", "old private text", false))
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess()
         PhoneScreenFixture.revision = 2
         PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(5, "assistant", "new private text", false))
@@ -10250,11 +10044,8 @@ class PhoneControlActivityTest {
     @Test
     fun destroyingTheActivityFencesACompletedReadBeforeItsUiCallback() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess(act = false)
         PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(1, "assistant", "late read", false))
         button(R.string.phone_refresh).performClick()
@@ -10268,11 +10059,8 @@ class PhoneControlActivityTest {
     @Test
     fun screenLockFencesACompletedReadBeforeItsUiCallback() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess(act = false)
         PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(1, "assistant", "late read", false))
         button(R.string.phone_refresh).performClick()
@@ -10285,11 +10073,8 @@ class PhoneControlActivityTest {
     @Test
     fun pairingChangeFencesACompletedReadBeforeItsUiCallback() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         openFixtureAccess(act = false)
         PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(1, "assistant", "late read", false))
         button(R.string.phone_refresh).performClick()
@@ -10637,11 +10422,8 @@ class PhoneControlActivityTest {
     @Test
     fun selectedDraftRemainsEditableWhenOnlyOnlineAuthorityExpires() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
         controller.close()
-        create(intent)
+        create(fixtureTarget())
         repeat(4) { drainBackground() }
         openFixtureAccess()
         val input = replyInput()

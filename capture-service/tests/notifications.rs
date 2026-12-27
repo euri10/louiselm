@@ -39,14 +39,14 @@ async fn token_registration_is_authenticated_bounded_and_revocable() {
     let registry = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
     let device = pair(&registry, "phone");
     let other = pair(&registry, "tablet");
-    let app = Receiver::with_attention(
+    let app = Receiver::new(
         Store::new(root.path().join("captures")).unwrap(),
-        AttentionStore::new(root.path().join("attention")).unwrap(),
         registry.clone(),
         root.path().join("uploads"),
         &"a".repeat(64),
     )
     .unwrap()
+    .with_notifications()
     .router();
     let request = |credential: &str, body: serde_json::Value| {
         Request::put("/v1/attention/installation")
@@ -102,9 +102,10 @@ async fn token_registration_is_authenticated_bounded_and_revocable() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let response = app
         .oneshot(
-            Request::get("/v1/attention")
+            Request::post("/v1/attention/wake")
                 .header("authorization", format!("Bearer {}", device.credential))
-                .body(Body::empty())
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"v":1,"generation":1}).to_string()))
                 .unwrap(),
         )
         .await
@@ -710,6 +711,67 @@ fn emit_wake(store: &AttentionStore, id: u8) -> u64 {
 }
 
 #[tokio::test]
+async fn paired_phone_cannot_read_the_editor_attention_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
+    let device = pair(&registry, "phone");
+    registry
+        .register_notification_installation(&device.credential, "cphonetoken00000000000")
+        .unwrap();
+    registry
+        .configure_notifications(NotificationHealth::Ready)
+        .unwrap();
+    let store = AttentionStore::new(root.path().join("attention")).unwrap();
+    let app = Receiver::new(
+        Store::new(root.path().join("captures")).unwrap(),
+        registry.clone(),
+        root.path().join("uploads"),
+        &"a".repeat(64),
+    )
+    .unwrap()
+    .with_notifications()
+    .router();
+    // Bind an eligible, named Session and its exact target to this device.
+    let generation = emit_wake(&store, 1);
+    assert_eq!(
+        registry
+            .deliver_notifications(
+                || Ok(Some(store.snapshot()?)),
+                1_000,
+                |_, sent| {
+                    assert_eq!(sent, generation);
+                    Ok(())
+                },
+            )
+            .unwrap(),
+        1
+    );
+    let credential = device.credential;
+    for case in ["paired", "anonymous", "write", "revoked"] {
+        if case == "revoked" {
+            registry.revoke(&device.device_id).unwrap();
+        }
+        let mut request = if case == "write" {
+            Request::post("/v1/attention")
+        } else {
+            Request::get("/v1/attention")
+        };
+        if case != "anonymous" {
+            request = request.header("authorization", format!("Bearer {credential}"));
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 8192).await.unwrap();
+        assert!(body.is_empty(), "{case}: {body:?}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{case}");
+    }
+}
+
+#[tokio::test]
 async fn wake_references_are_private_exact_and_survive_coalescing() {
     let root = tempfile::tempdir().unwrap();
     let registry = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
@@ -722,14 +784,14 @@ async fn wake_references_are_private_exact_and_survive_coalescing() {
         .configure_notifications(NotificationHealth::Ready)
         .unwrap();
     let store = AttentionStore::new(root.path().join("attention")).unwrap();
-    let app = Receiver::with_attention(
+    let app = Receiver::new(
         Store::new(root.path().join("captures")).unwrap(),
-        store.clone(),
         registry.clone(),
         root.path().join("uploads"),
         &"a".repeat(64),
     )
     .unwrap()
+    .with_notifications()
     .router();
     let get = async |credential: &str, generation: u64| {
         let response = app

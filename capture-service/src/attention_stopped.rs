@@ -27,11 +27,11 @@ const DIRECTORY: OFlags = OFlags::RDONLY
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct StopRecord {
+pub(super) struct StopRecord {
     pub(super) version: u8,
-    pub(crate) key: AttentionKey,
-    pub(crate) agent: String,
-    pub(crate) working_dir: String,
+    pub(super) key: AttentionKey,
+    pub(super) agent: String,
+    pub(super) working_dir: String,
 }
 
 impl StopRecord {
@@ -397,7 +397,7 @@ impl AttentionStore {
     }
 
     /// A missing, changed, non-private, malformed or mismatched record is unknown.
-    pub(crate) fn stop_record(&self, key: &AttentionKey) -> Option<StopRecord> {
+    fn stop_record(&self, key: &AttentionKey) -> Option<StopRecord> {
         self.verified_stop(key).map(|(record, _)| record)
     }
 

@@ -5,51 +5,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.assertThrows
 import org.junit.Test
-import org.json.JSONObject
 
 class ProtocolTest {
-    @Test
-    fun retiredAttentionConditionsAreRejected() {
-        val value = JSONObject(sessionAttentionPayload)
-        val item = value.getJSONArray("items").getJSONObject(0)
-        item.put("subject_kind", "run").put("subject_id", "11111111-2222-4333-8444-555555555555")
-            .put("kind", "run_parked").put("reason", "Run is Parked")
-        assertTrue(parseAttentionResponse(value.toString()) is AttentionFetch.OperatorAction)
-        item.put("subject_kind", "supply").put("subject_id", "1000")
-            .put("kind", "skill_approval_pending").put("reason", "Skill approval is pending")
-            .put("code", "admission_required")
-        assertTrue(parseAttentionResponse(value.toString()) is AttentionFetch.OperatorAction)
-    }
-
-    @Test
-    fun sessionNamesAreOptionalBoundedStrings() {
-        fun payload(name: Any?): String {
-            val value = JSONObject(sessionAttentionPayload)
-            value.getJSONArray("items").getJSONObject(0)
-                .put("session_name", name)
-            return value.toString()
-        }
-        for (name in listOf(null, JSONObject.NULL, "session-24", "Android <inbox> polish", "é".repeat(128))) {
-            assertTrue(parseAttentionResponse(payload(name)) is AttentionFetch.Success)
-        }
-        for (name in listOf("", " ", "line\nbreak", "bad\u0085name", "bad\u2028name", "é".repeat(129), 42, true, JSONObject())) {
-            assertTrue(parseAttentionResponse(payload(name)) is AttentionFetch.OperatorAction)
-        }
-    }
-
-    @Test
-    fun malformedPrivateResponsesBecomeOperatorActionWithoutRemoteText() {
-        val malformed = listOf(
-            "{", "{}", "{\"generation\":\"secret-invalid-value\",\"items\":[]}", "{\"generation\":-1,\"items\":[]}",
-        )
-        for (payload in malformed) {
-            assertEquals(AttentionFetch.OperatorAction("receiver returned an invalid Attention inbox"), parseAttentionResponse(payload))
-        }
-        assertEquals(AttentionFetch.Success(AttentionSnapshot(0, emptyList())), parseAttentionResponse("{\"generation\":0,\"items\":[]}"))
-    }
-
     @Test
     fun uploadStatusDistinguishesRetriesFromOwnerAttention() {
         assertEquals(UploadDisposition.SUCCESS, uploadDisposition(200))
@@ -99,75 +57,5 @@ class ProtocolTest {
         assertFalse(queueBelongsToReceiver(null, "aa".repeat(32)))
         assertTrue(queueBelongsToReceiver("aa".repeat(32), "aa".repeat(32)))
         assertFalse(queueBelongsToReceiver("bb".repeat(32), "aa".repeat(32)))
-    }
-
-    @Test
-    fun attentionSnapshotAcceptsOnlyBoundedTypedFields() {
-        val snapshot = AttentionSnapshot.parse(
-            """
-            {
-              "generation": 4,
-              "items": [{
-                "subject_kind": "session",
-                "subject_id": "agent/session-1",
-                "kind": "permission_required",
-                "source_operation_id": "11111111-2222-4333-8444-555555555555",
-                "created_at_ms": 123,
-                "eligible": true,
-                "reason": "Permission is required"
-              }]
-            }
-            """.trimIndent(),
-        )
-
-        assertEquals(4, snapshot.generation)
-        assertEquals(AttentionKind.PERMISSION_REQUIRED, snapshot.items[0].kind)
-        assertEquals("Permission is required", snapshot.items[0].kind.reason)
-    }
-
-    @Test
-    fun stoppedStatusIsAcceptedOnlyForSessionTurnReady() {
-        val item = org.json.JSONObject()
-            .put("subject_kind", "session")
-            .put("subject_id", "session-1")
-            .put("kind", "turn_ready")
-            .put("source_operation_id", "11111111-2222-4333-8444-555555555555")
-            .put("created_at_ms", 123)
-            .put("eligible", true)
-            .put("reason", "Agent turn is ready")
-            .put("stopped", true)
-        val snapshot = org.json.JSONObject().put("generation", 1).put("items", org.json.JSONArray().put(item))
-        assertTrue(AttentionSnapshot.parse(snapshot.toString()).items.single().stopped)
-        item.remove("stopped")
-        assertFalse(AttentionSnapshot.parse(snapshot.toString()).items.single().stopped)
-        item.put("stopped", "true")
-        assertThrows(IllegalArgumentException::class.java) { AttentionSnapshot.parse(snapshot.toString()) }
-        item.put("stopped", true).put("kind", "permission_required").put("reason", "Permission is required")
-        assertThrows(IllegalArgumentException::class.java) { AttentionSnapshot.parse(snapshot.toString()) }
-    }
-
-    @Test
-    fun attentionSnapshotRejectsUnknownFieldsAndMalformedIdentifiers() {
-        val unknown = """
-            {"generation":0,"items":[],"message":"do something"}
-        """.trimIndent()
-        assertThrows(IllegalArgumentException::class.java) { AttentionSnapshot.parse(unknown) }
-
-        val malformed = """
-            {
-              "generation": 1,
-              "items": [{
-                "subject_kind": "session",
-                "subject_id": "",
-                "kind": "turn_ready",
-                "source_operation_id": "11111111-2222-4333-8444-555555555555",
-                "created_at_ms": 123,
-                "eligible": false,
-                "reason": "Agent turn is ready"
-              }]
-            }
-        """.trimIndent()
-        assertThrows(IllegalArgumentException::class.java) { AttentionSnapshot.parse(malformed) }
-
     }
 }

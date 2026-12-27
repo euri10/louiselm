@@ -1,7 +1,5 @@
 //! Durable grants and ephemeral phone-control authority.
 
-#[path = "authority_attention.rs"]
-mod attention;
 #[path = "authority_selection.rs"]
 mod selection;
 #[path = "authority_send.rs"]
@@ -1178,9 +1176,6 @@ impl Authority {
                 83 => "voice_admit",
                 84 => "voice_cancel",
                 85 => "voice_retry",
-                86 => "dismiss_stopped_attention",
-                87 => "read_recorded_attention",
-                88 => "mark_recorded_attention_seen",
                 89 => "mark_answer_seen",
                 90 => "resolve_notification",
                 _ => return Err(Refusal::Unsupported),

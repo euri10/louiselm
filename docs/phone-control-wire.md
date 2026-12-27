@@ -749,7 +749,19 @@ Actions `52`–`57` and `80` are retired. Requests from an older phone for
 prepared Runs, Run details, linked conversations or saved reviews receive
 HTTP 400 with the closed `unsupported` error. No controller is contacted.
 
+Actions `86`–`88` are permanently retired. A paired phone requesting single
+or bulk dismissal, recorded answers or a recorded-answer receipt receives
+HTTP 400 with `unsupported`. Capture does not dispatch the request, read
+history or change Attention. Action `89` still acknowledges only the exact
+live answer described above.
+
 ### Notification navigation
+
+`GET /v1/attention` has no route and returns an empty HTTP 404, even with
+a valid pairing credential. The editor keeps its local Attention snapshot.
+The paired notification routes are `PUT /v1/attention/installation` for
+registration and `POST /v1/attention/wake` for opaque references. Pairing
+alone reveals no Session name, ID, controller or target.
 
 The FCM data message contains only the decimal `generation`. Before attempting
 delivery, Capture records the eligible source operations and their original
@@ -794,38 +806,6 @@ The phone also requires the same pairing, generation and target in a
 fresh authorized view with no unread answer or pending request. It can
 then cancel that alert locally. This check never changes Attention, sends
 a receipt, extends a period or wakes a closed app.
-
-### Recorded Attention and dismissal
-
-Actions `86`–`88` operate on a current Attention generation. All require a
-fresh signed operation, `interaction=1`, zero controller and subject IDs,
-current pairing, grant and read or Act period. The expected revision is the
-displayed snapshot generation; any generation change refuses the effect.
-
-Action `86`, `dismiss_stopped_attention`, requires `read`. Its payload is `01 | source_operation_id[16]` for one
-turn, or `02` for all eligible turns. Only Session `turn_ready` items with a
-matching, valid local stopped record and an approved current project and Agent
-are eligible. The receiver rechecks the exact record before clearing. Other
-items and unknown Sessions are retained. Success is
-`{v:1,type:"attention_dismissed",request_id:hex16,generation:integer,dismissed:integer}`.
-
-Action `87`, `read_recorded_attention`, requires `read` and payload `01`.
-It finds at most 50 unambiguous older completed turns, with at most 240,000
-serialized result bytes, and delivers only those in current approved project
-and Agent scope. The legacy connection identifies the original working-directory
-path; it does not prove that directory's historical inode. Success is
-`{v:1,type:"attention_recorded_results",request_id:hex16,generation:integer,items:[RecordedAttention]}`,
-where each `RecordedAttention` is exactly `{subject_id:uuid,source_operation_id:uuid,connection_id:uuid,agent:string,evidence_digest:hex32,text:string}`.
-The digest is SHA-256 of the concatenated binary SHA-256 digests of the exact
-Session log and connection log, in that order. This read does not clear a card.
-
-Action `88`, `mark_recorded_attention_seen`, requires `read` and payload
-`01 | count:u8 | (subject_id[16] | source_operation_id[16] | connection_id[16] | evidence_digest[32])*count`,
-with 1–50 distinct turn keys. The phone sends it only after drawing the
-corresponding results. The receiver rechecks scope, generation, both exact logs
-and the final answer before clearing all specified cards atomically; changed
-or ambiguous evidence is refused. Success is
-`{v:1,type:"attention_seen",request_id:hex16,generation:integer,cleared:integer}`.
 
 ### Action history
 
@@ -1009,9 +989,10 @@ with `require("louiselm").phone_control_subject(session)`. Disconnect or
 receiver restart invalidates all these IDs. Disposal retires the subject.
 Reattachment needs no new approval for a still-approved grant.
 
-A Session Attention item may carry a `phone_control` object containing
+A local Session Attention item may carry a `phone_control` object containing
 exactly `controller_id:hex16` and `subject_id:hex16`, captured from that Session
-when the condition was emitted. It is a navigation hint, not read authority.
+when the condition was emitted. Capture uses this hint to bind a notification.
+The hint grants no read authority.
 An item without this hint, or one whose controller or subject has disappeared,
 cannot be rebound by its ACP or local Session ID. Opening it does not resolve
 Attention; the protected response supplies the current Session state.

@@ -21,7 +21,7 @@ pub(crate) use origin::LocalTurn;
 
 #[path = "attention_stopped.rs"]
 mod stopped;
-pub(crate) use stopped::StopRecord;
+use stopped::StopRecord;
 
 use crate::permissions::set_private_permissions;
 
@@ -423,7 +423,7 @@ impl AttentionStore {
         expected_generation: u64,
         keys: &[AttentionKey],
     ) -> Result<AttentionSnapshot, AttentionError> {
-        self.clear_turns(expected_generation, keys, false, None, None)
+        self.clear_turns(expected_generation, keys, false)
     }
 
     /// Permanently dismiss exact Session turns only while their stop records remain valid.
@@ -437,41 +437,7 @@ impl AttentionStore {
         expected_generation: u64,
         keys: &[AttentionKey],
     ) -> Result<AttentionSnapshot, AttentionError> {
-        self.clear_turns(expected_generation, keys, true, None, None)
-    }
-
-    pub(crate) fn stopped_records(&self, current: &AttentionSnapshot) -> Option<Vec<StopRecord>> {
-        // Never shrink a bulk selection if proof disappears during scope lookup.
-        current
-            .items
-            .iter()
-            .filter(|item| item.stopped)
-            .map(|item| self.stop_record(&item.key()))
-            .collect()
-    }
-
-    pub(crate) fn clear_scoped_stopped(
-        &self,
-        expected_generation: u64,
-        records: &[StopRecord],
-    ) -> Result<AttentionSnapshot, AttentionError> {
-        let keys: Vec<_> = records.iter().map(|record| record.key.clone()).collect();
-        self.clear_turns(expected_generation, &keys, true, Some(records), None)
-    }
-
-    pub(crate) fn clear_checked_seen(
-        &self,
-        expected_generation: u64,
-        keys: &[AttentionKey],
-        evidence_unchanged: &dyn Fn() -> bool,
-    ) -> Result<AttentionSnapshot, AttentionError> {
-        self.clear_turns(
-            expected_generation,
-            keys,
-            false,
-            None,
-            Some(evidence_unchanged),
-        )
+        self.clear_turns(expected_generation, keys, true)
     }
 
     fn clear_turns(
@@ -479,8 +445,6 @@ impl AttentionStore {
         expected_generation: u64,
         keys: &[AttentionKey],
         require_stopped: bool,
-        expected_records: Option<&[StopRecord]>,
-        evidence_unchanged: Option<&dyn Fn() -> bool>,
     ) -> Result<AttentionSnapshot, AttentionError> {
         if require_stopped && keys.is_empty() {
             return Err(AttentionError::Invalid(
@@ -536,20 +500,6 @@ impl AttentionStore {
                             .insert(key.source_operation_id.clone(), identity);
                     }
                 }
-            }
-            if expected_records.is_some_and(|records| {
-                records
-                    .iter()
-                    .any(|record| store.stop_record(&record.key).as_ref() != Some(record))
-            }) {
-                return Err(AttentionError::Invalid(
-                    "Session stop record changed".into(),
-                ));
-            }
-            if evidence_unchanged.is_some_and(|check| !check()) {
-                return Err(AttentionError::Invalid(
-                    "recorded Session evidence changed".into(),
-                ));
             }
             state.items.retain(|item| !selected.contains(&item.key()));
             if require_stopped {

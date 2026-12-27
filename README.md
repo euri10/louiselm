@@ -495,8 +495,8 @@ the advertised `accountLimits` v1 extension. Ordinary chat works with neither.
   stores recordings, transcription state and Attention items.
   You enable the receiver, phone control, transcription and push separately.
 - The [Android app](https://github.com/euri10/louiselm/blob/main/android/README.md#build)
-  records offline. Pair it to upload recordings and view the Attention inbox
-  when enabled. To read Sessions or send messages, also enable phone control
+  records offline. Pair it to upload recordings and opt in to generic
+  notifications. To read Sessions or send messages, also enable phone control
   on the receiver and [enroll the phone](https://github.com/euri10/louiselm/blob/main/android/README.md#phone-control-workspace).
   You choose which projects, Agents and actions to allow on the computer.
 

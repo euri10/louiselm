@@ -33,25 +33,15 @@ class PhoneControlReplyTest {
         assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED), parse(both.replace(TEST_PHONE_READ_KEY_HASH, "03".repeat(32))))
     }
     @Test
-    fun stoppedAttentionDismissalReplyIsClosedAndCorrelated() {
-        val value = """{"v":1,"type":"attention_dismissed","request_id":"${"01".repeat(16)}","generation":43,"dismissed":2}"""
-        assertEquals(PhoneControlReply.AttentionDismissed("01".repeat(16), 43, 2), parse(value))
-        assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED),
-            parse(value.replace("\"dismissed\":2", "\"dismissed\":2,\"unexpected\":true")))
-    }
-
-    @Test
-    fun recordedAttentionRepliesContainOnlyBoundedTypedResults() {
-        val value = """{"v":1,"type":"attention_recorded_results","request_id":"${"01".repeat(16)}","generation":42,
-            "items":[{"subject_id":"11111111-2222-4333-8444-555555555555",
-            "source_operation_id":"8ffc0e0c-2d0b-41c2-acc5-3adb34f2efce",
-            "connection_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","agent":"codex",
-            "evidence_digest":"${"02".repeat(32)}","text":"Final answer."}]}"""
-        assertTrue(parse(value) !is PhoneControlReply.Failure)
-        assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED),
-            parse(value.replace("\"agent\":\"codex\"", "\"agent\":\"codex\",\"unexpected\":true")))
-        val seen = """{"v":1,"type":"attention_seen","request_id":"${"04".repeat(16)}","generation":43,"cleared":1}"""
-        assertTrue(parse(seen) !is PhoneControlReply.Failure)
+    fun retiredInboxRepliesAreUnsupported() {
+        val id = "01".repeat(16)
+        for (reply in listOf(
+            """{"v":1,"type":"attention_dismissed","request_id":"$id","generation":43,"dismissed":2}""",
+            """{"v":1,"type":"attention_recorded_results","request_id":"$id","generation":42,"items":[]}""",
+            """{"v":1,"type":"attention_seen","request_id":"$id","generation":43,"cleared":1}""",
+        )) {
+            assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.UNSUPPORTED), parse(reply))
+        }
     }
 
     @Test

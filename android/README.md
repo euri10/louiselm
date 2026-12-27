@@ -200,9 +200,8 @@ are gone. Uploads and pairing are kept. **Forget phone** requires typing
 With **Read content** (`read`) approved, unlock the phone and open **Sessions**. You can read without another prompt. The separate Android
 Keystore read key only works while the phone is unlocked. It can read
 authorized Session content (including conversation, queue and action evidence),
-mark a displayed answer as read, request voice transcriptions (including
-retry and cancel), and dismiss verified
-stopped-Session Attention items. It can never Send, answer, stop, change a
+mark the exact displayed live answer as read and request voice transcriptions
+(including retry and cancel). It can never Send, answer, stop, change a
 queue or settings, or create a Session.
 
 To send a prompt, answer a request, stop a turn, change the queue or settings,
@@ -747,6 +746,21 @@ downloaded copy.
 
 ## Attention notifications
 
+Home lists live Sessions you have permission to read. A notification opens
+the original Session. If it has ended, the phone says **This Session has
+ended.** The alert cannot open a recorded result or dismiss editor Attention.
+Use Neovim for recorded results and dismissal. Saved drafts, offline copies
+and recordings stay in place. Home ignores any old inbox cache.
+
+**Upgrading an inbox build.** Update that app before it contacts a receiver
+without `GET /v1/attention`. Older inbox builds treat the empty 404 as an
+operator error. They can leave old cards on screen, cancel alerts and block
+notifications for that pairing. The block survives an app update. If this
+happened, renew the pairing and enable notifications again. The receiver
+still accepts uploads. Old dismissal and recorded-answer requests fail as
+unsupported and change nothing. Builds that already open directly on
+Sessions and use private wakes do not need a new pairing for this change.
+
 The default Android build includes Firebase notification support. Provision the
 Firebase Android client through `infra/firebase` and place its generated
 `android_firebase_config_json` output in the ignored
@@ -791,7 +805,7 @@ required to register and resolve notification taps.
 Firebase auto-registration is initially off. Only a successful in-app opt-in and
 paired installation registration enable SDK background maintenance. A registration refresh updates
 that paired device via authenticated `PUT /v1/attention/installation` with `{"fid":"..."}`; pairing changes
-unregister messaging, delete the old Firebase Installation ID (FID), and discard old generation/cache state. WorkManager performs
+unregister messaging, delete the old Firebase Installation ID (FID), and invalidate old wake references. WorkManager performs
 network-constrained registration and wake retries with backoff. It fetches
 only opaque references from the paired receiver. It never fetches Session
 content or marks an answer seen. A generic alert appears even before this
@@ -814,7 +828,7 @@ and scoped to that pairing. Background fetching does not mark anything seen.
 The sender uses high-priority, collapsible **data-only** FCM messages with exactly
 one decimal `generation` value. It must not send an FCM `notification` block:
 Android would display that block in the background before app validation. The
-app rejects malformed, duplicate, older, and already-seen wake-ups. It never
+app rejects malformed, duplicate and older wake-ups. It never
 puts Session IDs, remote display text, or conversation content into notifications.
 Do not use Firebase Console notification campaigns as this protocol's test.
 
@@ -824,7 +838,8 @@ avoid a callback/work loop. A stale callback cannot supply the receiver address:
 the worker reads it from Firebase Installations and checks it again after registration.
 See the [Firebase registration API](https://firebase.google.com/docs/reference/android/com/google/firebase/messaging/FirebaseMessaging).
 
-Update receiver and APK together. The receiver retires stored token addresses while
+When moving from token registration to FIDs, update the APK and receiver
+together. The receiver retires stored token addresses while
 preserving pairings and confirmed generations. On the first enabled refresh after
 the APK update, Android rotates the old installation and registers the new FID.
 No re-pairing or capture deletion is needed; push pauses until this registration succeeds.
@@ -951,6 +966,16 @@ operator’s unaided answers separately (`louiselm-bqree.9` #7590,
   Confirm the pairing and one recorded capture UUID survive, push resumes for
   a new generation, and an already-confirmed generation produces no reminder.
   Record actual phone delivery separately from the receiver's submission status.
+- Upgrade without clearing data. Record the old and new builds and the UUID
+  of a test recording. Check that pairing, the recording, a draft and a saved
+  copy survive. Open Home and its menu, then reopen offline. No old inbox
+  cards, recorded answers or dismissal controls should appear.
+- With two unread live answers and a pending permission, read just one
+  answer on the phone. Check that only that answer clears in Neovim.
+  End the other Session and tap its alert. Expect **This Session has ended.**
+  In Neovim, check that the stopped turn remains in Attention. Dismiss
+  it with `d` and confirm the permission remains pending. With a separate
+  recorded turn, use `R` and check that only displayed results clear.
 - Notifications: record the configured APK/package/build and paired test device.
   Deny notification permission first: recording and Sessions must remain
   usable. Grant it and enable notifications; confirm receiver installation registration
