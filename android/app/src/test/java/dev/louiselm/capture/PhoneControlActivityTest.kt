@@ -6792,6 +6792,67 @@ class PhoneControlActivityTest {
         assertTrue(visibleText("Stop"))
     }
 
+    private fun assertTypingKeepsEditorStill(width: Int, height: Int) {
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        val input = replyInput()
+        fun position(): List<Rect> {
+            ViewCompat.dispatchApplyWindowInsets(root, WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 24, 0, 48))
+                .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, 280))
+                .setVisible(WindowInsetsCompat.Type.ime(), true).build())
+            root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+            root.layout(0, 0, width, height)
+            return listOf(input, shownButtonText("Send")).map { view -> Rect().apply {
+                view.getDrawingRect(this)
+                root.offsetDescendantRectToMyCoords(view, this)
+            } }
+        }
+        input.append("a")
+        repeat(5) { drainBackground() }
+        val still = position()
+        for (letter in listOf("b", "c", "d")) {
+            input.append(letter)
+            assertTrue(visibleText(activity.getString(R.string.phone_draft_saving)))
+            assertEquals("The editor moved while saving", still, position())
+            repeat(5) { drainBackground() }
+            assertTrue(visibleText(activity.getString(R.string.phone_next_draft_saved)))
+            assertEquals("The editor moved after saving", still, position())
+        }
+    }
+
+    private fun showIdleQueue(queue: PhoneSessionQueue?) {
+        PhoneScreenFixture.sessionStatus = "ready"
+        PhoneScreenFixture.stopTurnId = null
+        PhoneScreenFixture.sessionQueue = queue
+        PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(6) { drainBackground() }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h860dp-port-night-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun typingKeepsEditorStillWhileEachLetterIsSaved() {
+        openBusyFixture()
+        assertTypingKeepsEditorStill(412, 860)
+        showIdleQueue(null)
+        assertTypingKeepsEditorStill(412, 860)
+        showIdleQueue(PhoneSessionQueue(9, true, false, listOf(PhoneQueueEntry("11".repeat(16), "waiting", false)), null, null))
+        assertTypingKeepsEditorStill(412, 860)
+        assertTrue(visibleText(activity.getString(R.string.phone_send_paused_ready)))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w320dp-h640dp-port-night-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun typingKeepsEditorStillAtDoubleTextSize() {
+        RuntimeEnvironment.setFontScale(2f)
+        openBusyFixture()
+        showIdleQueue(null)
+        assertTypingKeepsEditorStill(320, 1200)
+    }
+
     @Test
     @Config(sdk = [34], qualifiers = "en-rUS-w320dp-h640dp-port-night-mdpi")
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)

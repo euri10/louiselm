@@ -357,6 +357,9 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         checkPreviousSendButton.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_history, 0, 0, 0)
         add(checkPreviousSendButton)
         sendStatus = TextView(activity).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        // Same size as draftStatus, so the first letter does not move the editor.
+        sendStatus.label(14, ink = MUTED)
+        sendStatus.pad(0, 8)
         add(sendStatus)
         sendButton = Button(activity).apply {
             text = activity.getString(R.string.phone_send)
@@ -532,7 +535,10 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val hasNextText = sendInput.text.isNotEmpty() || draftContexts[currentDraftKey].orEmpty().isNotEmpty()
         val savedLabel = if (related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.INTERRUPTED })
             R.string.phone_send_saved_for_review else R.string.phone_next_draft_saved
-        val localMessage = sendNotice.takeIf { it == R.string.phone_draft_limit } ?: draftSaveNotice ?: savedLabel.takeIf {
+        // Each letter starts a save. It must not hide or move the other notices around the editor.
+        val saving = choices.ordinaryBlocked == R.string.phone_draft_saving
+        val localMessage = sendNotice.takeIf { it == R.string.phone_draft_limit } ?: draftSaveNotice ?:
+            choices.ordinaryBlocked.takeIf { saving } ?: savedLabel.takeIf {
             hasNextText && saved && !activity.busy && (reconciliation.reconciliationLoaded || !unlocked)
         }
         val recovery = evidenceBlock != null && evidenceBlock != R.string.phone_send_wait
@@ -557,7 +563,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 activity.getString(R.string.phone_send_both_blocked,
                     activity.getString(requireNotNull(choices.ordinaryBlocked)),
                     activity.getString(requireNotNull(choices.interruptionBlocked)))
-            !choices.enabled -> activity.getString(requireNotNull(choices.ordinaryBlocked))
+            !choices.enabled && !saving -> activity.getString(requireNotNull(choices.ordinaryBlocked))
             sourceId in failedDraftCleanup -> activity.getString(R.string.phone_draft_cleanup_failed)
             sendNotice == R.string.phone_send_review_changed -> activity.getString(R.string.phone_send_review_changed)
             !choices.requiresChoice && sessionScreen.sessionPage?.queue?.let { it.paused && !it.uncertain } == true ->
@@ -577,9 +583,11 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         }
         val blockText = if (extra == null) reason else activity.getString(R.string.phone_status_with_notice, reason, activity.getString(extra))
         val localText = localMessage?.let(activity::getString).orEmpty()
-        draftStatus.visibility = if (showComposer && localText.isNotEmpty() && localText != blockText) View.VISIBLE else View.GONE
+        // At large text sizes the saved label can need more lines than the saving label.
+        draftStatus.minHeight = if (saving && draftStatus.isShown) draftStatus.height else 0
+        draftStatus.visibility = if (showComposer && localText.isNotEmpty()) View.VISIBLE else View.GONE
         if (draftStatus.text.toString() != localText) draftStatus.text = localText
-        sendStatus.visibility = if ((showComposer || reading && recovery) && blockText.isNotEmpty()) View.VISIBLE else View.GONE
+        sendStatus.visibility = if (blockText.isNotEmpty() && (showComposer && blockText != localText || !showComposer && reading && recovery)) View.VISIBLE else View.GONE
         if (sendStatus.text.toString() != blockText) sendStatus.text = blockText
         choiceHint.visibility = if (showComposer && !local && choices.requiresChoice &&
             (choices.enabled || choices.ordinaryBlocked == R.string.phone_send_empty ||
