@@ -326,6 +326,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
             label(17, ink = MUTED)
             pad(16, 14)
         })
+        attach(details, capture.damagedView)
         details.label(text(R.string.setup_retry_note), 16)
         attach(actions, capture.syncButton)
     }

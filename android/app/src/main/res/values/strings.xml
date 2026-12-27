@@ -358,6 +358,20 @@
         <item quantity="one">%1$d upload needs attention. Open Settings for details.</item>
         <item quantity="other">%1$d uploads need attention. Open Settings for details.</item>
     </plurals>
+    <plurals name="damaged_home">
+        <item quantity="one">%1$d recording is damaged. Open Settings, then Recording uploads.</item>
+        <item quantity="other">%1$d recordings are damaged. Open Settings, then Recording uploads.</item>
+    </plurals>
+    <plurals name="damaged_note">
+        <item quantity="one">%1$d recording is damaged and cannot be uploaded. The app was probably closed while recording. The file is still on this phone.</item>
+        <item quantity="other">%1$d recordings are damaged and cannot be uploaded. The app was probably closed while recording. The files are still on this phone.</item>
+    </plurals>
+    <string name="damaged_delete">Delete damaged recordings</string>
+    <string name="damaged_confirm">Delete damaged recordings?</string>
+    <plurals name="damaged_warning">
+        <item quantity="one">This removes %1$d damaged file from this phone. You cannot undo it. Your other recordings stay.</item>
+        <item quantity="other">This removes %1$d damaged files from this phone. You cannot undo it. Your other recordings stay.</item>
+    </plurals>
     <string name="upload_status_unavailable">Could not check uploads. Open Settings for details.</string>
     <string name="queue_failed">Capture queue needs attention: %1$s</string>
     <string name="none_status">none</string>

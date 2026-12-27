@@ -652,6 +652,10 @@ when the app backgrounds or locks. A recording exceeding 20 MiB remains on the
 phone but cannot use the transfer route. A failed or incomplete capture
 is retained and reported; an unfinalized audio container may not be recoverable.
 
+A damaged **Record a note** file is shown on the first screen and under
+**Settings › Recording uploads**. It stays on the phone until you tap
+**Delete damaged recordings** and confirm.
+
 Session voice originals use the existing capture storage format in a separate
 local collection, outside ordinary thought uploads and draft/cache quotas. Their
 associated source and draft revision are encrypted with an independent device-only

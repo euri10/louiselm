@@ -2,8 +2,10 @@ package dev.louiselm.capture
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Rect
+import android.media.MediaMetadataRetriever
 import android.net.ConnectivityManager
 import android.os.Looper
 import android.view.View
@@ -37,6 +39,8 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import javax.crypto.spec.SecretKeySpec
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowMediaMetadataRetriever
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.util.concurrent.ExecutorService
@@ -827,6 +831,84 @@ class MainActivityTest {
         shadows = [AttentionFixturePairing::class],
         instrumentedPackages = ["dev.louiselm.capture"],
     )
+    fun damagedLeftOverRecordingIsShownAndDeletedOnlyAfterConfirmation() {
+        controller.close()
+        val store = CaptureStore(activity)
+        val saved = store.begin()
+        saved.file.writeBytes(byteArrayOf(1))
+        store.complete(saved, 1000, "aa".repeat(32))
+        val broken = store.begin()
+        broken.file.writeBytes(byteArrayOf(1, 2, 3, 4)) // Audio without a readable duration.
+        createActivity()
+        drainStatus()
+
+        assertTrue(shownText().any { it.contains("1 recording is damaged") && it.contains("Recording uploads") })
+        settings()
+        button(R.string.setup_uploads).performClick()
+        assertTrue(shownText().any { it.contains("cannot be uploaded") && it.contains("still on this phone") })
+        button(R.string.damaged_delete).performClick()
+        val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        drainStatus()
+        assertTrue(broken.file.isFile && broken.metadata.isFile)
+
+        button(R.string.damaged_delete).performClick()
+        (ShadowDialog.getLatestDialog() as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        drainStatus()
+        assertFalse(broken.file.exists() || broken.metadata.exists())
+        assertFalse(shownText().any { it.contains("damaged") })
+        assertEquals(saved.id, store.uploadableFor("aa".repeat(32)).single().id)
+    }
+
+    @Test
+    @Config(
+        shadows = [AttentionFixturePairing::class],
+        instrumentedPackages = ["dev.louiselm.capture"],
+    )
+    fun onlyUnreadableAudioCountsAsDamaged() {
+        val store = CaptureStore(activity)
+        val empty = store.begin().also { it.file.writeBytes(byteArrayOf()) }
+        val missing = store.begin()
+        val readable = store.begin().also { it.file.writeBytes(byteArrayOf(1)) }
+        ShadowMediaMetadataRetriever.addMetadata(
+            readable.file.absolutePath, MediaMetadataRetriever.METADATA_KEY_DURATION, "23")
+        assertEquals(emptySet<String>(), store.damaged())
+        val broken = store.begin().also { it.file.writeBytes(byteArrayOf(1, 2)) }
+        // Interrupted after the audio moved, before the capture was published.
+        val moved = store.begin()
+        File(moved.file.parentFile, ".incoming-${moved.id}").apply { mkdir() }.resolve("audio.m4a").writeBytes(byteArrayOf(3))
+        assertEquals(setOf(broken.id, moved.id), store.damaged())
+
+        store.recover("aa".repeat(32))
+        assertEquals(readable.id, store.uploadableFor("aa".repeat(32)).single().id)
+        store.deleteDamaged(setOf(broken.id, moved.id, readable.id, empty.id, missing.id, "../captures"))
+        assertEquals(emptySet<String>(), store.damaged())
+        assertEquals(readable.id, store.uploadableFor("aa".repeat(32)).single().id)
+        assertTrue(empty.metadata.isFile && missing.metadata.isFile)
+        assertFalse(File(moved.file.parentFile, ".incoming-${moved.id}").exists())
+    }
+
+    @Test
+    @Config(
+        shadows = [AttentionFixturePairing::class],
+        instrumentedPackages = ["dev.louiselm.capture"],
+    )
+    fun runningRecordingIsNeverShownAsDamaged() {
+        startFixture()
+        activity.capture.start() // A status check during the recording.
+        drainStatus()
+        assertFalse(shownText().any { it.contains("damaged") })
+        button(R.string.stop_capture).performClick()
+        drainStatus()
+        assertFalse(shownText().any { it.contains("damaged") })
+        assertEquals(1, CaptureStore(activity).uploadableFor("aa".repeat(32)).size)
+    }
+
+    @Test
+    @Config(
+        shadows = [AttentionFixturePairing::class],
+        instrumentedPackages = ["dev.louiselm.capture"],
+    )
     fun reopeningReconcilesSaveInterruptedBeforeEnqueue() {
         controller.close()
         val store = CaptureStore(activity)
@@ -1010,6 +1092,9 @@ class MainActivityTest {
 
     private fun button(text: Int): Button = views(activity.window.decorView)
         .filterIsInstance<Button>().single { it.text == activity.getString(text) }
+
+    private fun shownText(): List<String> = views(activity.window.decorView).filterIsInstance<TextView>()
+        .filter { it.isShown }.map { it.text.toString() }.toList()
 
     private fun statusView(): TextView = activity.capture.statusView
 

@@ -1,6 +1,7 @@
 package dev.louiselm.capture
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
 import android.os.Build
@@ -40,6 +41,19 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
     private val pairingStore = PairingStore(app)
     private val worker get() = activity.captureExecutor
     val statusView = TextView(activity).apply { textSize = 16f }
+    private var damaged = emptySet<String>()
+    private val damagedText = TextView(activity).apply { label(16) }
+    /** Shown on the Uploads page only while a left-over recording cannot be read. */
+    val damagedView = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        visibility = View.GONE
+        addView(damagedText)
+        addView(Button(activity).apply {
+            setText(R.string.damaged_delete)
+            pill(true)
+            setOnClickListener { confirmDamaged() }
+        })
+    }
     private val failures = TextView(activity).apply { visibility = View.GONE }
     private val notice = TextView(activity).apply { visibility = View.GONE }
     private val timer = Chronometer(activity).apply { visibility = View.GONE }
@@ -220,6 +234,23 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
         }
     }
 
+    private fun confirmDamaged() {
+        val ids = damaged
+        if (ids.isEmpty() || recording || saving) return
+        activity.showReview(AlertDialog.Builder(activity)
+            .setTitle(R.string.damaged_confirm)
+            .setMessage(activity.resources.getQuantityString(R.plurals.damaged_warning, ids.size, ids.size))
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.saved_delete) { _, _ ->
+                if (!activity.foreground || recording || saving) return@setPositiveButton
+                worker.execute {
+                    // The next status check shows anything that could not be deleted.
+                    runCatching { captureStore.deleteDamaged(ids) }
+                }
+                refreshStatus()
+            }.create())
+    }
+
     private fun showNotice(message: String) {
         notice.text = message
         notice.visibility = View.VISIBLE
@@ -388,7 +419,8 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
 
     private fun deviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(80)
 
-    private data class UploadStatus(val summary: String, val count: Int, val brief: String, val address: String?)
+    private data class UploadStatus(val summary: String, val count: Int, val brief: String, val address: String?,
+        val damaged: Set<String>)
 
     private fun refreshAlerts() {
         if (!alertsAvailable) return
@@ -441,17 +473,23 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
                 val summary = if (message == null) durableStatus else "$durableStatus\n$message"
                 val brief = if (queue.pending > 0) app.resources.getQuantityString(R.plurals.setup_waiting, queue.pending, queue.pending)
                     else app.getString(R.string.setup_sync, formatSyncTime(queue.lastSyncAtMs))
-                UploadStatus(summary, queue.attention, brief, pairing?.receiverUrl?.removePrefix("https://"))
+                UploadStatus(summary, queue.attention, brief, pairing?.receiverUrl?.removePrefix("https://"), captureStore.damaged())
             }
             activity.runOnUiThread {
                 if (activity.isDestroyed || recording || saving) return@runOnUiThread
-                status.onSuccess { (summary, count, brief, receiver) ->
+                status.onSuccess { (summary, count, brief, receiver, unreadable) ->
                     address = receiver
                     uploadSummary = brief
                     if (activity.showingSettings) activity.setup.refresh(activity.authority.period != null)
                     statusView.text = summary
-                    failures.visibility = if (count > 0) View.VISIBLE else View.GONE
-                    if (count > 0) failures.text = activity.resources.getQuantityString(R.plurals.upload_failures, count, count)
+                    damaged = unreadable
+                    damagedView.visibility = if (unreadable.isEmpty()) View.GONE else View.VISIBLE
+                    damagedText.text = activity.resources.getQuantityString(R.plurals.damaged_note, unreadable.size, unreadable.size)
+                    failures.text = listOfNotNull(
+                        count.takeIf { it > 0 }?.let { activity.resources.getQuantityString(R.plurals.upload_failures, it, it) },
+                        unreadable.size.takeIf { it > 0 }?.let { activity.resources.getQuantityString(R.plurals.damaged_home, it, it) },
+                    ).joinToString("\n")
+                    failures.visibility = if (failures.text.isEmpty()) View.GONE else View.VISIBLE
                 }.onFailure {
                     statusView.text = activity.getString(R.string.queue_failed, it.message ?: "unknown error")
                     failures.setText(R.string.upload_status_unavailable)

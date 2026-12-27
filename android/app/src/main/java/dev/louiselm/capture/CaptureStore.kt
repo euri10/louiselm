@@ -134,6 +134,36 @@ internal class CaptureStore(context: Context, private val voice: Boolean = false
             .forEach { metadata -> runCatching { recover(metadata, receiverIdentitySha256) } }
     }
 
+    /**
+     * IDs of left-over recordings with audio that [recover] cannot read. A running recording looks the
+     * same, so callers must not show or delete anything from a check made while one is active.
+     */
+    fun damaged(): Set<String> = root.listFiles().orEmpty()
+        .filter { it.isFile && it.name.startsWith(".recording-") && it.name.endsWith(".json") }
+        .map { it.name.removePrefix(".recording-").removeSuffix(".json") }
+        .filter(::isDamaged)
+        .toSet()
+
+    /** Delete only left-over recordings that still cannot be read. Published captures are never touched. */
+    fun deleteDamaged(ids: Set<String>) = ids.filter(::isDamaged).forEach { id ->
+        val incoming = File(root, ".incoming-$id")
+        Files.deleteIfExists(File(root, ".recording-$id.m4a").toPath())
+        incoming.listFiles().orEmpty().forEach { Files.delete(it.toPath()) }
+        Files.deleteIfExists(incoming.toPath())
+        // Last, so an interrupted deletion can be repeated.
+        Files.deleteIfExists(File(root, ".recording-$id.json").toPath())
+    }
+
+    private fun isDamaged(id: String): Boolean {
+        if (runCatching { UUID.fromString(id) }.isFailure || File(root, id).exists()) return false
+        val audio = leftOverAudio(id)
+        if (!audio.isFile || audio.length() == 0L) return false
+        return runCatching { mediaDurationMs(audio) }.getOrNull() == null && audio.isFile
+    }
+
+    private fun leftOverAudio(id: String): File = File(root, ".recording-$id.m4a").takeIf { it.isFile }
+        ?: File(File(root, ".incoming-$id"), AUDIO_NAME)
+
     /** Only fresh pending records need automatic scheduling after an interrupted save. */
     fun hasPendingUploadFor(receiverIdentitySha256: String): Boolean {
         require(decodeSha256(receiverIdentitySha256) != null) { "receiver identity is invalid" }
@@ -302,8 +332,7 @@ internal class CaptureStore(context: Context, private val voice: Boolean = false
             return
         }
         val recording = File(root, ".recording-$id.m4a")
-        val incomingAudio = File(File(root, ".incoming-$id"), AUDIO_NAME)
-        val audio = if (recording.isFile) recording else incomingAudio
+        val audio = leftOverAudio(id)
         if (!audio.isFile || audio.length() == 0L) return
         val durationMs = mediaDurationMs(audio) ?: return
         complete(PendingRecording(id, recording, metadata, recordedAtMs), durationMs, receiverIdentitySha256)
