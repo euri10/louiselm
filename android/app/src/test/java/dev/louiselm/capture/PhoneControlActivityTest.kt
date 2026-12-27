@@ -11,12 +11,18 @@ import android.content.Intent
 import android.content.DialogInterface
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Looper
 import android.os.Parcel
 import android.os.PowerManager
 import android.os.SystemClock
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -30,6 +36,7 @@ import android.widget.ImageButton
 import android.widget.RadioButton
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -908,6 +915,26 @@ class PhoneControlActivityTest {
 
     private fun copies(card: View) = views(card).filterIsInstance<ImageButton>().toList()
 
+    private fun assertTextContrast(label: TextView) {
+        val background = generateSequence<View>(label) { it.parent as? View }.firstNotNullOf { it.background }
+        val fill = when (background) {
+            is RippleDrawable -> background.getDrawable(0).current
+            is LayerDrawable -> background.getDrawable(background.numberOfLayers - 1) // Header over its bottom rule.
+            else -> background
+        }
+        val paper = when (fill) {
+            is ColorDrawable -> fill.color
+            is GradientDrawable -> requireNotNull(fill.color).defaultColor
+            else -> error("Unexpected background $fill for ${label.text}")
+        }
+        val spans = (label.text as? Spanned)?.getSpans(0, label.length(), ForegroundColorSpan::class.java)
+        val colours = listOf(label.currentTextColor) + spans.orEmpty().map { it.foregroundColor }
+        for (ink in colours) {
+            val ratio = ColorUtils.calculateContrast(ink, paper)
+            assertTrue("${label.text} contrast $ratio", ratio >= 4.5)
+        }
+    }
+
     private fun sessionStates(): JSONArray {
         val fixture = generateSequence(File(requireNotNull(System.getProperty("user.dir"))).absoluteFile) { it.parentFile }
             .map { File(it, "tests/fixtures/session_status.json") }.first { it.isFile }
@@ -953,8 +980,9 @@ class PhoneControlActivityTest {
             assertTrue(text.contains("Case $index"))
             assertEquals(labels[index] + " · notes", text.first())
             val colour = cases.getJSONObject(index).getString("colour")
-            val background = card.background as android.graphics.drawable.GradientDrawable
+            val background = card.background as GradientDrawable
             assertEquals(android.graphics.Color.parseColor(colours.getValue(colour)), background.color?.defaultColor)
+            views(card).filterIsInstance<TextView>().filter { it.isShown }.forEach(::assertTextContrast)
             val description = card.contentDescription.toString()
             for (part in listOf(labels[index], "Case $index", "/demo/notes", "mock/id$index")) {
                 assertTrue(description, description.contains(part))
@@ -1448,7 +1476,16 @@ class PhoneControlActivityTest {
         choice("Agent. Choose an Agent").performClick()
         assertEquals(9, agents.count { visibleText(it) })
         shownButtonText(agents.last()).performClick()
-        assertTrue(choice("Project. atlas. ${projects.last().path}").isFocusable)
+        val values = listOf("Project. atlas. ${projects.last().path}", "Agent. ${agents.last()}")
+        for (value in values) {
+            val row = choice(value)
+            assertTrue(row.isFocusable)
+            val node = row.createAccessibilityNodeInfo()
+            assertTrue(node.isClickable && node.isEnabled)
+            assertEquals(0, node.childCount)
+            assertEquals(value, node.contentDescription.toString())
+            assertTextContrast(row)
+        }
         assertTrue(shownButtonText("Create Session").isEnabled)
         choice("Agent. ${agents.last()}").performClick()
         assertEquals("Selected", shownButtonText(agents.last()).stateDescription)
@@ -4740,13 +4777,19 @@ class PhoneControlActivityTest {
         val input = replyInput()
         input.setText("yes")
         repeat(4) { drainBackground() }
-        submitTextAction { button(R.string.phone_send).performClick() }
+        submitTextAction { repeat(2) { button(R.string.phone_send).performClick() } }
+        assertEquals(1, PhoneScreenFixture.sendCalls)
         val first = store.pending().single().operationId
         input.setText("yes")
         repeat(4) { drainBackground() }
         check(PhoneActionState.DISPATCHED)
         assertFalse("The first yes is still being answered", button(R.string.phone_send).isEnabled)
         assertTrue(hasText(R.string.phone_send_duplicate))
+        assertTrue(visibleText("This text matches an earlier submitted message. Check the original Session on your laptop."))
+        button(R.string.phone_send).performClick()
+        repeat(4) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.sendCalls)
+        assertEquals("yes", input.text.toString())
         check(PhoneActionState.COMPLETED)
         assertEquals("yes", input.text.toString())
         assertTrue("A second yes answers a new question", button(R.string.phone_send).isEnabled)
@@ -4760,6 +4803,14 @@ class PhoneControlActivityTest {
         assertEquals(2, PhoneScreenFixture.sendCalls)
         assertEquals("", input.text.toString())
         assertTrue(store.pending().any { it.operationId != first })
+        check(PhoneActionState.COMPLETED)
+        input.setText("no")
+        repeat(4) { drainBackground() }
+        assertTrue(button(R.string.phone_send).isEnabled)
+        assertFalse(hasText(R.string.phone_send_repeat))
+        submitTextAction { button(R.string.phone_send).performClick() }
+        assertEquals(3, PhoneScreenFixture.sendCalls)
+        assertEquals("no", PhoneScreenFixture.sentText)
     }
 
     @Test
@@ -10072,11 +10123,16 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.status = PhoneControlStatus.Unpaired
         create()
         val root = activity.findViewById<ViewGroup>(android.R.id.content)
-        fun checkStep(step: Int, label: String) {
+        fun checkStep(step: Int, heading: String, label: String) {
             root.measure(View.MeasureSpec.makeMeasureSpec(root.dp(320), View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(root.dp(512), View.MeasureSpec.EXACTLY))
             root.layout(0, 0, root.measuredWidth, root.measuredHeight)
             assertTrue(visibleText("Step $step of 4"))
+            val labels = views(activity.setup.panel).filterIsInstance<TextView>().filter { it.isShown }.toList()
+            val title = labels.single { it.createAccessibilityNodeInfo().isHeading }
+            assertEquals(heading, title.createAccessibilityNodeInfo().text.toString())
+            assertTextContrast(title)
+            assertTrue(labels.indexOf(shownText("Step $step of 4")) < labels.indexOf(title))
             val area = views(activity.setup.panel).filterIsInstance<ScrollView>().single()
             if (step != 2) assertFalse("Step $step needs scrolling", area.canScrollVertically(1))
             else {
@@ -10094,22 +10150,28 @@ class PhoneControlActivityTest {
             val action = views(activity.setup.panel).filterIsInstance<Button>().single { it.isShown }
             assertEquals(label, action.text.toString())
             assertTrue(action.getGlobalVisibleRect(android.graphics.Rect()))
-            assertTrue(action.height >= root.dp(48))
+            assertTrue(action.width >= root.dp(48) && action.height >= root.dp(48))
+            assertTrue(labels.indexOf(title) < labels.indexOf(action))
+            assertTextContrast(action)
+            val node = action.createAccessibilityNodeInfo()
+            assertTrue(node.isEnabled && node.isFocusable && node.isClickable)
+            // The scan button uses buttonGlyph's inline image before its label.
+            assertEquals(label, node.text.toString().removePrefix("\uFFFC  "))
         }
         button(R.string.home_setup).performClick()
-        checkStep(1, "Scan QR code")
+        checkStep(1, "Pair phone", "Scan QR code")
         PhoneScreenFixture.status = PhoneControlStatus.Disabled
         activity.pairingChanged()
         repeat(3) { drainBackground() }
-        checkStep(2, "Continue")
+        checkStep(2, "Start approval", "Continue")
         shownButtonText("Continue").performClick()
         drainBackground()
-        checkStep(3, "Codes differ")
+        checkStep(3, "Compare codes", "Codes differ")
         val digits = shownText("0012 3456")
         assertEquals("0 0 1 2 3 4 5 6", digits.contentDescription)
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
         repeat(2) { drainBackground() }
-        checkStep(4, "Open Sessions")
+        checkStep(4, "Ready", "Open Sessions")
     }
 
     @Test
@@ -10388,10 +10450,12 @@ class PhoneControlActivityTest {
         openRotationSession()
         val user = shownText("Which maps?")
         assertTrue(user.isTextSelectable && user.background != null)
+        assertTextContrast(user)
         assertEquals("You: Which maps?", user.contentDescription)
         val rendered = "First paragraph.\n\n" + "unbroken".repeat(120)
         val message = shownText(rendered)
         assertTrue(message.isTextSelectable)
+        assertTextContrast(message)
         assertEquals("Agent: $rendered", message.contentDescription)
         assertTrue(shownText("mock").typeface.isBold)
         val root = activity.findViewById<ViewGroup>(android.R.id.content)
@@ -10405,6 +10469,7 @@ class PhoneControlActivityTest {
             root.layout(0, 0, 412, 912)
             val button = bounds(action)
             assertTrue(button.height() >= 48 && button.bottom <= 912 && button.top >= bounds(activity.scroll).bottom)
+            assertTextContrast(action)
             activity.scroll.scrollTo(0, 2000)
             assertEquals(button, bounds(action))
         }
@@ -10417,6 +10482,7 @@ class PhoneControlActivityTest {
         assertEquals(bounds(message).right, bounds(user).right)
         reply.performClick()
         checkDock(shownButtonText("Send"))
+        assertTextContrast(replyInput())
         assertTrue(visibleText("Add to draft"))
         assertSame(replyInput().parent, shownButtonText("Record voice instruction").parent)
         screenOff()
@@ -10439,12 +10505,14 @@ class PhoneControlActivityTest {
         assertFalse(visibleText("Reply"))
         assertFalse(views(choice.parent.parent as ViewGroup).any { it is TextView && it.text == "Choose an option to answer." })
         assertTrue(choice.height >= 48 && choice.background != null)
+        assertTextContrast(choice)
         assertTrue(answer.top >= 0 && answer.height >= 48)
         assertFalse(answer.isEnabled)
         assertTrue(answer.getGlobalVisibleRect(Rect()))
         assertFalse(views(activity.scroll).contains(answer))
         choice.performClick()
         assertTrue(answer.isEnabled)
+        assertTextContrast(answer)
         shownButtonText("Session menu").performClick()
         shownButtonText("Reply").performClick()
         assertFalse(activity.sheetVisible)
@@ -10498,6 +10566,7 @@ class PhoneControlActivityTest {
             assertTrue(visible.width() >= 48 && visible.height() >= 48)
         }
         assertTrue(shownText(name).width > 0)
+        assertTextContrast(shownText(name))
         val answer = drawLiveAnswer()
         button(R.string.phone_session_menu).performClick()
         assertNull(activity.sessionScreen.drawnAnswer())

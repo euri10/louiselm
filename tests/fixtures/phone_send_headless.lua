@@ -90,8 +90,10 @@ local function run()
           "Desktop seed for selected context",
           "Desktop before the reviewed Send",
           table.concat(nvim.fn.readfile(draft_sync .. "/first-payload", "b"), "\n"),
-          "Desktop after the confirmed Send",
-          table.concat(nvim.fn.readfile(draft_sync .. "/second-payload", "b"), "\n"),
+          "Question 5?",
+          "A",
+          "Question 6?",
+          "A",
         }
     end
     for _, line in ipairs(nvim.fn.readfile(directory .. "/" .. label)) do
@@ -125,7 +127,8 @@ local function run()
     elseif draft_sync ~= nil then
       local name = data:match("^(desktop%-%a+)")
       local text = name == "desktop-before" and "Desktop before the reviewed Send"
-        or name == "desktop-after" and "Desktop after the confirmed Send"
+        or name == "desktop-after" and "Question 5?"
+        or name == "desktop-next" and "Question 6?"
         or name == "desktop-conflict" and "Desktop conflict after reconnection"
       assert(text, "unknown desktop step")
       nvim.schedule(function()

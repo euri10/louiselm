@@ -107,8 +107,9 @@ class PhoneDraftSendEndToEndTest {
                 assertEquals(chosenRow, PhoneControlTarget(request.getString("controller_id"), request.getString("subject_id")))
                 assertEquals(1, PendingPhoneActionStore(app, keyAccess).pending().count { it.operationId == request.getString("operation_id") })
                 if (posts == 1) Files.writeString(directory.resolve("first-operation"), request.getString("operation_id"))
-                if (posts == 2) Files.writeString(directory.resolve("second-operation"), request.getString("operation_id"))
-                if (posts == 2) PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE) else reply
+                if (posts == 2) Files.writeString(directory.resolve("first-reply"), request.getString("operation_id"))
+                if (posts == 3) Files.writeString(directory.resolve("second-operation"), request.getString("operation_id"))
+                if (posts == 3) PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE) else reply
             } else if (holdHistory && (reply is PhoneControlReply.ActionHistory || reply is PhoneControlReply.ActionExcluded)) {
                 PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
             } else reply
@@ -178,27 +179,47 @@ class PhoneDraftSendEndToEndTest {
             assertEquals("", input().text.toString())
             assertTrue(store.list(secret).drafts.isEmpty())
             assertTrue(store.list(secret).submissions.isEmpty())
-            desktopStep("desktop-after")
-            button(R.string.phone_refresh).performClick()
+            // The desktop prompts the echo Agent with two different questions in this Session.
+            fun answer(step: String, question: String) {
+                desktopStep(step)
+                button(R.string.phone_refresh).performClick()
+                drain()
+                assertTrue(controls().filterIsInstance<TextView>().any {
+                    it.contentDescription == activity.getString(R.string.phone_agent_message, question)
+                })
+                input().setText("A")
+                drain()
+            }
+            answer("desktop-after", "Question 5?")
+            assertTrue(button(R.string.phone_send).isEnabled)
+            button(R.string.phone_send).performClick()
             drain()
-            val secondText = "Second phone instruction"
-            input().setText(secondText)
+            assertEquals(listOf(reviewed, "A"), payloads)
+            answer("desktop-next", "Question 6?")
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
             drain()
-            Files.writeString(directory.resolve("second-payload"), secondText)
+            assertEquals(PhoneActionState.COMPLETED, activity.reconciliation.evidence.getValue(operations[1]).state)
+            assertTrue(store.list(secret).submissions.isEmpty())
+            assertEquals("A", input().text.toString())
+            assertEquals(2, posts)
+            assertFalse(controls().filterIsInstance<TextView>().any { it.text == activity.getString(R.string.phone_send_duplicate) })
+            assertTrue(button(R.string.phone_send).isEnabled)
+            assertTrue(controls().filterIsInstance<TextView>().any { it.text == activity.getString(R.string.phone_send_repeat) })
             holdHistory = true
             button(R.string.phone_send).performClick()
             drain()
-            assertEquals(2, posts)
-            assertEquals(secondText, payloads[1])
+            assertEquals(3, posts)
+            assertEquals(listOf(reviewed, "A", "A"), payloads)
+            assertFalse(operations[1] == operations[2])
             assertEquals("", input().text.toString())
-            assertEquals(secondText, store.list(secret).submissions.values.single().submitted?.text)
+            assertEquals("A", store.list(secret).submissions.values.single().submitted?.text)
             input().setText("Newer edit after the uncertain Send")
             drain()
             desktopStep("second-complete")
             activity.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF).setPackage(activity.packageName))
             drain()
             assertEquals("Newer edit after the uncertain Send", store.list(secret).drafts.single().text)
-            assertEquals(secondText, store.list(secret).submissions.values.single().submitted?.text)
+            assertEquals("A", store.list(secret).submissions.values.single().submitted?.text)
         } finally {
             screen.close()
             executor.runAll()
@@ -223,7 +244,7 @@ class PhoneDraftSendEndToEndTest {
             ReflectionHelpers.setField(activity2, "pendingActionsStore", PendingPhoneActionStore(app, keyAccess))
             drain2()
             assertEquals("same enrollment after the receiver restart", grant, PhoneControlStore(app).grant())
-            assertEquals("reopening must not send", 2, posts)
+            assertEquals("reopening must not send", 3, posts)
 
             drain2()
             drain2()
@@ -242,7 +263,7 @@ class PhoneDraftSendEndToEndTest {
             assertEquals("Newer edit after the uncertain Send", controls2().filterIsInstance<EditText>().single().text.toString())
             assertEquals("Newer edit after the uncertain Send", store.list(secret).drafts.single().text)
             assertTrue(controls2().filterIsInstance<TextView>().any { it.text == activity2.getString(R.string.phone_action_completed) })
-            assertEquals(2, posts)
+            assertEquals(3, posts)
             assertTrue(controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_send) }.isEnabled)
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_send) }.performClick()
             val conflictReview = ShadowAlertDialog.getLatestAlertDialog()
@@ -250,7 +271,7 @@ class PhoneDraftSendEndToEndTest {
             holdHistory = true
             conflictReview.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
             drain2()
-            assertEquals(3, posts)
+            assertEquals(4, posts)
             assertEquals("", controls2().filterIsInstance<EditText>().single().text.toString())
             assertTrue(controls2().filterIsInstance<TextView>().any {
                 it !is EditText && it.text.toString() == "Newer edit after the uncertain Send"
@@ -297,17 +318,18 @@ class PhoneDraftSendEndToEndTest {
             assertFalse(controls3().filterIsInstance<Button>().any { it.text == activity3.getString(R.string.phone_send) })
             assertFalse(views(activity3.window.decorView).filterIsInstance<Button>()
                 .single { it.text == activity3.getString(R.string.phone_send) }.isEnabled)
-            assertEquals(3, posts)
+            assertEquals(4, posts)
             controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_submission_discard) }.performClick()
             ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
             drain3()
             assertTrue(store.list(secret).drafts.isEmpty())
             assertTrue(store.list(secret).submissions.isEmpty())
             val retained = PendingPhoneActionStore(app, keyAccess).pending().map { it.operationId }.toSet()
-            assertEquals(3, operations.toSet().size)
+            assertEquals(4, operations.toSet().size)
             assertFalse(operations[0] in retained) // Its completed draft was durably consumed.
-            assertTrue(operations[2] in retained) // The final delivery remains unknown.
-            assertTrue(retained.all { it == operations[1] || it == operations[2] })
+            assertFalse(operations[1] in retained)
+            assertTrue(operations[3] in retained) // The final delivery remains unknown.
+            assertTrue(retained.all { it == operations[2] || it == operations[3] })
             assertTrue(recording.audio.readBytes().contentEquals(audio))
         } finally {
             finalScreen.close()

@@ -719,11 +719,16 @@ fn reviewed_drafts_survive_send_orderings_and_reconcile() {
     android.wait_for("desktop-after");
     editor.desktop_turn("desktop-after");
     android.complete("desktop-after");
+    android.wait_for("desktop-next");
+    let operation = fs::read_to_string(root.path().join("first-reply")).unwrap();
+    completed_owner_evidence(&desktop, &phone, operation.trim());
+    editor.desktop_turn("desktop-next");
+    android.complete("desktop-next");
     android.wait_for("second-complete");
     let operation = fs::read_to_string(root.path().join("second-operation")).unwrap();
     completed_owner_evidence(&desktop, &phone, operation.trim());
     let old_targets = editor.targets.clone();
-    editor.finish(5);
+    editor.finish(7);
     receiver.stop();
     let receiver =
         desktop.start_receiver(&listener, &root.path().join("receiver-restarted"), false);

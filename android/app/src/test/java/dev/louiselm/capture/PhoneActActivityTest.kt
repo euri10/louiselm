@@ -96,6 +96,8 @@ class PhoneActActivityTest {
     private var readOpens = 0
     private var actOpens = 0
     private var pageReads = 0
+    private var challenges = 0
+    private var unknownGrant = false
     private var unlockFailure: PhoneControlOutcome? = null
     private var historyFailure: PhoneControlOutcome? = null
     private var pageFailure: PhoneControlOutcome? = null
@@ -147,8 +149,12 @@ class PhoneActActivityTest {
             assertTrue(Looper.myLooper() != Looper.getMainLooper())
             assertTrue(maySend())
             when (path) {
-                "challenge" -> PhoneControlReply.Challenge(grant.grantId, grant.revision, grant.receiverIdentity,
-                    "33".repeat(16), "44".repeat(32), 1000)
+                "challenge" -> {
+                    challenges++
+                    if (unknownGrant) PhoneControlReply.Failure(PhoneControlOutcome.REVOKED)
+                    else PhoneControlReply.Challenge(grant.grantId, grant.revision, grant.receiverIdentity,
+                        "33".repeat(16), "44".repeat(32), 1000)
+                }
                 "unlock" -> {
                     unlockFailure?.let { return@PhoneControlClient PhoneControlReply.Failure(it) }
                     val read = body.getJSONObject("proof").getString("enrolled_key_hash") == grant.readKeyHash
@@ -1204,10 +1210,34 @@ class PhoneActActivityTest {
         assertNull(activity.authority.period)
         assertTrue(visible(activity.window.decorView).filterIsInstance<TextView>()
             .any { it.text.contains(":LouiselmPhone") })
+        val attempts = challenges
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(1))
+        drain()
+        assertEquals(attempts, challenges)
         unlockFailure = null
         refreshReading()
         assertTrue(sentPeriods.isEmpty())
         assertEquals(1, ActPrompt.count)
+    }
+
+    @Test
+    fun unknownGrantOnRefreshOffersSetupWithoutRetrying() {
+        pageFailure = PhoneControlOutcome.UNAUTHENTICATED
+        button("Refresh").performClick()
+        drain()
+        assertNull(activity.authority.period)
+        assertEquals(grant, PhoneControlStore(activity).grant())
+        val attempts = challenges
+        unknownGrant = true
+        button("Refresh").performClick()
+        drain()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(1))
+        drain()
+        assertEquals(attempts + 1, challenges)
+        assertNull(PhoneControlStore(activity).grant())
+        assertTrue(button("Set up access").isEnabled)
+        assertEquals(0, ActPrompt.count)
+        assertTrue(sentPeriods.isEmpty())
     }
 
     @Test
