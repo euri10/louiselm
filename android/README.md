@@ -70,7 +70,7 @@ on Android 17/API 37. They use isolated app storage, a shadow recorder, and
 separately controlled background/UI queues. Run from a complete repository
 checkout: the bundled-question tests use the shared
 `tests/fixtures/grok_ask_user_question.json` fixture outside `android/`.
-Robolectric is pinned to 4.17
+Robolectric is pinned to 4.18.1
 for API 37 support; its SharedSecrets module export applies only to JVM tests.
 Run just that regression with:
 

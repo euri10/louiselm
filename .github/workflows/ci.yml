@@ -283,7 +283,7 @@ jobs:
         uses: actions/cache@v6
         with: &robolectric-sdks
           path: ${{ runner.temp }}/robolectric
-          key: robolectric-4.17-i7-api-30-34-35-37
+          key: robolectric-4.18.1-i7-api-30-34-35-37
 
       # Use the runner's installed JDK/SDK, not another setup dependency.
       - name: Test, lint, and assemble
@@ -294,7 +294,7 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-37.0" "build-tools;36.0.0"
 
-          # Robolectric 4.17 resolves APIs 30, 34, 35 and 37 in the test JVM,
+          # Robolectric 4.18.1 resolves APIs 30, 34, 35 and 37 in the test JVM,
           # independently of Gradle's dependency cache.
           mkdir -p "$RUNNER_TEMP/robolectric"
           while read -r version sha256; do
@@ -310,8 +310,8 @@ jobs:
           done <<'EOF'
           11-robolectric-6757853-i7 7f4accae465a47e75e7591877b98e71fb982a908cffc4ba4b3ca0319cb6a0a10
           14-robolectric-10818077-i7 3fdac2d463f431c6b8d83b9d0ca739e795de75fffedee648c6761bd4bd864701
-          15-robolectric-13954326-i7 06c4c8602d6db7486266a982bc55834ed6dfebd62a0b88daca204139ecf142cb
-          17-robolectric-15733970-i7 30a15243ba9a6a016361876facc75432f4ec5db0f9e27d4984a4a6b167b432bd
+          15-robolectric-14663667-2-i7 725bfeef52877008fda3ee2ab764577f50d4195ac8954ee54b937f1266bf48bb
+          17-robolectric-16653203-i7 a0536dd688c5bd92c78f55c6f6e4e7565ada75534b196a62d9d3668485cdc4e9
           EOF
 
           # Keep Gradle able to resolve lint and assembly dependencies on a cache miss.
@@ -385,7 +385,7 @@ jobs:
           grep -E 'tests="[1-9][0-9]*" skipped="0" failures="0" errors="0"' \
             app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.ProtocolTest.xml
 
-          # Plain JUnit warms Gradle only. Robolectric 4.17 resolves API 30
+          # Plain JUnit warms Gradle only. Robolectric 4.18.1 resolves API 30
           # independently in the test JVM, even when Gradle runs offline.
           version=11-robolectric-6757853-i7
           jar="android-all-instrumented-$version.jar"
