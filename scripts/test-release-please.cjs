@@ -394,7 +394,7 @@ test('CI classifies every displayed check and separates shared interfaces from c
   assert.match(commands('qualification-preview'), /test-qualification-preview.py/);
   assert.ok(Object.hasOwn(on, 'workflow_dispatch'));
   assert.match(commands('phone-integration'), /LOUISELM_TEST_ANDROID=1/);
-  assert.match(commands('capture-neovim'), /real_verifier_spec.lua/);
+  assert.match(commands('capture-neovim'), /for spec in real_verifier [^;]*; do\n +\.\/scripts\/test-lua "tests\/phone_control\/\$\{spec\}_spec\.lua"/);
   assert.match(commands('capture-neovim'), /test-phone-gate-order.py/);
   assert.match(commands('public-site'), /npm run site:test/);
   assert.match(commands('capture-release'), /test-capture-release.py/);
