@@ -360,7 +360,7 @@ class PhoneAnswerEndToEndTest {
             val finalDisplay = views(activity.window.decorView).filterIsInstance<TextView>()
                 .filter { it.isShown }.joinToString(" | ") { it.text.toString() }
             assertTrue("Retired question missing from history; answer=$answerReply; failures=$failures; displayed: $finalDisplay", visible(question))
-            if (!plan) assertTrue(visible("Blue QA blue QA preview: blue"))
+            if (!plan) assertTrue(visible("Blue – QA blue\nQA preview: blue"))
         } finally {
             if (!screenClosed) screen.close()
             executor.runAll()

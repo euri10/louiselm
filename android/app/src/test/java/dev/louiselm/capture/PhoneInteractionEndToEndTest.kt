@@ -72,7 +72,7 @@ class PhoneInteractionEndToEndTest {
             assertTrue(visible(activity.getString(R.string.phone_current_interactions)))
             val question = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
                 .first { it.startsWith("Question #") && it.endsWith(": Which QA color?") }
-            assertTrue(visible("Blue QA blue QA preview: blue"))
+            assertTrue(visible("Blue – QA blue\nQA preview: blue"))
             assertTrue(visible("Multiple selections offered"))
             assertFalse(button(activity.getString(R.string.phone_send)).isEnabled)
             assertFalse(canTap("QA blue"))
@@ -82,7 +82,7 @@ class PhoneInteractionEndToEndTest {
             shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
             shadowOf(Looper.getMainLooper()).idle()
             assertFalse(visible(activity.getString(R.string.phone_current_interactions)))
-            assertFalse(visible("Blue QA blue QA preview: blue"))
+            assertFalse(visible("Blue – QA blue\nQA preview: blue"))
             shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
 
             repeat(12) { drain() }
@@ -100,7 +100,7 @@ class PhoneInteractionEndToEndTest {
             assertFalse(visible(activity.getString(R.string.phone_current_interactions)))
             // The resolved question belongs to this exchange and stays visible without a tap.
             assertTrue(visible(question))
-            assertTrue(visible("Blue QA blue QA preview: blue"))
+            assertTrue(visible("Blue – QA blue\nQA preview: blue"))
             assertFalse(canTap("QA blue"))
             assertFalse(visible(activity.getString(R.string.phone_answer)))
             assertFalse(button(activity.getString(R.string.phone_send)).isEnabled)
