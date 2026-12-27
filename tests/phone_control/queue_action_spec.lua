@@ -6,6 +6,7 @@ local Clock = require("louiselm.phone_control.boot_clock")
 local Process = require("louiselm.phone_control.process_identity")
 local Session = require("louiselm.session")
 local owner_reports = require("tests.fixtures.phone_owner_reports")
+local wait_for_file = require("tests.fixtures.wait_for_file")
 
 local T = MiniTest.new_set()
 
@@ -285,9 +286,7 @@ local function registered_queue(send_text, expected, recording_failure)
     return moved ~= nil
   end) and moved)
   MiniTest.expect.equality(mutate(8, "01", session:queue_inspect().revision, string.rep("14", 16)).state, "completed")
-  assert(nvim.wait(6000, function()
-    return nvim.uv.fs_stat(directory .. "/queue-helper-started") ~= nil
-  end))
+  assert(wait_for_file(directory .. "/queue-helper-started", 6000))
   local function dispatch(gate)
     return read({
       v = 2,
@@ -330,9 +329,7 @@ local function registered_queue(send_text, expected, recording_failure)
     end))
     MiniTest.expect.equality(refused, { false, "phone admission unavailable" })
     MiniTest.expect.equality(mutate(8, "01", held.revision, string.rep("15", 16)).state, "completed")
-    assert(nvim.wait(6000, function()
-      return nvim.uv.fs_stat(directory .. "/queue-helper-started") ~= nil
-    end))
+    assert(wait_for_file(directory .. "/queue-helper-started", 6000))
     MiniTest.expect.equality(session:queue_inspect().active, queued_entry)
     MiniTest.expect.equality(session:queue_inspect().active_turn_id, nil)
     MiniTest.expect.equality(reported(directory, send.request.operation_id, "dispatched"), false)

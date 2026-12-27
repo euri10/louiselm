@@ -2,6 +2,7 @@ local MiniTest = require("mini.test")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
 local owner_reports = require("tests.fixtures.phone_owner_reports")
+local wait_for_file = require("tests.fixtures.wait_for_file")
 local Controller = require("louiselm.phone_control.controller")
 local Clock = require("louiselm.phone_control.boot_clock")
 local Process = require("louiselm.phone_control.process_identity")
@@ -501,9 +502,7 @@ local function stop_and_send(with_waiting)
   end))
   assert(continued, continue_error)
   assert(
-    nvim.wait(6000, function()
-      return nvim.uv.fs_stat(directory .. "/queue-helper-started") ~= nil
-    end),
+    wait_for_file(directory .. "/queue-helper-started", 6000),
     nvim.inspect({
       queue = session:queue_inspect(),
       status = session:inspect().status,
