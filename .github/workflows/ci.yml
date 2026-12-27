@@ -284,6 +284,8 @@ jobs:
         with: &robolectric-sdks
           path: ${{ runner.temp }}/robolectric
           key: robolectric-4.18.1-i7-api-30-34-35-37
+          # An older cache still has most files. Each one is checked below.
+          restore-keys: robolectric-
 
       # Use the runner's installed JDK/SDK, not another setup dependency.
       - name: Test, lint, and assemble
