@@ -653,7 +653,7 @@ local SECTIONS = {
     emit = function(lines, context)
       append_prose(
         lines,
-        "Attention, Beads and desktop capture default to disabled. skills.policy defaults to off; explicit native/inject choices and per-Agent overrides remain available. Installed tools, skill paths, tracker directories and credentials never enable integrations. Agent permission and YOLO choices are independent.",
+        "Attention, Beads, desktop capture and phone Session actions default to disabled. skills.policy defaults to off. Explicit native/inject choices and per-Agent overrides remain available. Installed tools, skill paths, tracker directories and credentials never enable integrations. Agent permission and YOLO choices are independent.",
         context
       )
       append_code(lines, {
@@ -661,6 +661,7 @@ local SECTIONS = {
         "attention = { enabled = true },",
         "beads = { enabled = true },",
         "capture = { enabled = true },",
+        "phone_control = { enabled = true },",
         'skills = { policy = "native", paths = {} },',
       })
       append_prose(
@@ -680,7 +681,12 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "When phone control is enabled, :checkhealth louiselm checks the configured capture.service command with phone-control verify-process --help, independently of desktop capture. The result arrives as a notification; success checks only that the help command exited successfully, not Send readiness. See capture-service/README.md for manual helper updates.",
+        "Use :LouiselmPhone to pair a phone and approve Read content for selected folders and Agents. Sessions are read-only by default. Voice notes, Captures and Attention work independently. To allow actions, enable |louiselm-config-phone-control-enabled| as shown above, approve Operate Sessions and authenticate on the phone.",
+        context
+      )
+      append_prose(
+        lines,
+        "When phone actions are enabled, :checkhealth louiselm checks the configured capture.service command with phone-control verify-process --help, independently of desktop capture. The notification reports whether the help command succeeded. Send readiness is checked separately. See capture-service/README.md for manual helper updates.",
         context
       )
     end,

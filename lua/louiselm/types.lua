@@ -7,7 +7,7 @@
 ---@field keymaps? boolean Install LouiseLM's global default keymaps; false disables them.
 ---@field mcp? louiselm.ConfigMcp MCP servers supplied to ACP Agents; the Agent owns server connections and tools.
 ---@field monthly_usage? string Configured Agent for an optional monthly usage report. Omit to disable. See :help louiselm-usage.
----@field phone_control? louiselm.ConfigPhoneControl Phone Session actions. Reading requires separate Read content approval.
+---@field phone_control? louiselm.ConfigPhoneControl Phone Session actions are off by default. Approved phones can still read Sessions.
 ---@field profile_file? string Absolute path to one private Markdown file of personal rules. Setup links it at supported Agents' native instruction paths. Omit to disable link creation. Existing links remain in effect.
 ---@field skills? louiselm.ConfigSkills Agent Skill discovery and injection settings.
 
@@ -184,7 +184,7 @@
 ---@field url? string Required for http: absolute HTTP(S) Streamable HTTP endpoint.
 
 ---@class louiselm.ConfigPhoneControl
----@field enabled? boolean Allow phone actions by default. Set false to keep approved Session reads without allowing actions. Acting also requires Operate Sessions and authentication.
+---@field enabled? boolean Allow phone actions in this editor with Operate Sessions approval and authentication. Read content approval works independently.
 
 ---@class louiselm.ConfigSkills
 ---@field paths? string[] Skill directories. Relative paths resolve in each Session workspace. Absolute paths are shared across workspaces.

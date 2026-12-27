@@ -84,11 +84,21 @@ Attention, Beads, capture and skill invocation start disabled.
 See `:help louiselm-optional-capabilities` and
 `:checkhealth louiselm` for setup instructions.
 
-Neovim tries to connect to the local phone-control service after setup.
-Set `phone_control = { enabled = false }` to keep approved Session reads
-and disable phone actions in this editor. This also skips the **Phone Send
-helper** check. The check runs the helper's help command. A warning does
-not block local chat. Neither the connection nor the check grants phone access.
+**Phone Session actions are off by default.** Neovim connects to the local
+service for approved reads. An unlocked phone with **Read content** approval
+can read Sessions in scope. Voice notes, Captures and Attention work independently.
+
+To allow actions in this editor, add this line next to `agents` in `setup`
+and approve **Operate Sessions** in `:LouiselmPhone`. The phone also requires
+authentication. Add this line even if your phone could already send messages.
+
+```lua
+phone_control = { enabled = true },
+```
+
+With actions enabled, `:checkhealth louiselm` runs the **Phone Send helper**
+help command. A warning does not block local chat. Neither the connection
+nor the check grants phone access.
 
 Run `:LouiselmPhone` to pair a phone and manage its Session access. This
 uses the configured local capture command. See the [phone setup steps](https://github.com/euri10/louiselm/blob/main/android/README.md#phone-control-workspace)
@@ -498,7 +508,8 @@ the advertised `accountLimits` v1 extension. Ordinary chat works with neither.
   records offline. Pair it to upload recordings and opt in to generic
   notifications. To read Sessions or send messages, also enable phone control
   on the receiver and [enroll the phone](https://github.com/euri10/louiselm/blob/main/android/README.md#phone-control-workspace).
-  You choose which projects, Agents and actions to allow on the computer.
+  Sending also requires `phone_control = { enabled = true },` in Neovim's
+  `setup` and **Operate Sessions** for the approved projects and Agents.
 
 ## Scope
 

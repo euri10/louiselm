@@ -971,11 +971,13 @@ under `LOUISELM_CAPTURE_STATE_DIR`, falling back to `XDG_STATE_HOME`
 (default `~/.local/state`). Read the shared `operator-capability` beside it.
 Start each connection with one of these frames.
 
-- `{v:1,type:"attach",capability:string}` requests reads only. With
-  `phone_control.enabled = false` Neovim always uses this frame, including
-  retries. It refuses registration offers and writes even with an Act period.
+- `{v:1,type:"attach",capability:string}` requests reads only. When
+  `phone_control.enabled` is omitted or false, Neovim uses this frame on
+  every connection, including retries. It refuses registration offers and
+  writes even with an Act period.
 - `{v:1,type:"attach_write",capability:string}` requests write registration.
-  An enabled controller can fall back to reads on an older receiver.
+  Only `phone_control = { enabled = true }` requests it. An enabled controller
+  can fall back to reads on an older receiver.
 
 The receiver checks the capability before registration. A read attachment
 or unavailable write registration returns

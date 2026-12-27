@@ -1568,15 +1568,15 @@ monthly_usage                                  *louiselm-config-monthly-usage*
 phone_control                                  *louiselm-config-phone-control*
     Type: table
     Default: {}
-    Description: Phone Session actions. Reading requires separate Read content
-    approval.
+    Description: Phone Session actions are off by default. Approved phones can
+    still read Sessions.
 
 ------------------------------------------------------------------------------
 phone_control.enabled                  *louiselm-config-phone-control-enabled*
     Type: boolean
-    Description: Allow phone actions by default. Set false to keep approved
-    Session reads without allowing actions. Acting also requires Operate
-    Sessions and authentication.
+    Default: false
+    Description: Allow phone actions in this editor with Operate Sessions
+    approval and authentication. Read content approval works independently.
 
 ------------------------------------------------------------------------------
 profile_file                                    *louiselm-config-profile-file*
@@ -1608,16 +1608,17 @@ skills.policy                                  *louiselm-config-skills-policy*
 ==============================================================================
 Optional capabilities                         *louiselm-optional-capabilities*
 
-  Attention, Beads and desktop capture default to disabled. skills.policy
-  defaults to off; explicit native/inject choices and per-Agent overrides
-  remain available. Installed tools, skill paths, tracker directories and
-  credentials never enable integrations. Agent permission and YOLO choices are
-  independent.
+  Attention, Beads, desktop capture and phone Session actions default to
+  disabled. skills.policy defaults to off. Explicit native/inject choices and
+  per-Agent overrides remain available. Installed tools, skill paths, tracker
+  directories and credentials never enable integrations. Agent permission and
+  YOLO choices are independent.
 >lua
   -- Explicit opt-ins for an operator who wants every delivered integration:
   attention = { enabled = true },
   beads = { enabled = true },
   capture = { enabled = true },
+  phone_control = { enabled = true },
   skills = { policy = "native", paths = {} },
 <
 
@@ -1639,11 +1640,17 @@ Optional capabilities                         *louiselm-optional-capabilities*
   API, and push uses separately configured Google credentials. The client
   cannot reconfigure a daemon shared by another editor.
 
-  When phone control is enabled, :checkhealth louiselm checks the configured
+  Use |:LouiselmPhone| to pair a phone and approve Read content for selected
+  folders and Agents. Sessions are read-only by default. Voice notes, Captures
+  and Attention work independently. To allow actions, enable
+  |louiselm-config-phone-control-enabled| as shown above, approve Operate
+  Sessions and authenticate on the phone.
+
+  When phone actions are enabled, :checkhealth louiselm checks the configured
   capture.service command with phone-control verify-process --help,
-  independently of desktop capture. The result arrives as a notification;
-  success checks only that the help command exited successfully, not Send
-  readiness. See capture-service/README.md for manual helper updates.
+  independently of desktop capture. The notification reports whether the help
+  command succeeded. Send readiness is checked separately. See
+  capture-service/README.md for manual helper updates.
 
 ==============================================================================
 Session API                                                     *louiselm-api*

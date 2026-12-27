@@ -110,8 +110,11 @@ end
 ---Register local phone setup. Each invocation owns its view, timer and command callbacks.
 ---@param command? string[] Configured local capture executable and fixed arguments.
 ---@param agents string[] Names of configured Agents.
+---@param actions? boolean Whether this editor allows phone actions.
 ---@return fun() dispose Close the current view before replacing this configuration.
-function M.register(command, agents)
+function M.register(command, agents, actions)
+  local action_hint = not actions and "For actions, add to setup()   phone_control = { enabled = true }," or nil
+  local back_hint = action_hint and "`Esc` Back  " .. action_hint or nil
   local service = command or { "louiselm-capture" }
   table.sort(agents)
   local retire
@@ -193,8 +196,8 @@ function M.register(command, agents)
       draw({ title = title, footer = "Please wait…" })
     end
     if project then
-      local function finish(title, note)
-        draw({ title = title, note = note, footer = "`Esc`   Close" })
+      local function finish(title, note, hint)
+        draw({ title = title, note = note, hint = hint, footer = "`Esc`   Close" })
       end
       local function review(choice)
         local width = math.min(88, n.o.columns - 4) - 4
@@ -223,7 +226,11 @@ function M.register(command, agents)
               then
                 return finish("Change not confirmed", "Run :LouiselmPhoneProject to check again.")
               end
-              finish(choice.offered and "Project withdrawn" or "Project offered", "Reopen New Session on the phone.")
+              finish(
+                choice.offered and "Project withdrawn" or "Project offered",
+                actions and "Reopen New Session on the phone." or "Phone actions are off in this editor.",
+                action_hint
+              )
             end)
           end,
         })
@@ -433,9 +440,12 @@ function M.register(command, agents)
         draw({
           step = 4,
           title = "Ready",
-          note = "Open Sessions on the phone.",
+          note = not operate and "Read only. To act, also approve Operate Sessions."
+            or not actions and "Read only. Phone actions are off in this editor."
+            or "Open Sessions on the phone.",
           rows = summary(r.scope),
           footer = "`Enter`   Done",
+          hint = action_hint,
           enter = home,
         })
       end)
@@ -660,6 +670,7 @@ function M.register(command, agents)
         title = "Access",
         step = 2,
         note = "Actions also need a fingerprint or the phone PIN.",
+        hint = back_hint,
         choices = { "[x] Read content", (operate and "[x]" or "[ ]") .. " Operate Sessions" },
         footer = "`Space`   Toggle selection     `Enter`   Done",
         back = choose,
@@ -765,6 +776,7 @@ function M.register(command, agents)
           "Forget phone",
         },
         footer = "`Enter`   Open selected row     Then choose Continue",
+        hint = back_hint,
         back = home,
         enter = function(i)
           row = i
@@ -808,6 +820,7 @@ function M.register(command, agents)
           rows = summary(r.scope),
           choices = { "Set up access again", "Turn off Session access", "Forget phone" },
           footer = "`Enter`   Review selected action",
+          hint = back_hint,
           back = home,
           enter = function(i)
             if i == 1 then

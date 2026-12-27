@@ -53,11 +53,12 @@ You can read the Tutor without an Agent. Finding an executable or completing
 the ACP handshake does not prove that login, prompts, permissions or
 cancellation work.
 
-You can start a local chat even if health warns about the **Phone Send helper**.
 Neovim tries to connect to the local phone-control service after setup.
-This grants no phone access. To disable phone actions and skip the helper
-check, add `phone_control = { enabled = false },` next to `agents` in `setup`.
-An unlocked phone with Read content approval can still read Sessions in scope.
+Phone Session actions are off by default. An unlocked phone with **Read content**
+approval can read Sessions in scope. To allow actions in this editor, add
+`phone_control = { enabled = true },` next to `agents` in `setup` and approve
+**Operate Sessions** in `:LouiselmPhone`. This enables the **Phone Send helper**
+check. A warning does not block local chat.
 See [phone setup](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#send-from-a-personal-desktop)
 if you want to use a phone.
 

@@ -19,7 +19,10 @@ local T = MiniTest.new_set({
 })
 
 T["ordinary setup observes Sessions without granting phone authority"] = function()
-  MiniTest.expect.equality(Config.enabled({}, "phone_control"), true)
+  MiniTest.expect.equality(Config.enabled({}, "phone_control"), false)
+  MiniTest.expect.equality(Config.enabled({ phone_control = {} }, "phone_control"), false)
+  MiniTest.expect.equality(Config.schema.fields.phone_control.fields.enabled.default, false)
+  MiniTest.expect.equality(Schema.validate(Config.schema, { phone_control = {} }), {})
   local owner = assert(PhoneControl.start({}))
   MiniTest.finally(function()
     owner:dispose()

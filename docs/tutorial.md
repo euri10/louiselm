@@ -14,10 +14,11 @@ Ask an Agent about a project, review its work and close the Session.
 Run `:checkhealth louiselm`. If your Agent or its executable is missing,
 follow the [onboarding guide](onboarding.md) and check again.
 
-Attention, Beads, capture and skill invocation start disabled. Health lists
-their settings and prerequisites. Phone control starts enabled. It grants
-no access on its own. Set `phone_control = { enabled = false },` in `setup`
-to disable phone actions. Separately approved reads can still work.
+Attention, Beads, capture, skill invocation and phone Session actions start
+disabled. Health lists their settings and prerequisites. Approved phones can
+read Sessions without enabling actions. To allow actions, add
+`phone_control = { enabled = true },` in `setup` and approve **Operate Sessions**
+in `:LouiselmPhone`.
 See `:help louiselm-optional-capabilities`.
 
 ## Try a first prompt

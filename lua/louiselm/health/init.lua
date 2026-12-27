@@ -301,6 +301,9 @@ end
 local function check_phone_helper(config)
   stop_phone_probe(config)
   if not Config.enabled(config.config, "phone_control") then
+    nvim().health.info(
+      "Phone Session actions are off by default. Approved Sessions are read-only. Add phone_control = { enabled = true }, inside setup() and approve Operate Sessions in :LouiselmPhone to allow actions."
+    )
     return
   end
   local editor = nvim()

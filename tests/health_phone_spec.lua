@@ -99,11 +99,14 @@ T["missing helper warns immediately and disabled phone control does not run it"]
   MiniTest.expect.equality(calls.notifications, {})
 end
 
-T["unset phone control retains its enabled default"] = function()
-  local helper, _, calls = fixture()
+T["unset phone control explains how to opt in without probing the helper"] = function()
+  local helper, marker, calls = fixture()
   configure(helper, "current")
   Health.check()
-  MiniTest.expect.equality(notification(calls).level, nvim.log.levels.INFO)
+  local guidance = table.concat(calls.info, "\n")
+  assert(guidance:find("phone_control = { enabled = true },", 1, true))
+  MiniTest.expect.equality(guidance:find("Phone Send", 1, true), nil)
+  MiniTest.expect.equality(nvim.fn.filereadable(marker), 0)
 end
 
 T["interrupted probes are inconclusive and reset suppresses late results"] = function()

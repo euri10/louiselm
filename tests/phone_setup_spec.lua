@@ -6,7 +6,8 @@ local api = n.api
 
 ---@param agents? table<string, table>
 ---@param roots? string[][] Retained folders as path and ID pairs.
-local function open(agents, roots)
+---@param control? boolean
+local function open(agents, roots, control)
   local dir = n.fn.tempname()
   assert(n.fn.mkdir(dir, "p", 448) == 1)
   local cmd = require("louiselm.capture.command")
@@ -21,6 +22,7 @@ local function open(agents, roots)
   end)
   assert(cmd.configure({
     agents = agents or { codex = {} },
+    phone_control = control ~= nil and { enabled = control } or nil,
     capture = { service = { "python3", n.fn.fnamemodify("tests/fixtures/setup_phone.py", ":p"), dir } },
   }))
   assert(cmd.register())
@@ -126,6 +128,8 @@ T["exact approval, verified disable, and forget"] = function()
   assert(n.fn.filereadable(dir .. "/grant") == 0)
   press("approve<CR>")
   see("Ready")
+  cell("Read only")
+  cell("phone_control = { enabled = true },")
   press("<CR>")
   see("Pocket")
   press("j<CR>")
@@ -141,6 +145,19 @@ T["exact approval, verified disable, and forget"] = function()
   see("Phone forgotten")
   cell("new QR code")
   assert(n.fn.filereadable(dir .. "/forgotten") == 1)
+end
+
+for _, enabled in ipairs({ false, true }) do
+  T["Operate Sessions shows the opt-in only when needed, enabled = " .. tostring(enabled)] = function()
+    open(nil, nil, enabled)
+    see("Pocket")
+    press("j<CR>")
+    see("Review choices")
+    press("jj<CR>j<Space>")
+    see("[x] Operate Sessions")
+    local hint = "phone_control = { enabled = true },"
+    MiniTest.expect.equality(text():find(hint, 1, true) ~= nil, not enabled)
+  end
 end
 
 local function replace_approval()
@@ -260,6 +277,8 @@ T["a long scope is shown in full, keeps folder identities and can be approved"] 
   assert(api.nvim_buf_line_count(0) <= api.nvim_win_get_height(0))
   press("approve<CR>")
   see("Ready")
+  cell("Read only")
+  cell("phone_control = { enabled = true },")
   local grant = n.json.decode(table.concat(n.fn.readfile(dir .. "/grant")))
   assert(#grant.projects == 3 and #grant.agents == 9 and #grant.groups == 2)
   assert(not n.tbl_contains(n.fn.readfile(dir .. "/calls"), "register-root"))
@@ -430,6 +449,7 @@ T["offer and withdraw only the reviewed working directory without IDs"] = functi
   review_project("Offer this project?")
   press("<CR>")
   see("Project offered")
+  cell("phone_control = { enabled = true },")
   assert(n.fn.readfile(dir .. "/offered")[1] == n.fn.getcwd())
   press("<Esc>")
   review_project("Withdraw this project?")

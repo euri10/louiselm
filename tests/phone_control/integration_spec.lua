@@ -108,18 +108,21 @@ T["setup serves a real headless Session and fences disposed incarnations"] = fun
   wait_for_attach(1)
   assert(Louise.setup({ phone_control = { enabled = true } }))
   wait_for_attach(2)
-  assert(Louise.setup({
-    phone_control = { enabled = false },
-    capture = { service = { root .. "/tests/fixtures/phone_control_verify_stub.sh" } },
-    agents = { mock = definition },
-  }))
+  assert(Louise.setup({ phone_control = { enabled = false } }))
   wait_for_attach(3)
   assert(nvim.wait(2000, function()
     return peers[1]:is_closing() and peers[2]:is_closing()
   end))
   assert(peer):close()
   wait_for_attach(4)
-  MiniTest.expect.equality(attaches, { "attach_write", "attach_write", "attach", "attach" })
+  assert(Louise.setup({
+    capture = { service = { root .. "/tests/fixtures/phone_control_verify_stub.sh" } },
+    agents = { mock = definition },
+  }))
+  wait_for_attach(5)
+  assert(peer):close()
+  wait_for_attach(6)
+  MiniTest.expect.equality(attaches, { "attach", "attach_write", "attach", "attach", "attach", "attach" })
   api = assert(Session.new({ mock = definition }, nil, { usage_directory = directory .. "/usage" }))
   local session = assert(api:create_session("mock", { cwd = root }))
   assert(nvim.wait(6000, function()

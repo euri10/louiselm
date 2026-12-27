@@ -25,6 +25,7 @@ local agent = {
 local capture = assert(nvim.env.LOUISELM_TEST_CAPTURE)
 local service = fenced and { "/usr/bin/python3", root .. "/tests/fixtures/phone_send_fence.py", capture } or { capture }
 assert(Louise.setup({
+  phone_control = { enabled = true },
   capture = { service = service },
   agents = { codex = agent },
 }))

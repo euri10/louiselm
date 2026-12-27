@@ -292,12 +292,12 @@ M.schema = assert(Schema.define({
   phone_control = {
     type = "table",
     default = {},
-    description = "Phone Session actions. Reading requires separate Read content approval.",
+    description = "Phone Session actions are off by default. Approved phones can still read Sessions.",
     fields = {
       enabled = {
         type = "boolean",
-        optional = true,
-        description = "Allow phone actions by default. Set false to keep approved Session reads without allowing actions. Acting also requires Operate Sessions and authentication.",
+        default = false,
+        description = "Allow phone actions in this editor with Operate Sessions approval and authentication. Read content approval works independently.",
       },
     },
   },
@@ -306,11 +306,8 @@ M.schema = assert(Schema.define({
 ---Read one explicit optional integration choice from validated configuration.
 ---@param config? table Validated user configuration; never mutated.
 ---@param name "attention"|"beads"|"capture"|"phone_control"
----@return boolean enabled Phone actions are enabled by default; other integrations require explicit enablement.
+---@return boolean enabled True only for an explicit opt-in.
 function M.enabled(config, name)
-  if name == "phone_control" then
-    return config ~= nil and (type(config.phone_control) ~= "table" or config.phone_control.enabled ~= false)
-  end
   return config ~= nil and type(config[name]) == "table" and config[name].enabled == true
 end
 
