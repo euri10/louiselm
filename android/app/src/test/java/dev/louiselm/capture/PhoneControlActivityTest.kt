@@ -10410,13 +10410,21 @@ class PhoneControlActivityTest {
         assertEquals(0, PhoneScreenFixture.enrollments)
         controller.pause().stop().restart().start().resume()
         drainBackground()
-        shownButtonText("Continue").performClick()
-        val status = shownText("Start approval")
-        status.text = "unchanged after destruction"
-        val before = status.text.toString()
+        assertTrue(visibleText("Start approval"))
+        // Android cancels a second request while one is open, so the late answer needs a new screen.
         controller.close()
-        activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(-1))
-        assertEquals(before, status.text.toString())
+        create()
+        openWorkspaceTool(activity.getString(R.string.home_settings))
+        button(R.string.phone_enable).performClick()
+        shownButtonText("Continue").performClick()
+        val late = requireNotNull(shadowOf(activity).lastRequestedPermission)
+        assertEquals(request.requestCode, late.requestCode)
+        fun texts() = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
+        assertTrue("Start approval" in texts())
+        controller.close()
+        val before = texts()
+        activity.onRequestPermissionsResult(late.requestCode, late.requestedPermissions, intArrayOf(-1))
+        assertEquals(before, texts())
         assertEquals(PhoneControlStatus.Disabled, PhoneScreenFixture.status)
     }
     @Test
