@@ -1600,6 +1600,23 @@ async fn lost_prepare_gate_failure_excludes_late_begin() {
     send_scenarios(&["gate_failure", "prepare_timeout_after_end"]).await;
 }
 
+/// Read the controller's next frame. A receiver that refuses early sends none.
+async fn next_frame<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    line: &mut String,
+    scenario: &str,
+    expected: &str,
+) -> usize {
+    use tokio::io::AsyncBufReadExt;
+
+    line.clear();
+    // Longer than the service's own deadlines, so those settle first.
+    tokio::time::timeout(std::time::Duration::from_secs(15), reader.read_line(line))
+        .await
+        .unwrap_or_else(|_| panic!("{scenario}: no {expected} within 15 seconds"))
+        .unwrap()
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "One disposable receiver sequence covers admission, lost reply, and replay."
@@ -1699,10 +1716,13 @@ async fn send_scenarios(scenarios: &[&str]) {
         .await
         .unwrap();
         let mut line = String::new();
-        BufReader::new(&mut peer)
-            .read_line(&mut line)
-            .await
-            .unwrap();
+        next_frame(
+            &mut BufReader::new(&mut peer),
+            &mut line,
+            scenario,
+            "registration offer",
+        )
+        .await;
         let offer: Value = serde_json::from_str(&line).unwrap();
         let controller = offer["controller_id"].as_str().unwrap().to_owned();
         let generation = offer["generation"].as_str().unwrap().to_owned();
@@ -1715,11 +1735,13 @@ async fn send_scenarios(scenarios: &[&str]) {
         )
         .await
         .unwrap();
-        line.clear();
-        BufReader::new(&mut peer)
-            .read_line(&mut line)
-            .await
-            .unwrap();
+        next_frame(
+            &mut BufReader::new(&mut peer),
+            &mut line,
+            scenario,
+            "registration",
+        )
+        .await;
         assert_eq!(
             serde_json::from_str::<Value>(&line).unwrap()["type"],
             "registered"
@@ -1933,14 +1955,7 @@ async fn send_scenarios(scenarios: &[&str]) {
             async move { post(app, "/v1/phone-control/request", &credential, &body).await }
         });
         let mut reader = BufReader::new(peer);
-        line.clear();
-        tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            reader.read_line(&mut line),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        next_frame(&mut reader, &mut line, scenario, "first frame").await;
         let project = std::fs::canonicalize(&project_path)
             .unwrap()
             .to_str()
@@ -1963,14 +1978,7 @@ async fn send_scenarios(scenarios: &[&str]) {
             _ => 0,
         };
         for page in 0..probes {
-            line.clear();
-            tokio::time::timeout(
-                std::time::Duration::from_secs(8),
-                reader.read_line(&mut line),
-            )
-            .await
-            .unwrap()
-            .unwrap();
+            next_frame(&mut reader, &mut line, scenario, "independence probe").await;
             let probe: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(probe["type"], "action_independence");
             let records = probe["unknowns"].as_array().unwrap();
@@ -2039,8 +2047,7 @@ async fn send_scenarios(scenarios: &[&str]) {
             }
         }
         if !is_create {
-            line.clear();
-            reader.read_line(&mut line).await.unwrap();
+            next_frame(&mut reader, &mut line, scenario, "action frame").await;
         }
         let frame: Value = serde_json::from_str(&line).unwrap();
         if scenario == "orphan" {
@@ -2149,8 +2156,8 @@ async fn send_scenarios(scenarios: &[&str]) {
                     "unavailable"
                 }
             );
-            line.clear();
-            assert_eq!(reader.read_line(&mut line).await.unwrap(), 0, "no commit");
+            let read = next_frame(&mut reader, &mut line, scenario, "closed connection").await;
+            assert_eq!(read, 0, "no commit");
             assert!(
                 matches!(
                     archive.lookup(&request.operation_id).unwrap().outcome,
@@ -2235,8 +2242,7 @@ async fn send_scenarios(scenarios: &[&str]) {
             server_task.abort();
             continue;
         }
-        line.clear();
-        reader.read_line(&mut line).await.unwrap();
+        next_frame(&mut reader, &mut line, scenario, "commit").await;
         let commit: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(commit["type"], "action_commit");
         assert_eq!(commit["v"], 2);
