@@ -5,6 +5,7 @@ local Controller = require("louiselm.phone_control.controller")
 local T = MiniTest.new_set()
 
 T["the real capture verifier authenticates both signatures before projection"] = function()
+  require("needs_linux")("Capture")
   local binary = nvim.env.LOUISELM_TEST_CAPTURE
   if binary == nil or binary == "" then
     MiniTest.skip("set LOUISELM_TEST_CAPTURE to the built capture executable")

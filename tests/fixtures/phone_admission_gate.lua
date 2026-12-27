@@ -35,6 +35,7 @@ local function opened(object)
 end
 
 local function fixture(receiver_pid, guard_pid)
+  require("needs_linux")("PID namespaces and the boot clock in /proc")
   local directory = require("tests.fixtures.phone_socket_directory")()
   local gate_listener, gate, gate_peer = pair(directory .. "/gate")
   local controller_listener, controller, controller_peer = pair(directory .. "/controller")

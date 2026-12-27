@@ -7,6 +7,7 @@ local nvim = vim
 local T = MiniTest.new_set()
 
 T["first turns in separate Session incarnations have different Attention keys"] = function()
+  require("needs_linux")("boot ID from /proc")
   local root = nvim.fn.tempname()
   assert(nvim.fn.mkdir(root, "p", 448) == 1)
   local capability_path = nvim.fs.joinpath(root, "operator-capability")

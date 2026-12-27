@@ -8,6 +8,7 @@ local T = MiniTest.new_set()
 local verifier = { "python3", nvim.fn.getcwd() .. "/tests/fixtures/phone_clock_verifier.py", "healthy" }
 
 T["the native boot clock reads a validated Linux proc source"] = function()
+  require("needs_linux")("proc mounts and the boot clock")
   local clock = BootClock.new(verifier)
   MiniTest.finally(function()
     clock:dispose()
@@ -30,6 +31,7 @@ T["the native boot clock reads a validated Linux proc source"] = function()
 end
 
 T["a malformed verifier result leaves the clock unavailable"] = function()
+  require("needs_linux")("proc mounts and the boot clock")
   local clock = BootClock.new({ verifier[1], verifier[2], "malformed" })
   MiniTest.finally(function()
     clock:dispose()
@@ -45,6 +47,7 @@ T["a malformed verifier result leaves the clock unavailable"] = function()
 end
 
 T["disposing during verification closes the clock and reaps the verifier"] = function()
+  require("needs_linux")("proc mounts and the boot clock")
   local marker = nvim.fn.tempname()
   local clock = BootClock.new({ verifier[1], verifier[2], "hold", marker })
   local called = false
@@ -71,6 +74,7 @@ T["disposing during verification closes the clock and reaps the verifier"] = fun
 end
 
 T["an unavailable clock verifier leaves the clock unavailable"] = function()
+  require("needs_linux")("proc mounts and the boot clock")
   local clock = BootClock.new({ "/nonexistent/louiselm-clock-verifier" })
   MiniTest.finally(function()
     clock:dispose()
@@ -103,6 +107,7 @@ T["the final deadline counts all elapsed boot time conservatively"] = function()
 end
 
 T["a descriptor outside the root proc mount is refused"] = function()
+  require("needs_linux")("proc mounts and the boot clock")
   local finished, result, cause, fast = false, nil, nil, nil
   ProcFile.open("/dev/null", function(fd, err)
     finished, result, cause, fast = true, fd, err, nvim.in_fast_event()

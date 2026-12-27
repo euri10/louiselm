@@ -11,6 +11,7 @@ local Permission = require("louiselm.permission")
 local T = MiniTest.new_set()
 
 local function registered_session()
+  require("needs_linux")("PID namespaces and the boot clock in /proc")
   local root, directory = nvim.fn.getcwd(), nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)
   local previous = nvim.env.LOUISELM_CAPTURE_STATE_DIR

@@ -530,6 +530,10 @@ T["a refused phone owner cannot mask another current owner"] = function()
   MiniTest.expect.equality(session:queue_inspect().entries[1].display_text, "reviewable phone text")
 end
 
+local function needs_owner_identity()
+  require("needs_linux")("boot ID and PID namespace to verify the previous queue owner")
+end
+
 local function crash_editor(directory, settled, graceful, replacement_phase, before_exit)
   local output = ""
   local process = nvim.system({
@@ -575,6 +579,7 @@ local function crash_editor(directory, settled, graceful, replacement_phase, bef
 end
 
 T["a recording failure before the first turn survives a restart with its context"] = function()
+  needs_owner_identity()
   local directory = nvim.fn.tempname()
   local acp_id = crash_editor(directory, false, false, "recording_failure")
   recording_mode(directory, 448)
@@ -600,6 +605,7 @@ T["a recording failure before the first turn survives a restart with its context
 end
 
 T["a saved dispatch cannot be continued even with a contradictory not_sent record"] = function()
+  needs_owner_identity()
   local directory = nvim.fn.tempname()
   local acp_id = crash_editor(directory, false, false, "disposed_active")
   local result = nvim
@@ -1483,6 +1489,7 @@ local function power_loss(directory)
 end
 
 T["a reboot during dispatch permits review, then a fresh Send without replay"] = function()
+  needs_owner_identity()
   local directory = nvim.fn.tempname()
   local acp_id = power_loss(directory)
   local api, restored = fixture(directory, acp_id, "echo")
@@ -1528,6 +1535,7 @@ end
 -- the live Session is used here.
 for _, choice in ipairs({ "drop", "resend" }) do
   T["operator can " .. choice .. " a disposed active instruction after restart"] = function()
+    needs_owner_identity()
     local directory = nvim.fn.tempname()
     local acp_id = crash_editor(directory, false, false, "disposed_active")
     local api, restored = fixture(directory, acp_id, "hold")
@@ -1620,6 +1628,7 @@ for _, choice in ipairs({ "drop", "resend" }) do
 end
 
 T["a lost decision acknowledgement never authorizes or retries a resend"] = function()
+  needs_owner_identity()
   local directory = nvim.fn.tempname()
   local acp_id = crash_editor(directory, false, false, "disposed_active")
   local api, restored = fixture(directory, acp_id, "hold")
@@ -1677,6 +1686,7 @@ T["restart preserves an unacknowledged Stop as unknown and keeps waiting work pa
 end
 
 T["a fenced former owner and settled turn permit explicit continuation after restart"] = function()
+  needs_owner_identity()
   local directory = nvim.fn.tempname()
   local acp_id = crash_editor(directory, true)
   local _, restored = fixture(directory, acp_id)
@@ -1696,6 +1706,7 @@ end
 -- louiselm-pdwh1: an emptied queue saved by editor exit must not
 -- hold the first Send after resume behind a Continue with nothing to review.
 T["an empty saved queue does not hold the first Send after resume"] = function()
+  needs_owner_identity()
   local directory = nvim.fn.tempname()
   local acp_id = crash_editor(directory, false, true, "drained")
   local _, restored = fixture(directory, acp_id, "echo")
@@ -1708,6 +1719,7 @@ T["an empty saved queue does not hold the first Send after resume"] = function()
 end
 
 T["background activity in an exited editor does not strand a settled empty queue"] = function()
+  needs_owner_identity()
   local directory = nvim.fn.tempname()
   local acp_id = crash_editor(directory, false, true, "background")
   local _, restored = fixture(directory, acp_id, "echo")
@@ -1722,6 +1734,7 @@ T["background activity in an exited editor does not strand a settled empty queue
 end
 
 T["an exited editor's background activity never excuses a missing turn outcome"] = function()
+  needs_owner_identity()
   local directory = nvim.fn.tempname()
   local acp_id = crash_editor(directory, false, true, "background")
   local result = nvim
@@ -1739,6 +1752,7 @@ T["an exited editor's background activity never excuses a missing turn outcome"]
 end
 
 T["Send keeps the draft while the old editor is open and sends it once after exit"] = function()
+  needs_owner_identity()
   local directory = nvim.fn.tempname()
   local api, restored, chat, view
   crash_editor(directory, false, true, "overlap", function(acp_id)
@@ -1781,6 +1795,7 @@ local function resume(api, original)
 end
 
 local function drained_owner()
+  needs_owner_identity()
   local api, original = fixture(nil, nil, "echo")
   assert(admit(original, "before"))
   wait_for(function()
@@ -1928,6 +1943,7 @@ end
 -- louiselm-ya8jy: a saved owner that is this very editor is proven gone by no
 -- live queue here holding it, not by PID, so a same-editor resume can Send.
 T["resuming in the same editor after the queue owner stopped drains the next Send"] = function()
+  needs_owner_identity()
   local api, original = fixture(nil, nil, "echo")
   assert(admit(original, "before"))
   wait_for(function()
@@ -1949,6 +1965,7 @@ T["resuming in the same editor after the queue owner stopped drains the next Sen
 end
 
 T["VimLeavePre retains the saved queue for paused restart recovery"] = function()
+  needs_owner_identity()
   local directory = nvim.fn.tempname()
   local acp_id = crash_editor(directory, true, true)
   local _, restored = fixture(directory, acp_id)
@@ -2022,6 +2039,7 @@ for _, scenario in ipairs({
   { name = " while another Session is preparing", options = { other_preparing = true } },
 }) do
   T["quitting during an explicit resend preserves review" .. scenario.name] = function()
+    needs_owner_identity()
     local directory = nvim.fn.tempname()
     local acp_id = crash_editor(directory, false, false, "disposed_active")
     resend_and_quit(directory, scenario.options)
@@ -2053,6 +2071,7 @@ for _, scenario in ipairs({
 end
 
 T["quitting as the peer completes preserves its terminal evidence without replay"] = function()
+  needs_owner_identity()
   local directory = nvim.fn.tempname()
   local acp_id = crash_editor(directory, false, false, "disposed_active")
   resend_and_quit(directory, { peer_result = true })
@@ -2066,6 +2085,7 @@ T["quitting as the peer completes preserves its terminal evidence without replay
 end
 
 T["an exit recording refusal leaves the interrupted queue blocked without replay"] = function()
+  needs_owner_identity()
   local directory = nvim.fn.tempname()
   local acp_id = crash_editor(directory, false, false, "disposed_active")
   local result = resend_and_quit(directory, { unsafe = true })
@@ -2080,6 +2100,7 @@ T["an exit recording refusal leaves the interrupted queue blocked without replay
 end
 
 T["a different unresolved turn still blocks recovery after exit"] = function()
+  needs_owner_identity()
   local directory = nvim.fn.tempname()
   local acp_id = crash_editor(directory, false, false, "disposed_active")
   resend_and_quit(directory, { other_unresolved = true })
@@ -2690,6 +2711,7 @@ end
 
 for revision = 3, 5 do
   T["Resume rolls back interrupted queue revision " .. revision .. " without replay"] = function()
+    needs_owner_identity()
     local directory, acp_id, journal = interrupted_queue(revision)
     local _, restored = fixture(directory, acp_id)
     local queue = restored:queue_inspect()
@@ -3053,6 +3075,7 @@ end
 
 -- A different well-formed boot id proves the old owner is gone (louiselm-sm35e).
 T["an owner from a previous boot is dead, missing boot evidence is live"] = function()
+  needs_owner_identity()
   local QueueStore = require("louiselm.session.queue_store")
   local namespace = assert(nvim.uv.fs_readlink("/proc/self/ns/pid"))
   local boot = assert(io.open("/proc/sys/kernel/random/boot_id")):read("*l")

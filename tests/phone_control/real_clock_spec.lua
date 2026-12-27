@@ -6,6 +6,7 @@ local Clock = require("louiselm.phone_control.boot_clock")
 local T = MiniTest.new_set()
 
 T["the real capture executable verifies the editor's retained clock"] = function()
+  require("needs_linux")("Capture")
   local binary = nvim.env.LOUISELM_TEST_CAPTURE
   if binary == nil or binary == "" then
     MiniTest.skip("set LOUISELM_TEST_CAPTURE to the built capture executable")

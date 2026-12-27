@@ -7,9 +7,7 @@ local Transport = require("louiselm.phone_control.transport")
 local T = MiniTest.new_set()
 
 T["editor presence spans retries even before the first attachment"] = function()
-  if nvim.fn.has("linux") == 0 then
-    return
-  end
+  require("needs_linux")("abstract sockets")
   local path = nvim.fn.tempname()
   local controller = Controller.new({ service = { "false" } })
   local transport = assert(Transport.connect({
@@ -52,6 +50,7 @@ T["editor presence spans retries even before the first attachment"] = function()
 end
 
 T["registers the original receiver connection after opening its process identity"] = function()
+  require("needs_linux")("PID namespaces and the boot clock in /proc")
   local directory = nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)
   assert(nvim.fn.writefile({ "00112233-4455-6677-8899-aabbccddeeff" }, directory .. "/capability", "b") == 0)
@@ -132,6 +131,7 @@ T["registers the original receiver connection after opening its process identity
 end
 
 local function read_only_after_invalid_verifier(mode)
+  require("needs_linux")("PID namespaces and the boot clock in /proc")
   local directory = nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)
   assert(nvim.fn.writefile({ "00112233-4455-6677-8899-aabbccddeeff" }, directory .. "/capability", "b") == 0)

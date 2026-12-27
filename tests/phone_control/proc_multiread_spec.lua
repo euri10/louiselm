@@ -7,6 +7,7 @@ local Clock = require("louiselm.phone_control.boot_clock")
 local T = MiniTest.new_set()
 
 T["process and clock open when the proc mount appears after a short read"] = function()
+  require("needs_linux")("mount namespaces and /proc")
   if nvim.env.LOUISELM_TEST_PROC_MULTIREAD ~= "1" then
     MiniTest.skip("requires the isolated multi-read proc mount fixture")
   end

@@ -44,6 +44,7 @@ local function survivors(processes)
 end
 
 local function exercise(mode)
+  require("needs_linux")("child process information from /proc")
   local root, directory = nvim.fn.getcwd(), nvim.fn.tempname()
   local workflow = directory .. "/louiselm/workflow"
   assert(nvim.fn.mkdir(workflow, "p") == 1)
@@ -202,6 +203,7 @@ T["reaps all echo Agent descendants when the test closes stdin"] = function()
 end
 
 T["relay records the real ACP prompt sent to the echo Agent"] = function()
+  require("needs_linux")("child process information from /proc")
   local root, wire = nvim.fn.getcwd(), nvim.fn.tempname()
   local stdout, processes = "", {}
   ---@type {code: integer}?
@@ -283,6 +285,7 @@ T["relay records the real ACP prompt sent to the echo Agent"] = function()
 end
 
 T["relay reaps an unresponsive child even while its input pipe is full"] = function()
+  require("needs_linux")("child process information from /proc")
   local root, wire = nvim.fn.getcwd(), nvim.fn.tempname()
   local stdout, processes = "", {}
   ---@type {code: integer}?

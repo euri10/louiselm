@@ -4,6 +4,7 @@ local nvim = vim
 local T = MiniTest.new_set()
 
 local function exercise(fixture, mode)
+  require("needs_linux")("child process tracking with prctl and /proc")
   local result = nvim
     .system({
       "/usr/bin/python3",

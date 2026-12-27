@@ -11,6 +11,7 @@ local function wait_for(predicate)
 end
 
 local function answer_gate(session, page, sequence, option_index)
+  require("needs_linux")("PID namespaces and the boot clock in /proc")
   local directory = nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)
   local listener = assert(nvim.uv.new_pipe(false))

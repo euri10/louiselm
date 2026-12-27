@@ -6,6 +6,7 @@ local Controller = require("louiselm.phone_control.controller")
 local T = MiniTest.new_set()
 
 local function stale_answer(payload)
+  require("needs_linux")("boot time from /proc")
   local root, directory = nvim.fn.getcwd(), nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)
   local previous = nvim.env.LOUISELM_CAPTURE_STATE_DIR

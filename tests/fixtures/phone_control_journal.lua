@@ -62,6 +62,7 @@ local function prepare_owner(binary, directory, initialized)
 end
 
 return function(initialized)
+  require("needs_linux")("Capture and isolated namespaces")
   local binary = nvim.env.LOUISELM_TEST_CAPTURE
   if binary == nil or binary == "" then
     MiniTest.skip("set LOUISELM_TEST_CAPTURE to the built capture executable")

@@ -2,13 +2,18 @@ local MiniTest = require("mini.test")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
 local ProcessIdentity = require("louiselm.phone_control.process_identity")
-local namespace = assert(nvim.uv.fs_readlink("/proc/self/ns/pid"))
 local service = nvim.env.LOUISELM_TEST_CAPTURE and { nvim.env.LOUISELM_TEST_CAPTURE }
   or { "python3", nvim.fn.getcwd() .. "/tests/fixtures/phone_clock_verifier.py", "healthy" }
 
 local T = MiniTest.new_set()
 
+local function pid_namespace()
+  require("needs_linux")("PID namespaces in /proc")
+  return assert(nvim.uv.fs_readlink("/proc/self/ns/pid"))
+end
+
 T["a missing process verifier leaves the retained identity unavailable"] = function()
+  local namespace = pid_namespace()
   local identity = assert(ProcessIdentity.new(nvim.uv.os_getpid(), namespace, { "/missing/phone-helper" }))
   MiniTest.finally(function()
     identity:dispose()
@@ -24,6 +29,7 @@ T["a missing process verifier leaves the retained identity unavailable"] = funct
 end
 
 T["a malformed verifier response leaves the process unavailable"] = function()
+  local namespace = pid_namespace()
   local identity = assert(ProcessIdentity.new(nvim.uv.os_getpid(), namespace, {
     "python3",
     nvim.fn.getcwd() .. "/tests/fixtures/phone_clock_verifier.py",
@@ -43,6 +49,7 @@ T["a malformed verifier response leaves the process unavailable"] = function()
 end
 
 T["disposing an in-flight verifier releases both descriptors and its child"] = function()
+  local namespace = pid_namespace()
   local marker = nvim.fn.tempname()
   local identity = assert(ProcessIdentity.new(nvim.uv.os_getpid(), namespace, {
     "python3",
@@ -76,6 +83,7 @@ T["disposing an in-flight verifier releases both descriptors and its child"] = f
 end
 
 T["the retained handle observes a normal child exit"] = function()
+  local namespace = pid_namespace()
   local exited = false
   local child = nvim.system({ "cat" }, { stdin = true }, function()
     exited = true
@@ -103,6 +111,7 @@ T["the retained handle observes a normal child exit"] = function()
 end
 
 T["an open process identity observes stop and death"] = function()
+  local namespace = pid_namespace()
   local exited = false
   local child = nvim.system({ "sleep", "30" }, {}, function()
     exited = true
@@ -147,7 +156,7 @@ end
 
 T["invalid process identities fail closed"] = function()
   for _, pid in ipairs({ 0, -1, 1.5, 2147483648, "1" }) do
-    local identity, err = ProcessIdentity.new(pid, namespace, service)
+    local identity, err = ProcessIdentity.new(pid, "pid:[1]", service)
     MiniTest.expect.equality(identity, nil)
     MiniTest.expect.equality(err, "unavailable")
   end
@@ -157,6 +166,7 @@ T["invalid process identities fail closed"] = function()
 end
 
 T["a peer in a different PID namespace is unavailable"] = function()
+  local namespace = pid_namespace()
   local other = namespace == "pid:[1]" and "pid:[2]" or "pid:[1]"
   local identity = assert(ProcessIdentity.new(nvim.uv.os_getpid(), other, service))
   MiniTest.finally(function()
@@ -174,6 +184,7 @@ T["a peer in a different PID namespace is unavailable"] = function()
 end
 
 T["a live duplicate socket does not disguise the original process death"] = function()
+  local namespace = pid_namespace()
   local directory = nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)
   local listener, client = assert(nvim.uv.new_pipe(false)), assert(nvim.uv.new_pipe(false))

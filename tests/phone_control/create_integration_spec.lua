@@ -11,6 +11,7 @@ local Session = require("louiselm.session")
 local T = MiniTest.new_set()
 
 local function create_session(startup_failure)
+  require("needs_linux")("PID namespaces and the boot clock in /proc")
   local root = assert(nvim.uv.fs_realpath(nvim.fn.getcwd()))
   local directory = nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)

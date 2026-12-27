@@ -11,6 +11,7 @@ local Chat = require("louiselm.ui.chat")
 local T = MiniTest.new_set()
 
 T["registered Send enters the real Session once and keeps its later evidence and desktop draft"] = function()
+  require("needs_linux")("PID namespaces and the boot clock in /proc")
   local root, directory = nvim.fn.getcwd(), nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)
   local previous = nvim.env.LOUISELM_CAPTURE_STATE_DIR
