@@ -44,7 +44,10 @@ require("snacks").setup({
   },
 })
 
+local capture = nvim.env.SHOWCASE_CAPTURE
 assert(require("louiselm").setup({
+  phone_control = { enabled = capture ~= nil },
+  capture = capture and { service = { capture } } or nil,
   agents = {
     demo = {
       provider = "demo",

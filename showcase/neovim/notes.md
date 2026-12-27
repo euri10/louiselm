@@ -18,7 +18,8 @@ The editor runs in a temporary home. The scripted Agent reports an invented
 Model and context counts. The replay approves the assignments and selects
 Allow once in the Tests Session. The Agent reports a result without running
 npm. With `--external`, it waits for another responder in the disposable
-editor. It starts no phone or service.
+editor. It starts no phone or service. For a real phone answer over local
+HTTPS, use [the film launcher](../film/notes.md).
 
 Run `node showcase/neovim/check.mjs` to compare two fresh runs, one stepped.
 The replay checks the visible text before saving each frame.

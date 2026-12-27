@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+if [[ -z ${LOUISELM_SCRATCH:-} ]]; then
+    exec scripts/with-scratch louiselm-bzx4i "${1:-codex/${CODEX_SESSION_ID:?pass Session id}}" ./showcase/film/render
+fi
+mkdir -p "$HOME/.cache/louiselm-fvihx"
+# Add a pairing helper to the scratch build only. Use the same crate and lockfile.
+build="$LOUISELM_SCRATCH/receiver"
+mkdir -p "$build"
+cp capture-service/Cargo.{toml,lock} "$build/"
+ln -sfn "$PWD/capture-service/src" "$build/src"
+ln -sfn "$PWD/showcase/film/pair.rs" "$build/pair.rs"
+cat >> "$build/Cargo.toml" <<'TOML'
+
+[[bin]]
+name = "pair"
+path = "pair.rs"
+TOML
+flock "$HOME/.cache/louiselm-fvihx/cargo.lock" cargo build --offline --locked -j4 \
+    --manifest-path "$build/Cargo.toml" --bin louiselm-capture --bin pair
+export SHOWCASE_OUTPUT="$LOUISELM_SCRATCH/frames"
+unshare --map-current-user --keep-caps --mount --net --pid --fork --mount-proc --kill-child bash -eu -c '
+    ip link set lo up
+    mount -t tmpfs -o mode=700 tmpfs /run
+    theme="$HOME/.local/share/nvim/site/pack/core/opt/nvim"
+    mount --bind "$theme" "$theme"
+    mount -o remount,bind,ro "$theme"
+    exec node showcase/neovim/replay.mjs --film
+'
+node showcase/film/compose.mjs

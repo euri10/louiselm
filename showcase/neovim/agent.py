@@ -46,8 +46,8 @@ def tool(status):
     send(method="session/update", params={
         "sessionId": "b",
         "update": {"sessionUpdate": "tool_call" if status == "in_progress" else "tool_call_update",
-                   "toolCallId": "checkout", "status": status, "kind": "execute",
-                   "title": "npm test -- checkout"},
+                   "toolCallId": "checkout", "status": status, "title": "npm test -- checkout",
+                   "content": []},
     })
 
 
@@ -117,8 +117,13 @@ for line in sys.stdin:
                         {"optionId": "no", "kind": "reject_once", "name": "Reject"},
                     ],
                 })
-    elif method is None and msg["id"] == "test":
-        assert msg["result"]["outcome"] == {"outcome": "selected", "optionId": "once"}
+    elif method is None:
+        selected = msg == {"jsonrpc": "2.0", "id": "test", "result": {
+            "outcome": {"outcome": "selected", "optionId": "once"},
+        }}
+        with (runtime / "answers").open("a") as replies:
+            print("once" if selected else "unexpected", file=replies)
+        assert selected
         tool("in_progress")
         tool("completed")
         say("b", tests)

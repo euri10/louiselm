@@ -18,21 +18,8 @@ Answer before the test transport sees it. Only the first choice on the
 current Tests request releases the result. Each visible text field must
 match the reviewed list before the test saves a screen.
 
-## For the film
+## Connected recording
 
-Use a disposable Neovim, project and capture service in a private network
-namespace. Start with `capture-service/src/phone_control/http_interaction_tests.rs`
-and `PhonePermissionEndToEndTest.kt`. They already connect the app to a
-real permission request. The existing permission test picks Reject.
-
-1. Run the checkout Agent in that editor. Approve both assignments there.
-   Wait for Tests to request permission. Keep the editor open.
-2. Pair the Robolectric app with that receiver. Pin its temporary HTTPS identity.
-   Grant read and action access to the project. Use the test keys and
-   biometric fixture for Robolectric. Keep the production HTTPS transport.
-3. Find Tests in the live Session list. Check the command and both labels.
-   Pick Allow once and tap Answer. The app needs an Act period to submit.
-4. Check that the Agent received exactly one selected reply for this request.
-   Wait for the card to disappear, the test result to appear on the phone
-   and the Coordinator to review both results. Capture at those events.
-   Repeat from a clean start for a desktop answer.
+[The film launcher](../film/notes.md) runs the separate
+`answerOverHttps` case. It supplies a fresh pairing and scoped grant
+to the app. The standalone pictures above still use typed story replies.

@@ -13,6 +13,7 @@ import android.widget.RadioButton
 import android.widget.TextView
 import androidx.core.view.children
 import java.io.File
+import java.net.Socket
 import java.security.MessageDigest
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
@@ -122,17 +123,24 @@ private class Checkout(private val grant: PhoneControlGrant) {
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneShowcaseTest {
     @Test
-    fun answerFromSessions() {
+    fun answerFromSessions() = record(null)
+
+    @Test
+    @Config(shadows = [EndToEndPairingFixture::class, EndToEndKeysFixture::class,
+        EndToEndAuthenticatorFixture::class, PhoneScreenLocalKeyFixture::class])
+    fun answerOverHttps() = record(requireNotNull(System.getenv("LOUISELM_E2E_GRANT")))
+
+    private fun record(grantId: String?) {
         RuntimeEnvironment.setFontScale(1.15f)
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app.getSystemService(KeyguardManager::class.java)).setIsDeviceLocked(false)
         shadowOf(app.getSystemService(PowerManager::class.java)).turnScreenOn(true)
         val pairing = requireNotNull(PairingStore(app).load())
         val keyHash = MessageDigest.getInstance("SHA-256").digest(PhoneControlKeys().publicKey())
-        val grant = PhoneControlGrant("11".repeat(16), 1, pairing.receiverIdentitySha256,
+        val grant = PhoneControlGrant(grantId ?: "11".repeat(16), 1, pairing.receiverIdentitySha256,
             phoneControlPairingBinding(pairing), phoneControlHex(keyHash), TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(app).saveGrant(grant)
-        val story = Checkout(grant)
+        val story = if (grantId == null) Checkout(grant) else null
         val strip = Bitmap.createBitmap(WIDTH * 3, STRIP_HEIGHT, Bitmap.Config.ARGB_8888)
         val screen = Robolectric.buildActivity(MainActivity::class.java)
         val activity = screen.get()
@@ -149,7 +157,7 @@ class PhoneShowcaseTest {
         }
         try {
             screen.create()
-            activity.client = PhoneControlClient(app, transport = story.transport)
+            if (story != null) activity.client = PhoneControlClient(app, transport = story.transport)
             val key = SecretKeySpec(ByteArray(32) { 7 }, "AES")
             var created = false
             activity.pendingActionsStore = PendingPhoneActionStore(app, { create ->
@@ -171,12 +179,28 @@ class PhoneShowcaseTest {
             assertEquals(listOf("Allow once", "Reject"), choices.map { it.text.toString() })
             val answer = button(R.string.phone_answer)
             check(!answer.isEnabled && choices.first().isEnabled)
+            check(views.showsSessionName(COMMAND))
+            if (story == null) draw(root, "request", strip, 1)
             choices.first().performClick()
-            check(choices.first().isChecked && answer.isEnabled && story.answer == null)
+            check(choices.first().isChecked && answer.isEnabled && story?.answer == null)
             draw(root, "permission", strip, 1)
-            check(answer.performClick())
-            settle()
-            check(story.answer != null)
+            fun submit() {
+                check(answer.performClick())
+                settle()
+            }
+            if (story == null) {
+                val port = requireNotNull(System.getenv("LOUISELM_E2E_ANSWER_PORT")).toInt()
+                Socket("127.0.0.1", port).use { socket ->
+                    socket.soTimeout = 30_000
+                    socket.getOutputStream().write('S'.code)
+                    check(socket.getInputStream().read() == '+'.code)
+                    submit()
+                    check(socket.getInputStream().read() == '+'.code)
+                }
+            } else {
+                submit()
+                check(story.answer != null)
+            }
             check(button(R.string.phone_refresh).performClick())
             settle()
             check(views.none { it is RadioButton } && views.showsSessionName(RESULT))
@@ -198,12 +222,14 @@ class PhoneShowcaseTest {
         // Check the actual text before writing any pixels. Never log unexpected text.
         val allowed = setOf("Sessions", "Refresh", "⋮", "Session menu", "Lock actions", "Record a note",
             "Permission needed · checkout", "Tests", "session-3 · demo/b", "Model responding · checkout",
-            "Coordinator", "session-1 · demo/…eckout", "Your turn · checkout", "Fix", "session-2 · demo/a",
+            "Coordinator", "session-1 · demo/…eckout", "Your turn · checkout", "Unread answer · checkout",
+            "Fix", "session-2 · demo/a",
             "session-3 (Tests)", "checkout · demo", "Check that two clicks place one order.",
             "Permission needed", "npm test -- checkout", "Command\nnpm test -- checkout", "Allow once",
             "Reject", "Stop", "Answer", "Actions unlocked · 5 min left", "1 tool",
             "✓ npm test -- checkout · Completed", "demo", "Two clicks now place one order. 12 tests passed.",
-            "Your turn", "Reply")
+            "Your turn", "Reply", "Choose an option to answer.", "Unread answer",
+            "Accepted. Delivery not confirmed.", "Completed.")
         for (view in root.descendants.filterIsInstance<TextView>().filter { it.isShown }) {
             check(view.text.toString() in allowed && view.hint.isNullOrEmpty()) { "Unexpected text on $name" }
         }

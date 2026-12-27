@@ -3,6 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../android"
 output="$HOME/.cache/louiselm-showcase/phone"
+test=answerFromSessions
+names=(sessions permission result story)
+if [[ ${1:-} == --film ]]; then
+    output="${2:?}/phone"
+    test=answerOverHttps
+    names=(sessions request permission result)
+fi
 lock="$HOME/.cache/louiselm-fvihx/gradle.lock"
 gradle_home=${GRADLE_USER_HOME:-$HOME/.gradle}
 # The wrapper can download Gradle before Gradle sees --offline.
@@ -27,6 +34,9 @@ trap cleanup EXIT
 mkdir "$work"/{home,cache,config,data,state,runtime,jars}
 chmod 700 "$work/runtime"
 ln -s "$HOME"/.m2/repository/org/robolectric/android-all-instrumented/*/*.jar "$work/jars/"
+if [[ $test == answerOverHttps ]]; then
+    mv "$2/phone.json" "$work/phone.json"
+fi
 cat > "$work/phone.gradle" <<'GRADLE'
 def props = gradle.startParameter.projectProperties
 def output = props.louiselmShowcase
@@ -37,6 +47,8 @@ allprojects {
         android.sourceSets.test.kotlin.srcDir("src/test/showcase")
     }
     tasks.withType(Test).configureEach {
+        def pairing = new File(output, 'phone.json')
+        if (pairing.exists()) environment(new groovy.json.JsonSlurper().parse(pairing))
         testLogging.exceptionFormat = 'full'
         systemProperty 'robolectric.dependency.dir', System.getenv('ANDROID_JARS')
         systemProperty 'louiselm.showcase', output
@@ -52,8 +64,8 @@ env -i PATH="$PATH" LANG=C.UTF-8 TZ=UTC HOME="$work/home" \
     flock "$lock" ./gradle-gate --offline --build-cache --no-daemon --max-workers=4 \
         -Pkotlin.compiler.execution.strategy=in-process -PlouiselmFirebase=false \
         --init-script "$work/phone.gradle" -PlouiselmShowcase="$work" \
-        :app:testDebugUnitTest --tests dev.louiselm.capture.PhoneShowcaseTest
-for name in sessions permission result story; do
+        :app:testDebugUnitTest --tests dev.louiselm.capture.PhoneShowcaseTest."$test"
+for name in "${names[@]}"; do
     mv "$work/$name.png" "$output/$name.png"
     echo "$output/$name.png"
 done

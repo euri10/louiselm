@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { globSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
+import { answer, enroll, startReceiver } from '../film/receiver.mjs';
 import { chromium } from 'playwright';
 
 // Run with Node 24, util-linux script, Chrome and the repo's pinned Playwright.
 // --step waits for a line on stdin after each picture. --external leaves the
-// decision to another responder. No phone or service is connected here.
-const {values} = parseArgs({options: {step: {type: 'boolean'}, external: {type: 'boolean'}}});
+// decision to another responder. Only the film launcher connects a phone.
+const {values} = parseArgs({options: {step: {type: 'boolean'}, external: {type: 'boolean'}, film: {type: 'boolean'}}});
 const root = resolve(import.meta.dirname, '../..');
 const output = process.env.SHOWCASE_OUTPUT || join(homedir(), '.cache/louiselm-showcase/neovim');
 const font = 'NotoSansM Nerd Font Mono';
@@ -25,7 +26,7 @@ const bin = execFileSync('which', ['nvim'], {encoding: 'utf8'}).trim();
 const nvim = bin.endsWith('/shims/nvim') ? execFileSync('asdf', ['which', 'nvim'], {encoding: 'utf8'}).trim() : bin;
 // The RPC socket must also fit when a caller has a long TMPDIR.
 const home = mkdtempSync('/tmp/checkout-');
-const cwd = join(home, 'checkout');
+const cwd = values.film ? '/run/checkout' : join(home, 'checkout');
 const env = {
   HOME: home, XDG_RUNTIME_DIR: home, XDG_STATE_HOME: join(home, 'state'),
   XDG_CONFIG_HOME: join(home, 'config'), XDG_CACHE_HOME: join(home, 'cache'),
@@ -41,9 +42,11 @@ const server = createServer({allowHalfOpen: true}, socket => {
   socket.on('data', part => name += part);
   socket.on('end', () => cues.get(name).resolve(socket));
 });
-let browser, editor, exited, terminal, input;
+let browser, editor, exited, terminal, input, service, pairing;
 try {
+  if (values.film) service = startReceiver(env);
   mkdirSync(cwd);
+  if (service) pairing = await enroll(service, env, cwd);
   mkdirSync(output, { recursive: true });
   server.listen(join(home, 'cues'));
   await once(server, 'listening');
@@ -95,9 +98,12 @@ try {
   async function frame(name, ...parts) {
     await see(...parts);
     const text = await page.evaluate(() => screenText());
-    assert(text.includes('ACP options: Model=Demo Model'), 'missing Model in ' + name);
-    assert(text.includes('Telemetry: context='), 'missing usage in ' + name);
-    const unsafe = text.replace(/\b(?:n\/a|demo\/(?:a|b|checkout)|context=(?:320|480|640)\/8000|3\/3)\b/g, '');
+    if (name !== 'approve') assert(text.includes('ACP options: Model=Demo Model'), 'missing Model in ' + name);
+    if (!name.startsWith('type') && name !== 'approve') {
+      assert(text.includes('Telemetry: context='), 'missing usage in ' + name);
+    }
+    const visible = name === 'approve' ? text.replace('"/run/checkout"', '') : text;
+    const unsafe = visible.replace(/\b(?:n\/a|demo\/(?:a|b|checkout)|context=(?:320|480|640)\/8000|3\/3)\b/g, '');
     assert(!/[\\/@]|[a-f0-9]{12,}|session-(?![123]\b)/i.test(unsafe), 'unexpected path or ID in ' + name);
     for (const word of [homedir(), hostname(), userInfo().username]) {
       assert(!text.includes(word), 'private text in ' + name);
@@ -107,7 +113,7 @@ try {
     assert((await page.evaluate(() => screenText())) === text, 'terminal changed during ' + name);
     const path = join(output, name + '.png');
     writeFileSync(path, png);
-    console.log(path);
+    if (!name.startsWith('type')) console.log(path);
     if (steps && (await steps.next()).done) throw Error('replay interrupted');
   }
   async function gate(name) {
@@ -130,12 +136,25 @@ try {
   await see('louiselm session name:');
   keys('Coordinator\r');
   await see('Coordinator');
-  keys('\x1bA' + task + '\r');
+  keys('\x1bA');
+  if (values.film) {
+    for (let i = 1; i <= task.length; i++) {
+      keys(task[i - 1]);
+      await page.waitForFunction(prefix => {
+        const {cursorX, cursorY} = term.buffer.active;
+        return cursorX === prefix.length &&
+          term.buffer.active.getLine(cursorY).translateToString(false).startsWith(prefix);
+      }, '> ' + task.slice(0, i), {timeout: 5000});
+      await frame('type' + i, 'Coordinator');
+    }
+  } else keys(task);
+  keys('\r');
   const parent = await gate('assigned');
   command('ReviewAssignments');
   await see('Approve and launch');
   keys('G');
   await see('Worker 2', 'Check that two clicks place one order.');
+  if (values.film) await frame('approve', 'Approve and launch', 'Worker 1', 'Worker 2');
   keys('A');
   const workers = await gate('workers');
   parent.end('+');
@@ -147,16 +166,25 @@ try {
     'Permission needed', 'demo/checkout', 'demo/a', 'demo/b');
   keys('\r');
   await see('Allow once', 'Reject', 'View request details', '3/3');
-  if (!values.external) await selectRow('j', 'Allow once');
+  if (!values.external && !values.film) await selectRow('j', 'Allow once');
   await frame('permission', 'Permission needed', 'session-3] Tests', 'npm test -- checkout', 'Allow once', 'Reject',
     'Check that two clicks place one order.');
-  if (values.external) {
+  async function tests() {
+    await frame('tests', '✓ npm test -- checkout', 'Two clicks now place one order. 12 tests passed.', 'Your turn');
+    assert(!(await page.evaluate(() => screenText().includes('Allow once'))), 'permission still visible');
+  }
+  if (values.film) {
+    await answer(pairing, output, async () => {
+      await see('Permission needed', 'Allow once', 'Reject');
+      assert(!existsSync(join(home, 'answers')), 'selection sent an early answer');
+    }, tests);
+  } else if (values.external) {
     console.error('Waiting for an external answer in the isolated editor', join(home, 'editor'));
     await page.waitForFunction(() => !screenText().includes('Allow once'), null, {timeout: 0});
   } else {
     keys('\r');
   }
-  await frame('tests', '✓ npm test -- checkout', 'Two clicks now place one order. 12 tests passed.', 'Your turn');
+  if (!values.film) await tests();
   await highlightSession('k', 'session-2 · Fix');
   keys('\r');
   await frame('fix', 'Fix · session-2', 'Added a check that stops a second order while the first is pending.', 'Your turn');
@@ -167,11 +195,16 @@ try {
   await frame('review', task, 'Reviewed both results. Two clicks now place one order.', 'Your turn');
   keys('\x1b:qa!\r');
   assert.equal((await exited)[0], 0);
+  assert.equal(readFileSync(join(home, 'answers'), 'utf8'), 'once\n', 'expected exactly one permission answer');
 } finally {
   input?.close();
   if (editor && editor.exitCode === null) {
     editor.kill();
     await exited;
+  }
+  if (service && service.exitCode === null && !service.signalCode) {
+    service.kill();
+    await once(service, 'exit');
   }
   server.close();
   try {
