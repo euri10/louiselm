@@ -35,7 +35,7 @@ class PhoneVoiceStoreTest {
         val app = RuntimeEnvironment.getApplication()
         val key = SecretKeySpec(ByteArray(32) { 9 }, "AES")
         val store = PhoneVoiceStore(app) { key }
-        val source = PhoneOfflineSource("aa".repeat(32), PhoneControlTarget("11".repeat(16), "22".repeat(16)), "", "agent", "")
+        val source = PhoneOfflineSource("aa".repeat(32), PhoneControlTarget("11".repeat(16), "22".repeat(16)), "", "agent", "/project")
         fun begin() = store.begin(source, PhoneDraftStore(app.filesDir).id(source), "33".repeat(32)).also {
             it.recording.file.writeBytes(byteArrayOf(1, 2, 3))
         }

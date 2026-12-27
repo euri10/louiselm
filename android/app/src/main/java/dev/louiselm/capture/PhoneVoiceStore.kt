@@ -39,7 +39,10 @@ internal data class PhoneVoiceRecord(
     val preview: String? = null,
     val failure: String? = null,
 ) {
-    val jobActive get() = intent in setOf(PhoneVoiceIntent.REQUESTED, PhoneVoiceIntent.ACCEPTED,
+    /** An upload is bound to its Session's Agent and project. Without them no request can ever be made. */
+    val sendable get() = source.agent.isNotEmpty() && source.project.isNotEmpty()
+
+    val jobActive get() = sendable && intent in setOf(PhoneVoiceIntent.REQUESTED, PhoneVoiceIntent.ACCEPTED,
         PhoneVoiceIntent.RETRY_PENDING, PhoneVoiceIntent.CANCEL_PENDING)
 }
 

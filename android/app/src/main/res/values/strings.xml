@@ -417,6 +417,7 @@
     <string name="phone_voice_incomplete">The recording cannot be opened. The sound may be lost.</string>
     <string name="phone_voice_too_large">This recording is over the 20 MiB limit.</string>
     <string name="phone_voice_choose">Interrupted recording: choose whether to request transcription.</string>
+    <string name="phone_voice_no_session">The phone did not know its Session yet, so this recording was never sent.</string>
     <string name="phone_voice_kept">Original retained; transcription was not requested.</string>
     <string name="phone_voice_unavailable">Waiting for the laptop to confirm transcription.</string>
     <string name="phone_voice_unnamed_session">Unnamed Session</string>

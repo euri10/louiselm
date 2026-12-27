@@ -143,6 +143,10 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
         val local = composer.draftKey ?: return
         val online = authority.period ?: return
         if (!activity.requestVoiceMicrophone(source, online, local)) return
+        // A draft can be older than the Session's details. The upload needs its Agent and project.
+        val recorded = sessionScreen.selectedSource?.takeIf {
+            it.receiver == source.receiver && it.target == source.target && it.agent.isNotEmpty() && it.project.isNotEmpty()
+        } ?: source
         val key = source.receiver to source.target
         val snapshot = composer.draftSnapshot(source)
         val needsSave = composer.savedDraft(key) != snapshot
@@ -160,7 +164,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
             val revision = activity.draftStore.revision(snapshot, secret)
                 ?: return@offlineResult PhoneControlResult.Value(VoicePreparation(null, PhoneDraftSave.CONFLICT))
             if (!permitted()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-            val pending = activity.voiceStore.begin(source, activity.draftStore.id(source), revision)
+            val pending = activity.voiceStore.begin(recorded, activity.draftStore.id(source), revision)
             if (!permitted() || !pendingVoicePreparation.compareAndSet(null, pending)) {
                 activity.voiceStore.abort(pending)
                 return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
@@ -271,10 +275,13 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
         }
     }
 
+    /** [absent] holds only recordings that a complete read of the laptop's history did not contain. */
+    private class History(val rows: Map<String, PhoneVoiceRow>, val absent: Set<String>)
+
     /** Keep at most one local page of matches. Missing history never settles an accepted job. */
     private fun history(online: PhoneControlPeriod, records: List<PhoneVoiceRecord>,
-        permitted: () -> Boolean): PhoneControlResult<Map<String, PhoneVoiceRow>> {
-        val wanted = records.filter { it.intent != PhoneVoiceIntent.CANCEL_PENDING }.mapTo(mutableSetOf()) { it.id }
+        permitted: () -> Boolean): PhoneControlResult<History> {
+        val wanted = records.mapTo(mutableSetOf()) { it.id }
         val matches = mutableMapOf<String, PhoneVoiceRow>()
         var cursor: String? = null
         while (wanted.isNotEmpty()) {
@@ -284,7 +291,8 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
                 is PhoneControlResult.Failure -> {
                     // Only the upload itself can establish a refusal. A missing row
                     // leaves an already accepted job protected.
-                    if (page.outcome == PhoneControlOutcome.UNSUPPORTED || page.outcome == PhoneControlOutcome.OUT_OF_SCOPE) break
+                    if (page.outcome == PhoneControlOutcome.UNSUPPORTED || page.outcome == PhoneControlOutcome.OUT_OF_SCOPE)
+                        return PhoneControlResult.Value(History(matches, emptySet()))
                     return page
                 }
             }
@@ -292,11 +300,11 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
             cursor = history.nextAfter.takeIf { it.isNotEmpty() } ?: break
             wanted.removeAll { it <= cursor }
         }
-        return PhoneControlResult.Value(matches)
+        return PhoneControlResult.Value(History(matches, records.map { it.id }.toSet() - matches.keys))
     }
 
     /** Advance a durable upload, cancellation or retry. True means polling can stop. */
-    private fun advanceJob(online: PhoneControlPeriod, record: PhoneVoiceRecord, row: PhoneVoiceRow?,
+    private fun advanceJob(online: PhoneControlPeriod, record: PhoneVoiceRecord, row: PhoneVoiceRow?, absent: Boolean,
         permitted: () -> Boolean): PhoneControlResult<Boolean> {
         val store = activity.voiceStore
         val operation = when (record.intent) {
@@ -316,6 +324,9 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
             else -> return PhoneControlResult.Value(false)
         }
         if (operation is PhoneControlResult.Failure) {
+            // The laptop cannot cancel a recording it never received. Uploads share this executor, so none is under way.
+            if (record.intent == PhoneVoiceIntent.CANCEL_PENDING && absent && operation.outcome == PhoneControlOutcome.UNAVAILABLE)
+                return PhoneControlResult.Value(store.markCancelled(record.id, permitted))
             val refusal = when (operation.outcome) {
                 PhoneControlOutcome.STALE_SUBJECT -> PhoneVoiceIntent.SESSION_GONE
                 PhoneControlOutcome.OUT_OF_SCOPE, PhoneControlOutcome.UNSUPPORTED -> PhoneVoiceIntent.REFUSED
@@ -369,13 +380,14 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
                     if (!permitted()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
                     val page = activity.voiceStore.list(cursor)
                     val active = page.records.filter { it.jobActive && it.source.receiver == online.grant.receiverIdentity }
-                    val rows = when (val history = history(online, active, permitted)) {
+                    val laptop = when (val history = history(online, active, permitted)) {
                         is PhoneControlResult.Failure -> return@offlineResult history
                         is PhoneControlResult.Value -> history.value
                     }
                     for (record in active) {
                         if (!permitted()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-                        val row = rows[record.id]
+                        // A requested cancellation is always sent, whatever the job did meanwhile.
+                        val row = laptop.rows[record.id]?.takeIf { record.intent != PhoneVoiceIntent.CANCEL_PENDING }
                         if (row != null) {
                             if (row.target != record.source.target || row.project != record.source.project || row.agent != record.source.agent) {
                                 pending = true
@@ -404,10 +416,11 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
                                         transcript.revision != record.draftRevision) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED)
                                     val previous = draftSnapshot[record.source.receiver to record.source.target]
                                     val text = transcript.text
-                                    if (text != null && previous?.source == record.source && previous.text.isEmpty()) {
+                                    // The key names the Session. The draft may still carry older labels for it.
+                                    if (text != null && previous?.text?.isEmpty() == true) {
                                         val secret = local.key()
                                             ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-                                        val saved = activity.draftStore.fillVoiceTranscript(record.source, record.draftRevision, text, secret) {
+                                        val saved = activity.draftStore.fillVoiceTranscript(previous.source, record.draftRevision, text, secret) {
                                             permitted() && composer.draftEpoch == draftEpoch
                                         }
                                         if (saved == PhoneDraftSave.CANCELLED) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
@@ -418,7 +431,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
                             }
                             continue
                         }
-                        when (val progress = advanceJob(online, record, row, permitted)) {
+                        when (val progress = advanceJob(online, record, row, record.id in laptop.absent, permitted)) {
                             is PhoneControlResult.Value -> if (!progress.value) pending = true
                             is PhoneControlResult.Failure -> {
                                 if (progress.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.EXPIRED,
@@ -460,6 +473,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
         val status = when {
             audio == null -> R.string.phone_voice_incomplete
             audio.bytes > 20L * 1024 * 1024 -> R.string.phone_voice_too_large
+            !recording.sendable -> R.string.phone_voice_no_session
             recording.intent == PhoneVoiceIntent.UNDECIDED -> R.string.phone_voice_choose
             recording.intent == PhoneVoiceIntent.KEPT -> R.string.phone_voice_kept
             recording.intent == PhoneVoiceIntent.ACCEPTED -> R.string.phone_voice_job_accepted
@@ -528,7 +542,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
         }
         addToBar(action(R.string.phone_voice_details) { showRecordingDetails(recording) })
         row.addView(bar)
-        if (audio != null && recording.intent in setOf(PhoneVoiceIntent.UNDECIDED, PhoneVoiceIntent.KEPT)) {
+        if (audio != null && recording.sendable && recording.intent in setOf(PhoneVoiceIntent.UNDECIDED, PhoneVoiceIntent.KEPT)) {
             row.addView(action(R.string.phone_voice_request) { chooseVoice(recording.id, true) })
             if (recording.intent == PhoneVoiceIntent.UNDECIDED) {
                 row.addView(action(R.string.phone_voice_keep) { chooseVoice(recording.id, false) })

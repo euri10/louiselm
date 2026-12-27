@@ -359,6 +359,61 @@ class PhoneOfflineScreenTest {
         assertFalse(contains("Undo"))
     }
 
+    @Test fun submittedCopiesAreDeletedFromTheListAfterConfirmationWithoutReleasingTheirSends() {
+        val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        val (swiped, untracked, plain) = seedSaved(3)
+        fun submit(draft: PhoneDraft): PhoneSubmittedDraft {
+            val reference = requireNotNull(activity.draftStore.submittedReference(
+                requireNotNull(activity.draftStore.retainSubmission(draft, draft.text, key) { true })))
+            assertTrue(activity.draftStore.separateSubmission(reference, key) { true })
+            return reference
+        }
+        activity.pendingActionsStore = pendingSend(swiped, key)
+        submit(swiped)
+        val lost = submit(untracked)
+        openSaved()
+        fun row(draft: PhoneDraft) = activity.savedRows("Drafts").single { it.contentDescription.contains(draft.text.take(30)) }
+        fun dialog() = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(row(swiped).contentDescription.contains("Submitted"))
+        assertTrue(row(swiped).parent is PhoneSwipeRow)
+        fun swipeDelete() {
+            val action = row(swiped).createAccessibilityNodeInfo().actionList.single { it.label == "Delete" }
+            assertTrue(row(swiped).performAccessibilityAction(action.id, null))
+        }
+        swipeDelete()
+        assertTrue(shadowOf(dialog()).message.contains("already submitted"))
+        assertFalse(shadowOf(dialog()).message.contains("cannot identify"))
+        dialog().getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        drainRemovals()
+        assertEquals(2, activity.draftStore.list(key).submissions.size)
+        swipeDelete()
+        dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        drainRemovals()
+        assertEquals(setOf(lost), activity.draftStore.list(key).submissions.keys)
+        assertTrue("The guard against a second send stays", activity.pendingActionsStore.pending().isNotEmpty())
+        assertTrue(activity.draftStore.list(key).blockedSends.isEmpty())
+        assertFalse(contains("Undo"))
+
+        // One selection may hold both kinds. Undo brings back only the unsent draft.
+        assertTrue(row(untracked).performLongClick())
+        row(plain).performClick()
+        activity.window.decorView.let { root ->
+            views(root).filterIsInstance<Button>().single { it.isShown && it.text == "Delete 2 drafts" }.performClick()
+        }
+        assertTrue(shadowOf(dialog()).message.contains("cannot identify"))
+        dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        drainRemovals()
+        var listing = activity.draftStore.list(key)
+        assertTrue(listing.submissions.isEmpty() && listing.drafts.isEmpty())
+        assertEquals("An unidentified send keeps Send locked", setOf(lost.id), listing.blockedSends)
+        button(R.string.saved_undo).performClick()
+        drainRemovals()
+        listing = activity.draftStore.list(key)
+        assertEquals(listOf(plain), listing.drafts)
+        assertTrue(listing.submissions.isEmpty())
+        assertEquals(1, activity.pendingActionsStore.pending().size)
+    }
+
     @Test fun lockedSwipeExplainsWithoutOfferingDelete() {
         val draft = seedSaved(1).single()
         val key = SecretKeySpec(OfflineScreenFixture.material, "AES")

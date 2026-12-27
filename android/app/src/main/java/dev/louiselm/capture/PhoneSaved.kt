@@ -117,12 +117,13 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
         !activity.busy && row.isAttachedToWindow && row.isShown
 
     private fun pending(): Set<PhoneSubmittedDraft>? = try {
-        activity.pendingActionsStore.pendingForAdmission().flatMap { item ->
-            item.textDrafts + listOfNotNull(item.draft)
-        }.toSet()
+        references(activity.pendingActionsStore.pendingForAdmission())
     } catch (_: PendingPhoneActionStoreException) {
         null
     }
+
+    private fun references(actions: List<PendingPhoneAction>) =
+        actions.flatMap { it.textDrafts + listOfNotNull(it.draft) }.toSet()
 
     fun show(restoring: Boolean = false, message: Int? = null, reopen: PhoneOfflineSource? = null, afterRemoval: Boolean = false) {
         if (!activity.foreground || !activity.deviceUsable()) return
@@ -218,9 +219,9 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
 
     private fun lock(draft: PhoneDraft): Int? {
         val submitted = store.submittedReference(draft)
-        if (submitted != null && draft.editor == null && page?.pending?.contains(submitted) != true) return R.string.saved_untracked
         val pending = page?.pending ?: return R.string.saved_unavailable
-        if (submitted != null) return if (submitted in pending) R.string.saved_submitted else R.string.saved_unavailable
+        // Only an instruction leaves a send guard when its action is unknown.
+        if (submitted != null) return if (draft.editor == null || submitted in pending) null else R.string.saved_unavailable
         val id = store.recordId(draft)
         val revision = page?.drafts?.revisions?.get(id) ?: return R.string.saved_unavailable
         return if (PhoneSubmittedDraft(id, revision) in pending) R.string.saved_pending else null
@@ -273,7 +274,8 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
                     val kind = draft.editor?.let { activity.textDrafts.kindLabel(draft) }
                     val id = store.recordId(draft)
                     row(id, source, draft.text.ifBlank { phrase(if (draft.context.isEmpty()) R.string.saved_no_text else R.string.saved_context) },
-                        metadata(source, data.drafts?.modified?.get(id), kind), "", lock(draft), null) { open(draft) }
+                        metadata(source, data.drafts?.modified?.get(id), joined(kind,
+                            if (draft.submitted != null) phrase(R.string.saved_submitted) else null)), "", lock(draft), null) { open(draft) }
                 }
                 if (!data.drafts?.damaged.isNullOrEmpty()) line(R.string.phone_draft_damaged)
             }
@@ -305,7 +307,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
                             setOnClickListener { if (canOpen(this)) voice.playVoice(record.id) }
                         }
                     }
-                    val state = when (record.intent) {
+                    val state = if (!record.sendable) R.string.phone_voice_no_session else when (record.intent) {
                         PhoneVoiceIntent.KEPT, PhoneVoiceIntent.UNDECIDED -> R.string.saved_voice_local
                         PhoneVoiceIntent.REQUESTED -> R.string.phone_voice_unavailable
                         PhoneVoiceIntent.READY -> R.string.saved_voice_ready
@@ -650,10 +652,33 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
     }
 
     private fun deleteDrafts(items: List<PhoneDraft>) {
-        if (items.isEmpty() || items.any { lock(it) != null } || composer.hasPendingWrites) return
-        mutate(SavedTab.DRAFTS, items.map(store::recordId)) { key, valid ->
-            val blocked = pending()
-            blocked != null && store.deleteSaved(items, key, blocked, valid)
+        fun deletable() = items.isNotEmpty() && items.none { lock(it) != null } && !composer.hasPendingWrites
+        if (!deletable()) return
+        val copies = items.mapNotNull(store::submittedReference)
+        if (copies.isEmpty()) return removeDrafts(items, emptySet())
+        val untracked = copies.toSet() - page?.pending.orEmpty()
+        activity.showReview(AlertDialog.Builder(activity)
+            .setTitle(R.string.saved_voice_confirm)
+            .setMessage(if (untracked.isEmpty()) phrase(R.string.saved_submitted_warning)
+                else phrase(R.string.saved_submitted_warning) + "\n\n" + phrase(R.string.saved_untracked))
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.saved_delete) { _, _ ->
+                if (activity.foreground && activity.deviceUsable() && tab == SavedTab.DRAFTS && !activity.busy && deletable())
+                    removeDrafts(items, untracked)
+            }.create())
+    }
+
+    /** Undo covers unsent drafts only. [untracked] copies were reviewed as such and leave Send locked. */
+    private fun removeDrafts(items: List<PhoneDraft>, untracked: Set<PhoneSubmittedDraft>) {
+        val (copies, unsent) = items.partition { it.submitted != null }
+        mutate(SavedTab.DRAFTS, items.map(store::recordId), undoable = unsent.size,
+            locks = unsent.map(store::recordId) + copies.map { requireNotNull(store.submittedReference(it)).id }) { key, valid ->
+            val actions = try { activity.pendingActionsStore.pendingForAdmission() } catch (_: PendingPhoneActionStoreException) { null }
+            actions != null && copies.all { copy ->
+                val reference = requireNotNull(store.submittedReference(copy))
+                val tracked = actions.any { if (copy.editor == null) it.draft == reference else copy.matchesTextSubmission(reference, it) }
+                (tracked || reference in untracked) && store.discardSubmission(reference, key, keepSendBlock = !tracked, mayCommit = valid)
+            } && (unsent.isEmpty() || store.deleteSaved(unsent, key, references(actions), valid))
         }
     }
 
@@ -661,7 +686,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
         mutate(SavedTab.OFFLINE, items.map { it.version }) { key, valid -> activity.offlineStore.deleteSaved(items, key, valid) }
     }
 
-    private fun mutate(kind: SavedTab, ids: List<String>, change: (javax.crypto.SecretKey, () -> Boolean) -> Boolean) {
+    private fun mutate(kind: SavedTab, ids: List<String>, undoable: Int = ids.size, locks: List<String> = ids, change: (javax.crypto.SecretKey, () -> Boolean) -> Boolean) {
         val drafts = kind == SavedTab.DRAFTS
         val local = (if (drafts) composer.draftKey else offline.offlineKey) ?: return
         if (activity.busy || !activity.foreground || !local.isAvailable()) return
@@ -692,13 +717,13 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
                 val changed = change(key, valid)
                 PhoneControlResult.Value(changed to if (drafts && local.isAvailable()) store.list(key) else null)
             }
-            if (drafts) (activity.application as CaptureApplication).withDrafts(ids, ::applyChange) else applyChange()
+            if (drafts) (activity.application as CaptureApplication).withDrafts(locks, ::applyChange) else applyChange()
         }, { removalFailed() }, local = true) { result, _ ->
             activity.busy = false
             if (!local.isAvailable()) return@task
             result.second?.let { composer.installDrafts(LocalDraftData(local, it)) }
             if (!activity.foreground) return@task
-            if (result.first && ids.isNotEmpty()) undoBar(kind, ids.size)
+            if (result.first && undoable > 0) undoBar(kind, undoable)
             show(message = if (result.first) null else R.string.saved_failed, afterRemoval = true)
         }
     }

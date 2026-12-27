@@ -467,6 +467,73 @@ class PhoneVoiceActivityTest {
         assertEquals(0, VoiceScreenFixture.voiceCancellations)
     }
 
+    @Test fun aRecordingWithoutSessionDetailsIsNeverSentAndCanBeDeleted() {
+        val source = PhoneOfflineSource(VoiceScreenFixture.grant.receiverIdentity, VoiceScreenFixture.target, "Open Session", "", "")
+        val id = retainedVoice(source, 1000, requested = true).id
+        VoiceScreenFixture.refusal = PhoneControlOutcome.MALFORMED
+        activity.voice.resumeVoiceJobs()
+        drain()
+        assertEquals(0, VoiceScreenFixture.voiceSubmissions)
+        button("Saved").performClick()
+        drain()
+        assertTrue(views(voiceRow(id)).filterIsInstance<TextView>().any { it.text.contains("did not know its Session") })
+        views(voiceRow(id).parent as ViewGroup).filterIsInstance<Button>().single { it.text == "Delete" }.performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        drain()
+        assertTrue(recordings().isEmpty())
+        assertEquals(0, VoiceScreenFixture.sends)
+    }
+
+    @Test fun aRecordingUsesTheCurrentSessionDetailsInsteadOfAnUnnamedDraft() {
+        val key = SecretKeySpec(VoiceScreenFixture.material, "AES")
+        val unnamed = PhoneOfflineSource(VoiceScreenFixture.grant.receiverIdentity, VoiceScreenFixture.target, "Open Session", "", "")
+        assertEquals(PhoneDraftSave.SAVED, activity.draftStore.save(PhoneDraft(unnamed, "", emptyList()), key) { true })
+        screen.close()
+        drain()
+        create()
+        VoiceScreenFixture.voiceAccepted = true
+        val id = beginWithDummyAudio()
+        button("Stop voice recording").performClick()
+        drain()
+        val record = recordings().single { it.id == id }
+        assertEquals("agent" to "/project", record.source.agent to record.source.project)
+        assertEquals(PhoneVoiceIntent.ACCEPTED, record.intent)
+        VoiceScreenFixture.archive = PhoneVoiceTranscript(PhoneVoiceRow(id, record.source.target, record.source.project,
+            record.source.agent, true, "completed", ""), record.source.receiver, record.draftId, record.draftRevision, 20,
+            "synthetic transcript", PhoneVoicePage(0, 0, "synthetic transcript"))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        drain()
+        assertEquals("synthetic transcript", activity.draftStore.list(key).drafts.single().text)
+        assertEquals(PhoneVoiceIntent.READY, recordings().single { it.id == id }.intent)
+        assertEquals(0, VoiceScreenFixture.sends)
+    }
+
+    @Test fun aCancellationEndsOnlyWhenTheWholeHistoryHasNoSuchRecording() {
+        val store = activity.voiceStore
+        val source = PhoneOfflineSource(VoiceScreenFixture.grant.receiverIdentity, VoiceScreenFixture.target, "old", "agent", "/project")
+        val known = retainedVoice(source, 1000, requested = true).id
+        val unknown = retainedVoice(source, 1000, requested = true).id
+        assertTrue(store.requestCancellationForDraft(source) { true })
+        fun resume() { activity.voice.resumeVoiceJobs(); drain() }
+        fun active() = recordings().filter { it.jobActive }.map { it.id }.toSet()
+        for (failure in listOf(PhoneControlOutcome.UNAVAILABLE, PhoneControlOutcome.OUT_OF_SCOPE)) {
+            VoiceScreenFixture.historyFailure = failure
+            resume()
+            assertEquals(setOf(known, unknown), active())
+        }
+        VoiceScreenFixture.historyFailure = null
+        VoiceScreenFixture.history = listOf(PhoneVoiceRow(known, source.target, source.project, source.agent, false, "running", ""))
+        resume()
+        assertEquals("The laptop may still hold this job", setOf(known), active())
+        assertEquals(PhoneVoiceIntent.CANCELLED, recordings().single { it.id == unknown }.intent)
+        assertTrue(store.deleteSaved(listOf(unknown)) { true })
+        VoiceScreenFixture.voiceAccepted = true
+        resume()
+        assertEquals(PhoneVoiceIntent.CANCELLED, recordings().single().intent)
+        assertEquals(0, VoiceScreenFixture.voiceSubmissions)
+        assertEquals(0, VoiceScreenFixture.sends)
+    }
+
     @Test fun disabledTranscriptionCannotStrandANewUploadOrExplicitRetry() {
         val store = activity.voiceStore
         val source = PhoneOfflineSource(VoiceScreenFixture.grant.receiverIdentity, VoiceScreenFixture.target, "old", "agent", "/project")

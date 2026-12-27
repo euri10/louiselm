@@ -557,8 +557,12 @@ outlive a Session. Opening a draft leaves it unsent.
 
 Swipe right and tap **Delete**, or hold a row and select several in one tab.
 TalkBack offers **Select** and **Delete** on the row. Swipe a locked row to
-hear and see why it is locked. The lock protects only the submitted version.
-You can delete a newer edit separately.
+hear and see why it is locked. Unsent text is locked only while the phone
+still checks a send of that exact version.
+
+A row marked **Submitted** is a copy of text you already sent. Deleting it asks
+for confirmation and has no Undo. It does not cancel the send or undo work. If
+the phone cannot identify the send, **Send** stays locked for that Session.
 
 The item says **Removing** while the phone deletes it. TalkBack announces
 the change. You can leave a laptop refresh running. If removal fails, the
@@ -676,7 +680,9 @@ The phone checks laptop history for older requests when it reconnects.
 Open a failed recording in **Saved → Voice** to see why it failed. **Try again**
 starts a new set of attempts on the laptop. Cancellation stops retries.
 If the laptop refused the upload or the Session ended before acceptance,
-the phone stops trying. You can delete these phone copies. If the phone
+the phone stops trying. The same applies to a recording made before the phone
+knew its Session's Agent and project, and to a cancelled recording that the
+laptop never received. You can delete these phone copies. If the phone
 cannot open the sound, it may be lost. Open the row to review the warning
 before deleting the copy.
 

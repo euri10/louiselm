@@ -7643,17 +7643,10 @@ class PhoneControlActivityTest {
         root.measure(View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY))
         root.layout(0, 0, 800, 1600)
-        for (number in listOf(1, 6)) {
+        for (number in listOf(1, 6, 7)) {
             val row = rows.single { it.contentDescription.contains("Instruction $number") }
-            assertFalse(row.performLongClick())
-            val reason = activity.getString(R.string.saved_submitted)
-            assertTrue(row.contentDescription.contains(reason))
-            assertFalse(row.createAccessibilityNodeInfo().actionList.any { it.label == "Delete" })
-            swipeSavedRow(row, 150f, 260f, 0f)
-            assertEquals(0f, row.translationX, 0f)
-            assertTrue(views(root).filterIsInstance<TextView>().any {
-                it.isShown && it.text == reason && it.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE
-            })
+            assertTrue(row.contentDescription.contains(activity.getString(R.string.saved_submitted)))
+            assertTrue(row.createAccessibilityNodeInfo().actionList.any { it.label == "Delete" })
         }
         assertTrue(rows.single { it.contentDescription.contains("Instruction 6") }.performClick())
         repeat(4) { drainBackground() }
@@ -7715,7 +7708,6 @@ class PhoneControlActivityTest {
         backFromSession()
         repeat(6) { drainBackground() }
         val unknown = activity.savedRows("Drafts").single { it.contentDescription.contains("Instruction 7") }
-        assertFalse(unknown.performLongClick())
         unknown.performClick()
         repeat(4) { drainBackground() }
         assertTrue(visibleText(activity.getString(R.string.phone_send_still_possible)))
