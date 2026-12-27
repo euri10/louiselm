@@ -953,7 +953,11 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 views.guidance.visibility = View.VISIBLE
                 views.guidance.label(16)
                 views.guidance.pad(8, 6)
-                views.guidance.setText(if (interrupted) R.string.phone_send_again_review else R.string.phone_send_still_possible)
+                views.guidance.setText(when (status) {
+                    R.string.phone_send_interrupted -> R.string.phone_send_again_review
+                    R.string.phone_submission_sent_unknown -> R.string.phone_send_check_changes
+                    else -> R.string.phone_send_still_possible
+                })
             }
             views.copy.setText(if (interrupted) R.string.phone_send_again else R.string.phone_submission_put_back)
             views.discard.removalLabel(activity.localData.removingSubmission == reference,

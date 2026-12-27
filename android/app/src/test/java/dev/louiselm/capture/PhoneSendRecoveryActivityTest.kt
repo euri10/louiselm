@@ -328,7 +328,7 @@ class PhoneSendRecoveryActivityTest {
     private fun hasLabel(text: String) = labels().any { it.text.toString() == text }
 
     private fun assertBlocked(ended: Boolean) {
-        val reason = "Previous send outcome unknown. Check the original Session on your computer. Don’t resend." +
+        val reason = "Your earlier message may have run. Check on your laptop. Don’t resend." +
             if (ended) "\nThis Session is no longer live." else ""
         val send = primarySend()
         assertFalse(send.isEnabled)
@@ -371,7 +371,7 @@ class PhoneSendRecoveryActivityTest {
         phone.revision++
         main.idleFor(Duration.ofSeconds(10))
         drain()
-        assertTrue(hasLabel("Sent to Agent. Later outcome unknown."))
+        assertTrue(hasLabel("Sent to Agent. Result unknown."))
         assertBlocked(ended = true)
         val file = File(activity.noBackupFilesDir, "phone-action-pending-v1")
         val evidence = file.readBytes()
@@ -422,8 +422,8 @@ class PhoneSendRecoveryActivityTest {
         button("Check previous send").performClick()
         drain()
         assertTrue(hasLabel("Saved text is unavailable."))
-        assertTrue(hasLabel("Sent to Agent. Later outcome unknown."))
-        assertTrue(hasLabel("Check this Session on your computer."))
+        assertTrue(hasLabel("Sent to Agent. Result unknown."))
+        assertTrue(hasLabel("Check what changed on your laptop. Don’t resend."))
         assertFalse(labels().any { it.text.contains(original.operationId) })
         button("Details").performClick()
         assertTrue(labels().any { it.text.contains(original.operationId) && it.text.contains(original.subjectId) })
@@ -497,7 +497,7 @@ class PhoneSendRecoveryActivityTest {
         val before = phone.evidenceRequests.size
         button("View send history").performClick()
         drain()
-        val expected = listOf("Previous send", text, "Send history unavailable. Delivery unknown.",
+        val expected = listOf("Message to check", text, "Send history unavailable. Delivery unknown.",
             "Session was live when checked.", "Don’t resend. Check this Session on your computer.", "Details", "Sessions")
         assertEquals(expected, labels().map { it.text.toString() }.filter { it.isNotBlank() })
         button("Details").performClick()

@@ -181,7 +181,8 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
     private fun showPreviousSend(focused: PreviousSend, page: ActionHistoryRows, expanded: Boolean, token: Long) {
         val panel = previousSendPanel
         panel.removeAllViews()
-        val title = addLine(panel, activity.getString(R.string.phone_previous_send), heading = true)
+        val heading = if (page.unavailable.isNotEmpty()) R.string.phone_message_to_check else R.string.phone_previous_send
+        val title = addLine(panel, activity.getString(heading), heading = true)
         val actions = focused.actions
         title.doOnNextLayout {
             if (activity.active(token) && activity.foreground && previousSend?.actions === actions)
@@ -215,7 +216,11 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
                 else R.string.phone_previous_send_check))
         } else {
             if (!incomplete && actions.size == 1) focused.lastResult = status
-            addLine(panel, activity.getString(if (needsComputer) R.string.phone_previous_send_manual else R.string.phone_previous_send_refresh))
+            addLine(panel, activity.getString(when {
+                status == R.string.phone_submission_sent_unknown -> R.string.phone_send_check_changes
+                needsComputer -> R.string.phone_previous_send_manual
+                else -> R.string.phone_previous_send_refresh
+            }))
         }
 
         val details = activity.addDetails(panel, expanded)

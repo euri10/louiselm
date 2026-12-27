@@ -64,6 +64,7 @@
     <string name="phone_history_move">Move queued message</string>
     <string name="phone_history_replace">Replace queued message</string>
     <string name="phone_previous_send">Previous send</string>
+    <string name="phone_message_to_check">Message to check</string>
     <string name="phone_check_previous_send">Check previous send</string>
     <string name="phone_details">Details</string>
     <string name="phone_previous_send_no_text">Saved text is unavailable.</string>
@@ -109,6 +110,7 @@
     <string name="phone_replacement_dispatch_fenced">Replacement not sent. Earlier attempt cannot run.</string>
     <string name="phone_replacement_completed">Replacement completed.</string>
     <string name="phone_send_interrupted">It may have run. Sending again could repeat the work.</string>
+    <string name="phone_send_check_changes">Check what changed on your laptop. Don’t resend.</string>
     <string name="phone_send_still_possible">It may still run. Check this Session on your laptop.</string>
     <string name="phone_send_saved_for_review">Saved for review.</string>
     <string name="phone_send_again">Send again</string>
@@ -121,7 +123,7 @@
     <string name="phone_submission_accepted">Accepted. Delivery not confirmed.</string>
     <string name="phone_submission_queued">Waiting in queue.</string>
     <string name="phone_submission_sent">Sent to Agent. Result not known yet.</string>
-    <string name="phone_submission_sent_unknown">Sent to Agent. Later outcome unknown.</string>
+    <string name="phone_submission_sent_unknown">Sent to Agent. Result unknown.</string>
     <string name="phone_submission_completed">Completed.</string>
     <string name="phone_submission_fenced">Not sent. Earlier attempt cannot run.</string>
     <string name="phone_submission_rejected">Send rejected.</string>
@@ -135,7 +137,7 @@
     <string name="phone_submission_put_back">Copy to box</string>
     <string name="phone_submission_box_not_empty">Clear the new message before copying this text.</string>
     <string name="phone_submission_discard">Remove saved copy</string>
-    <string name="phone_submission_discard_warning">Remove this copy? This won\'t cancel the send.</string>
+    <string name="phone_submission_discard_warning">Only this copy is removed. Your new message stays. This won’t cancel the send or undo work.</string>
     <string name="phone_submission_discard_unavailable">The copy changed or is unavailable. Check Saved again.</string>
     <string name="phone_submission_untracked">This send may still run. Removing the copy will keep Send locked for this Session.</string>
     <string name="phone_action_accepted_unknown">Accepted; later outcome unknown</string>
@@ -149,7 +151,7 @@
     <string name="phone_send_ready">Review your message before sending.</string>
     <string name="phone_send_pending">Checking your send…</string>
     <string name="phone_send_unknown">The previous send\'s result is unknown.</string>
-    <string name="phone_send_blocked_unknown">Previous send outcome unknown. Check the original Session on your computer. Don’t resend.</string>
+    <string name="phone_send_blocked_unknown">Your earlier message may have run. Check on your laptop. Don’t resend.</string>
     <string name="phone_send_history_missing">Previous send history is gone. Its result is unknown.</string>
     <string name="phone_send_rejected">Previous send refused. Check it before sending again.</string>
     <string name="phone_send_unavailable">Not sent. Your text was kept.</string>
