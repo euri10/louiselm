@@ -15,6 +15,8 @@ title: Documentation
   extension is the fallback.
 - [Set up phone control](https://github.com/euri10/louiselm/blob/main/android/README.md#phone-control-workspace)
   to read or operate Sessions from Android.
+- [Follow one phone message to the Agent and back](https://louiselm.com/docs/phone-journey/)
+  in 18 steps you can click.
 - Use `:help louiselm` for commands and the [API appendix](../doc/api.md)
   for headless Sessions and Lua types.
 

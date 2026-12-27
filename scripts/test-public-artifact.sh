@@ -17,7 +17,7 @@ rendered_page() {
 make_safe_artifact() {
 	local root=$1
 	local source=$2
-	mkdir -p "$root/docs" "$root/blog" "$root/build" "$root/demo/runtime"
+	mkdir -p "$root/docs/phone-journey" "$root/blog" "$root/build" "$root/demo/runtime"
 	mkdir -p "$source/docs" "$source/assets"
 	printf 'icon bytes\n' >"$source/assets/louiselm-favicon.ico"
 	rendered_page "Chat with ACP Agents inside Neovim." >"$root/index.html"
@@ -27,6 +27,8 @@ make_safe_artifact() {
 	# no description.
 	: >"$root/demo/index.html"
 	: >"$root/demo/runtime/nvim.data"
+	printf 'journey\n' >"$source/docs/phone-journey.html"
+	cp "$source/docs/phone-journey.html" "$root/docs/phone-journey/index.html"
 	: >"$root/demo/runtime/nvim.wasm"
 	: >"$root/build/site.js"
 	: >"$root/build/tutorial-0123456789abcdef0123456789abcdef.md"
@@ -56,6 +58,14 @@ for guide in turn-recording account-limits; do
 	fi
 	cp "$source_root/docs/$guide.md" "$guide_export"
 done
+
+journey="$safe/docs/phone-journey/index.html"
+printf 'other bytes\n' >"$journey"
+if "$check_artifact" "$safe" "$source_root" >"$work_dir/check.log" 2>&1; then
+	echo "expected rejection for a changed phone journey page" >&2
+	exit 1
+fi
+cp "$source_root/docs/phone-journey.html" "$journey"
 
 for forbidden in \
 	"conversations/session.html" \

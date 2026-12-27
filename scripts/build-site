@@ -25,6 +25,10 @@ command -v myst >/dev/null 2>&1 || {
 	myst build --html --strict --ci
 )
 
+# A standalone page: MyST has no way to publish an HTML file unchanged.
+mkdir -p "$repo_root/_build/html/docs/phone-journey"
+cp "$repo_root/docs/phone-journey.html" "$repo_root/_build/html/docs/phone-journey/index.html"
+
 node "$script_dir/build-demo.mjs" "$repo_root" "$repo_root/_build/html" "$@"
 
 # MyST renders static pages by requesting its temporary localhost server and

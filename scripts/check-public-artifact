@@ -42,11 +42,15 @@ while IFS= read -r -d '' path; do
 	esac
 done < <(find "$artifact" -mindepth 1 -type d -print0)
 
-for route in index.html docs/index.html blog/index.html demo/index.html; do
+for route in index.html docs/index.html blog/index.html demo/index.html docs/phone-journey/index.html; do
 	if [ ! -f "$artifact/$route" ]; then
 		reject "missing /${route%index.html} route ($route)"
 	fi
 done
+
+if ! cmp -s "$artifact/docs/phone-journey/index.html" "$source_root/docs/phone-journey.html"; then
+	reject "docs/phone-journey/index.html is not docs/phone-journey.html"
+fi
 
 for path in "$artifact/robots.txt" "$artifact/sitemap.xml"; do
 	if [ -f "$path" ] && grep -Eq 'http://localhost:[0-9]+' "$path"; then
