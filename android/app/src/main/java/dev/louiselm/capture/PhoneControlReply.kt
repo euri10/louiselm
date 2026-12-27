@@ -485,327 +485,36 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
     if (bytes.size > 262_144) return PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED)
     return try {
         val fields = readWireObject(bytes)
-        fun string(name: String): String = fields.wireString(name)
-        fun number(name: String): Long = fields[name] as? Long ?: throw IllegalArgumentException("invalid $name")
-        fun hex(name: String, size: Int): String = string(name).also { phoneControlHex(it, size) }
-        fun keys(vararg names: String) = require(fields.keys == names.toSet() + setOf("v", "type")) { "invalid fields" }
-        val type = string("type")
+        val type = fields.wireString("type")
         val version = when (type) {
             "session_page" -> if (offline) 2L else 5L
             "session_list" -> 4L
             "controller_list", "action_excluded", "action_history", "action_history_page", "enrollment_pending", "enrollment_ended" -> 2L
             else -> 1L
         }
-        if (number("v") != version) throw UnsupportedReply()
+        if (fields.wireNumber("v") != version) throw UnsupportedReply()
         when (type) {
-            "notification_check" -> {
-                keys("request_id", "cleared")
-                val cleared = mutableMapOf<WakeReference, PhoneControlTarget>()
-                val references = mutableSetOf<String>()
-                for (raw in fields.wireArray("cleared")) {
-                    val row = requireNotNull(raw).wireObject()
-                    row.wireKeys("generation", "reference", "controller_id", "subject_id")
-                    fun id(name: String) = row.wireHex(name, 16).also { require(it != "00".repeat(16)) }
-                    val wake = WakeReference(row.wireNumber("generation"), id("reference"))
-                    require(wake.generation > 0 && references.add(wake.reference))
-                    cleared[wake] = PhoneControlTarget(id("controller_id"), id("subject_id"))
-                }
-                PhoneControlReply.NotificationCheck(hex("request_id", 16), cleared)
-            }
-            "notification_target" -> {
-                keys("request_id", "controller_id", "subject_id")
-                val target = PhoneControlTarget(hex("controller_id", 16), hex("subject_id", 16))
-                require(target.controllerId != "00".repeat(16) && target.subjectId != "00".repeat(16))
-                PhoneControlReply.NotificationTarget(hex("request_id", 16), target)
-            }
-            "voice_history" -> {
-                keys("operation_id", "records", "next_after")
-                val rows = fields.wireArray("records").map { item ->
-                    val row = requireNotNull(item).wireObject()
-                    row.wireKeys("id", "controller", "subject", "project", "agent", "has_result", "state", "failure")
-                    val id = row.wireString("id").also { phoneControlUuidBytes(it) }
-                    val target = PhoneControlTarget(row.wireHex("controller", 16), row.wireHex("subject", 16))
-                    require(target.controllerId != "00".repeat(16) && target.subjectId != "00".repeat(16))
-                    val state = row.wireString("state")
-                    require(state in setOf("pending", "running", "retrying", "completed", "failed", "cancelled"))
-                    val failure = row.wireString("failure", 1024)
-                    require(failure.isEmpty() || state in setOf("failed", "retrying"))
-                    PhoneVoiceRow(id, target, row.wireString("project", 512), row.wireString("agent", 512), row.wireBoolean("has_result"), state, failure)
-                }
-                require(rows.zipWithNext().all { (left, right) -> left.id < right.id })
-                val next = string("next_after")
-                if (next.isNotEmpty()) require(rows.lastOrNull()?.id == next)
-                PhoneControlReply.VoiceHistory(hex("operation_id", 16), rows, next)
-            }
-            "voice_result" -> {
-                keys("operation_id", "id", "receiver", "controller", "subject", "project", "agent", "draft", "revision", "offset", "next_offset", "total_bytes", "text")
-                val id = string("id").also { phoneControlUuidBytes(it) }
-                val target = PhoneControlTarget(hex("controller", 16), hex("subject", 16))
-                require(target.controllerId != "00".repeat(16) && target.subjectId != "00".repeat(16))
-                val offset = number("offset")
-                val next = number("next_offset")
-                val total = number("total_bytes")
-                require(offset in 0..64L * 1024 * 1024 && next in 0..64L * 1024 * 1024 && total in 1..64L * 1024 * 1024)
-                PhoneControlReply.VoiceResult(hex("operation_id", 16), id, hex("receiver", 32), target,
-                    fields.wireString("project", 512), fields.wireString("agent", 512), hex("draft", 32), hex("revision", 32),
-                    offset.toInt(), next.toInt(), total.toInt(), fields.wireString("text", 32 * 1024))
-            }
-            "error" -> {
-                keys("code")
-                val code = PhoneControlOutcome.entries.firstOrNull { it.name.lowercase() == string("code") }
-                    ?: throw UnsupportedReply()
-                PhoneControlReply.Failure(code)
-            }
-            "enrollment_offer" -> {
-                keys("enrollment_id", "matching_code", "receiver_identity", "expires_at_ms")
-                val code = string("matching_code")
-                require(code.length == 8 && code.all { it in '0'..'9' })
-                PhoneControlReply.Offer(hex("enrollment_id", 16), code, hex("receiver_identity", 32), number("expires_at_ms"))
-            }
-            "enrollment_ended" -> {
-                keys("enrollment_id", "reason")
-                val reason = requireNotNull(EnrollmentEnd.entries.singleOrNull { it.name.lowercase() == string("reason") })
-                PhoneControlReply.EndedOffer(hex("enrollment_id", 16), reason)
-            }
-            "enrollment_pending" -> {
-                keys("enrollment_id", "matching_code", "enrolled_key_hash", "read_key_hash")
-                val code = string("matching_code")
-                require(code.length == 8 && code.all { it in '0'..'9' })
-                val act = hex("enrolled_key_hash", 32)
-                val read = hex("read_key_hash", 32)
-                require(act != read)
-                PhoneControlReply.Pending(hex("enrollment_id", 16), code, act, read)
-            }
-            "enrollment_granted" -> {
-                keys("enrollment_id", "grant_id", "grant_revision", "enrolled_key_hash", "receiver_identity", "read_key_hash")
-                val revision = number("grant_revision")
-                require(revision > 0)
-                val keyHash = hex("enrolled_key_hash", 32)
-                val readKeyHash = hex("read_key_hash", 32)
-                require(keyHash != readKeyHash)
-                PhoneControlReply.Granted(hex("enrollment_id", 16), hex("grant_id", 16), revision,
-                    keyHash, hex("receiver_identity", 32), readKeyHash)
-            }
-            "challenge" -> {
-                keys("grant_id", "grant_revision", "receiver_identity", "challenge_id", "challenge", "expires_at_ms")
-                val revision = number("grant_revision")
-                require(revision > 0)
-                PhoneControlReply.Challenge(hex("grant_id", 16), revision, hex("receiver_identity", 32),
-                    hex("challenge_id", 16), hex("challenge", 32), number("expires_at_ms"))
-            }
-            "unlocked" -> {
-                val required = setOf("v", "type", "grant_id", "grant_revision", "period_id", "idle_expires_at_ms", "absolute_expires_at_ms")
-                require(fields.keys == required || fields.keys == required + "send_supported")
-                val sendSupported = if ("send_supported" in fields) fields.wireBoolean("send_supported") else null
-                val revision = number("grant_revision")
-                require(revision > 0)
-                val idle = number("idle_expires_at_ms")
-                val absolute = number("absolute_expires_at_ms")
-                require(idle <= absolute)
-                PhoneControlReply.Unlocked(hex("grant_id", 16), revision, hex("period_id", 16), idle, absolute, sendSupported)
-            }
-            "ended" -> {
-                keys("period_id")
-                PhoneControlReply.Ended(hex("period_id", 16))
-            }
-            "session_settings" -> {
-                val required = setOf("v", "type", "controller_id", "subject_id", "operation_id", "revision", "options")
-                require(fields.keys == required || fields.keys == required + "turn")
-                val revision = number("revision")
-                require(revision > 0)
-                val options = fields.wireArray("options").map { item ->
-                    val option = requireNotNull(item).wireObject()
-                    option.wireKeys("category", "name", "choices", "selected")
-                    val name = option.wireString("name", 256)
-                    fun validLabel(value: String) = value.isNotEmpty() && validWireString(value, 256) &&
-                        value.none { it.code < 32 || it.code == 127 }
-                    val choices = option.wireArray("choices").map {
-                        (it as? String ?: throw IllegalArgumentException("invalid choice")).also { label -> require(validLabel(label)) }
-                    }
-                    val selected = option.wireNumber("selected")
-                    require(validLabel(name) && choices.size in 1..50 && choices.distinct().size == choices.size &&
-                        selected in 1..choices.size.toLong())
-                    PhoneSettingChoice(option.wireString("category"), name, choices, selected.toInt())
-                }
-                val ranks = options.map { listOf("model", "thought_level", "mode").indexOf(it.category) }
-                require(options.size <= 3 && ranks.all { it >= 0 } && ranks.zipWithNext().all { (a, b) -> a < b })
-                val turn = if ("turn" in fields) {
-                    val value = requireNotNull(fields["turn"]).wireObject()
-                    value.wireKeys("id", "settings")
-                    val id = value.wireHex("id", 16)
-                    require(id != "00".repeat(16))
-                    PhoneTurnSettings(id, parseSessionSettings(requireNotNull(value["settings"])))
-                } else null
-                PhoneControlReply.SessionSettings(hex("controller_id", 16), hex("subject_id", 16),
-                    hex("operation_id", 16), revision, options, turn)
-            }
-            "answer_seen" -> {
-                keys("controller_id", "subject_id", "operation_id", "turn_id", "revision")
-                fun id(name: String) = hex(name, 16).also { require(it != "00".repeat(16)) }
-                PhoneControlReply.AnswerSeen(id("controller_id"), id("subject_id"), id("operation_id"),
-                    id("turn_id"), number("revision").also { require(it > 0) })
-            }
-            "session_page", "saved_session_page" -> {
-                require(offline || type == "session_page")
-                val legacy = offline && type == "session_page"
-                val required = setOf("v", "type", "controller_id", "subject_id", "operation_id", "revision", "status", "entries", "next_before", "complete", "source")
-                val optional = if (legacy) emptySet() else if (offline) setOf("exchange_user")
-                    else setOf("exchange_user", "operate_sessions", "settings", "project_path", "context", "limits", "current_permission",
-                    "current_interactions", "queue", "stop_turn_id", "unread_turn_id", "answer_seq", "failure", "failure_resets_at")
-                require(fields.keys.containsAll(required) && optional.containsAll(fields.keys - required))
-                val unread = if ("unread_turn_id" in fields) hex("unread_turn_id", 16).also {
-                    require(it != "00".repeat(16))
-                } else null
-                val failure = if ("failure" in fields) string("failure").also {
-                    require(it in setOf("error", "usage_limit", "warning"))
-                } else null
-                val failureResetsAt = fields["failure_resets_at"]?.let { fields.wireNumber("failure_resets_at").also(::requireValidFailureReset) }
-                require(failureResetsAt == null || failure == "usage_limit")
-                val answer = if ("answer_seq" in fields) number("answer_seq") else null
-                val settings = if ("settings" in fields) {
-                    parseSessionSettings(requireNotNull(fields["settings"]))
-                } else PhoneSessionSettings()
-                val revision = number("revision")
-                require(revision > 0)
-                val status = string("status")
-                if (status !in setOf("starting", "ready", "admitting", "configuring", "preparing", "prompting", "running", "waiting_permission", "cancelling", "disposing", "error")) throw UnsupportedReply()
-                val stopTurnId = if ("stop_turn_id" in fields) fields.wireHex("stop_turn_id", 16).also {
-                    require(it != "00".repeat(16) && status in setOf("admitting", "preparing", "prompting", "running", "waiting_permission", "cancelling"))
-                } else null
-                val permission = if ("current_permission" in fields) {
-                    require(status == "waiting_permission")
-                    parsePermission(requireNotNull(fields["current_permission"]).wireObject())
-                } else null
-                val projectPath = fields["project_path"]?.let {
-                    fields.wireString("project_path").also { require(it.startsWith("/") && it.toByteArray().size > 512) }
-                }
-                val context = fields["context"]?.let(::parseContext)
-                val limits = if (offline) null else parseLimits(requireNotNull(fields["limits"]))
-                val entries = fields.wireArray("entries").map { parseEntry(requireNotNull(it)) }
-                require(entries.zipWithNext().all { (left, right) -> left.seq < right.seq })
-                val currentInteractions = if ("current_interactions" in fields) {
-                    val value = requireNotNull(fields["current_interactions"]).wireObject()
-                    value.wireKeys("entries", "incomplete")
-                    val current = value.wireArray("entries").map { parseEntry(requireNotNull(it)) }
-                    val incomplete = value.wireBoolean("incomplete")
-                    require(current.all { it is PhoneControlEntry.Question || it is PhoneControlEntry.Plan })
-                    require(current.zipWithNext().all { (left, right) -> left.seq < right.seq })
-                    require(incomplete || current.isNotEmpty() && current.none { it.truncated })
-                    require(current.all { item -> entries.firstOrNull { it.seq == item.seq }?.let { it == item } != false })
-                    PhoneCurrentInteractions(current, incomplete)
-                } else null
-                val nextBefore = number("next_before")
-                require(nextBefore == 0L || entries.isEmpty() || nextBefore <= entries.first().seq)
-                val source = requireNotNull(fields["source"]).wireObject()
-                source.wireKeys("replay", "archive", "redaction", "missing", "truncated")
-                val replay = source.wireString("replay")
-                val archive = source.wireString("archive")
-                val redaction = source.wireString("redaction")
-                if (replay !in setOf("unverified", "not_applicable") || archive != "unavailable" ||
-                    redaction !in setOf("present", "unknown")) throw UnsupportedReply()
-                val details = PhoneHistorySource(replay, archive, redaction, source.wireBoolean("missing"), source.wireBoolean("truncated"))
-                val prompt = fields["exchange_user"]?.let { parseEntry(it) }
-                require(prompt == null || prompt is PhoneControlEntry.Message && prompt.role == "user" &&
-                    prompt.seq < nextBefore && entries.size < 50 &&
-                    entries.none { it is PhoneControlEntry.Message && it.role == "user" })
-                require(!legacy || entries.none { it is PhoneControlEntry.Thinking })
-                require(details.truncated || prompt?.truncated != true && entries.none { it.truncated })
-                require(nextBefore == 0L || details.missing || entries.firstOrNull()?.seq == nextBefore)
-                val complete = fields.wireBoolean("complete")
-                require(!complete || replay == "not_applicable" && redaction == "unknown" && !details.missing && !details.truncated)
-                require(!complete || permission?.incomplete != true)
-                require(!complete || currentInteractions?.incomplete != true)
-                val queue = fields["queue"]?.let { parseQueue(it) }
-                require(!complete || queue == null || (queue.entries.none { it.truncated } &&
-                    queue.active?.entry?.truncated != true && queue.replacement?.entry?.truncated != true))
-                PhoneControlReply.SessionPage(hex("controller_id", 16), hex("subject_id", 16), hex("operation_id", 16), revision,
-                    status, entries, nextBefore, complete, details, settings, permission, currentInteractions,
-                    queue, stopTurnId, "operate_sessions" in fields && fields.wireBoolean("operate_sessions"),
-                    unread, answer, failure, failureResetsAt, prompt, context, limits, projectPath).also { require(answer == null || it.hasIntactAnswer()) }
-            }
-            "controller_list" -> {
-                keys("operation_id", "controllers", "next_after", "editor_state", "roster_stamp")
-                val state = PhoneEditorState.entries.firstOrNull { it.name.lowercase() == string("editor_state") }
-                    ?: throw UnsupportedReply()
-                val stamp = hex("roster_stamp", 16).also { require(it != "00".repeat(16)) }
-                val controllers = fields.wireArray("controllers").map { item ->
-                    (item as? String ?: throw IllegalArgumentException("invalid controller")).also {
-                        phoneControlHex(it, 16)
-                        require(it != "00".repeat(16))
-                    }
-                }
-                require((state == PhoneEditorState.RUNNING) == controllers.isNotEmpty())
-                require(controllers.zipWithNext().all { (left, right) -> left < right })
-                val next = string("next_after")
-                if (next.isNotEmpty()) {
-                    phoneControlHex(next, 16)
-                    require(controllers.lastOrNull() == next)
-                }
-                PhoneControlReply.ControllerList(hex("operation_id", 16), controllers, next, state, stamp)
-            }
-            "session_list" -> {
-                keys("controller_id", "operation_id", "sessions", "next_after", "list_revision", "unchecked", "hidden_count", "operate_sessions")
-                val controller = hex("controller_id", 16)
-                require(controller != "00".repeat(16))
-                val revision = number("list_revision").also { require(it > 0) }
-                val sessions = fields.wireArray("sessions").map { parseSessionSummary(requireNotNull(it).wireObject()) }
-                require(sessions.zipWithNext().all { (left, right) -> left.subjectId < right.subjectId })
-                val next = string("next_after")
-                if (next.isNotEmpty()) {
-                    phoneControlHex(next, 16)
-                    require(sessions.lastOrNull()?.subjectId == next)
-                }
-                val hidden = number("hidden_count").also { require(it in 0..65535) }
-                PhoneControlReply.SessionList(controller, hex("operation_id", 16), sessions, next, revision,
-                    fields.wireBoolean("unchecked"), hidden.toInt(), fields.wireBoolean("operate_sessions"))
-            }
-            "selection_list" -> {
-                keys("controller_id", "operation_id", "agents", "projects", "next_after", "operate_sessions")
-                val controller = hex("controller_id", 16)
-                require(controller != "00".repeat(16))
-                val agents = fields.wireArray("agents").map { item ->
-                    (item as? String ?: throw IllegalArgumentException("invalid agent")).also {
-                        require(it.isNotEmpty() && validWireString(it, 512))
-                    }
-                }
-                require(agents.size <= 50 && agents.toSet().size == agents.size)
-                val projects = fields.wireArray("projects").map { item ->
-                    val row = requireNotNull(item).wireObject()
-                    row.wireKeys("id", "path")
-                    val id = row.wireHex("id", 16)
-                    val path = row.wireString("path", 512)
-                    require(id != "00".repeat(16) && path.startsWith("/"))
-                    PhoneSelectionProject(id, path)
-                }
-                require(projects.size <= 50 && projects.zipWithNext().all { (left, right) -> left.id < right.id })
-                val next = string("next_after")
-                if (next.isNotEmpty()) {
-                    phoneControlHex(next, 16)
-                    require(projects.lastOrNull()?.id == next)
-                }
-                PhoneControlReply.SelectionList(controller, hex("operation_id", 16), agents, projects, next,
-                    fields.wireBoolean("operate_sessions"))
-            }
-            "action_excluded" -> {
-                keys("request_id", "operation_id", "receiver_identity", "at_ms", "evidence")
-                PhoneControlReply.ActionExcluded(hex("request_id", 16), hex("operation_id", 16),
-                    hex("receiver_identity", 32), number("at_ms"), hex("evidence", 32))
-            }
-            "action_history" -> {
-                keys("request_id", "record")
-                PhoneControlReply.ActionHistory(hex("request_id", 16), parseActionRecord(requireNotNull(fields["record"])))
-            }
-            "action_history_page" -> {
-                keys("request_id", "records", "next_after")
-                val records = fields.wireArray("records").map { parseActionRecord(requireNotNull(it)) }
-                require(records.zipWithNext().all { (left, right) -> left.operationId < right.operationId })
-                val next = string("next_after")
-                if (next.isNotEmpty()) {
-                    phoneControlHex(next, 16)
-                    require(records.isNotEmpty() && next == records.last().operationId)
-                }
-                PhoneControlReply.ActionHistoryPage(hex("request_id", 16), records, next)
-            }
+            "notification_check" -> parseNotificationCheckReply(fields)
+            "notification_target" -> parseNotificationTargetReply(fields)
+            "voice_history" -> parseVoiceHistoryReply(fields)
+            "voice_result" -> parseVoiceResultReply(fields)
+            "error" -> parseErrorReply(fields)
+            "enrollment_offer" -> parseEnrollmentOfferReply(fields)
+            "enrollment_ended" -> parseEnrollmentEndedReply(fields)
+            "enrollment_pending" -> parseEnrollmentPendingReply(fields)
+            "enrollment_granted" -> parseEnrollmentGrantedReply(fields)
+            "challenge" -> parseChallengeReply(fields)
+            "unlocked" -> parseUnlockedReply(fields)
+            "ended" -> parseEndedReply(fields)
+            "session_settings" -> parseSessionSettingsReply(fields)
+            "answer_seen" -> parseAnswerSeenReply(fields)
+            "session_page", "saved_session_page" -> parseSessionPageReply(fields, type, offline)
+            "controller_list" -> parseControllerListReply(fields)
+            "session_list" -> parseSessionListReply(fields)
+            "selection_list" -> parseSelectionListReply(fields)
+            "action_excluded" -> parseActionExcludedReply(fields)
+            "action_history" -> parseActionHistoryReply(fields)
+            "action_history_page" -> parseActionHistoryPageReply(fields)
             else -> throw UnsupportedReply()
         }
     } catch (_: UnsupportedReply) {
@@ -819,6 +528,355 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
     } catch (_: IllegalStateException) {
         PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED)
     }
+}
+
+private fun parseNotificationCheckReply(fields: Map<String, Any>): PhoneControlReply.NotificationCheck {
+    fields.wireKeys("v", "type", "request_id", "cleared")
+    val cleared = mutableMapOf<WakeReference, PhoneControlTarget>()
+    val references = mutableSetOf<String>()
+    for (raw in fields.wireArray("cleared")) {
+        val row = requireNotNull(raw).wireObject()
+        row.wireKeys("generation", "reference", "controller_id", "subject_id")
+        fun id(name: String) = row.wireHex(name, 16).also { require(it != "00".repeat(16)) }
+        val wake = WakeReference(row.wireNumber("generation"), id("reference"))
+        require(wake.generation > 0 && references.add(wake.reference))
+        cleared[wake] = PhoneControlTarget(id("controller_id"), id("subject_id"))
+    }
+    return PhoneControlReply.NotificationCheck(fields.wireHex("request_id", 16), cleared)
+}
+
+private fun parseNotificationTargetReply(fields: Map<String, Any>): PhoneControlReply.NotificationTarget {
+    fields.wireKeys("v", "type", "request_id", "controller_id", "subject_id")
+    val target = PhoneControlTarget(fields.wireHex("controller_id", 16), fields.wireHex("subject_id", 16))
+    require(target.controllerId != "00".repeat(16) && target.subjectId != "00".repeat(16))
+    return PhoneControlReply.NotificationTarget(fields.wireHex("request_id", 16), target)
+}
+
+private fun parseVoiceHistoryReply(fields: Map<String, Any>): PhoneControlReply.VoiceHistory {
+    fields.wireKeys("v", "type", "operation_id", "records", "next_after")
+    val rows = fields.wireArray("records").map { item ->
+        val row = requireNotNull(item).wireObject()
+        row.wireKeys("id", "controller", "subject", "project", "agent", "has_result", "state", "failure")
+        val id = row.wireString("id").also { phoneControlUuidBytes(it) }
+        val target = PhoneControlTarget(row.wireHex("controller", 16), row.wireHex("subject", 16))
+        require(target.controllerId != "00".repeat(16) && target.subjectId != "00".repeat(16))
+        val state = row.wireString("state")
+        require(state in setOf("pending", "running", "retrying", "completed", "failed", "cancelled"))
+        val failure = row.wireString("failure", 1024)
+        require(failure.isEmpty() || state in setOf("failed", "retrying"))
+        PhoneVoiceRow(id, target, row.wireString("project", 512), row.wireString("agent", 512),
+            row.wireBoolean("has_result"), state, failure)
+    }
+    require(rows.zipWithNext().all { (left, right) -> left.id < right.id })
+    val next = fields.wireString("next_after")
+    if (next.isNotEmpty()) require(rows.lastOrNull()?.id == next)
+    return PhoneControlReply.VoiceHistory(fields.wireHex("operation_id", 16), rows, next)
+}
+
+private fun parseVoiceResultReply(fields: Map<String, Any>): PhoneControlReply.VoiceResult {
+    fields.wireKeys("v", "type", "operation_id", "id", "receiver", "controller", "subject",
+        "project", "agent", "draft", "revision", "offset", "next_offset", "total_bytes", "text")
+    val id = fields.wireString("id").also { phoneControlUuidBytes(it) }
+    val target = PhoneControlTarget(fields.wireHex("controller", 16), fields.wireHex("subject", 16))
+    require(target.controllerId != "00".repeat(16) && target.subjectId != "00".repeat(16))
+    val offset = fields.wireNumber("offset")
+    val next = fields.wireNumber("next_offset")
+    val total = fields.wireNumber("total_bytes")
+    require(offset in 0..64L * 1024 * 1024 && next in 0..64L * 1024 * 1024 && total in 1..64L * 1024 * 1024)
+    return PhoneControlReply.VoiceResult(fields.wireHex("operation_id", 16), id, fields.wireHex("receiver", 32), target,
+        fields.wireString("project", 512), fields.wireString("agent", 512),
+            fields.wireHex("draft", 32), fields.wireHex("revision", 32),
+        offset.toInt(), next.toInt(), total.toInt(), fields.wireString("text", 32 * 1024))
+}
+
+private fun parseErrorReply(fields: Map<String, Any>): PhoneControlReply.Failure {
+    fields.wireKeys("v", "type", "code")
+    val code = PhoneControlOutcome.entries.firstOrNull { it.name.lowercase() == fields.wireString("code") }
+        ?: throw UnsupportedReply()
+    return PhoneControlReply.Failure(code)
+}
+
+private fun parseEnrollmentOfferReply(fields: Map<String, Any>): PhoneControlReply.Offer {
+    fields.wireKeys("v", "type", "enrollment_id", "matching_code", "receiver_identity", "expires_at_ms")
+    val code = fields.wireString("matching_code")
+    require(code.length == 8 && code.all { it in '0'..'9' })
+    return PhoneControlReply.Offer(fields.wireHex("enrollment_id", 16), code,
+        fields.wireHex("receiver_identity", 32), fields.wireNumber("expires_at_ms"))
+}
+
+private fun parseEnrollmentEndedReply(fields: Map<String, Any>): PhoneControlReply.EndedOffer {
+    fields.wireKeys("v", "type", "enrollment_id", "reason")
+    val reason = requireNotNull(EnrollmentEnd.entries.singleOrNull { it.name.lowercase() == fields.wireString("reason") })
+    return PhoneControlReply.EndedOffer(fields.wireHex("enrollment_id", 16), reason)
+}
+
+private fun parseEnrollmentPendingReply(fields: Map<String, Any>): PhoneControlReply.Pending {
+    fields.wireKeys("v", "type", "enrollment_id", "matching_code", "enrolled_key_hash", "read_key_hash")
+    val code = fields.wireString("matching_code")
+    require(code.length == 8 && code.all { it in '0'..'9' })
+    val act = fields.wireHex("enrolled_key_hash", 32)
+    val read = fields.wireHex("read_key_hash", 32)
+    require(act != read)
+    return PhoneControlReply.Pending(fields.wireHex("enrollment_id", 16), code, act, read)
+}
+
+private fun parseEnrollmentGrantedReply(fields: Map<String, Any>): PhoneControlReply.Granted {
+    fields.wireKeys("v", "type", "enrollment_id", "grant_id", "grant_revision",
+        "enrolled_key_hash", "receiver_identity", "read_key_hash")
+    val revision = fields.wireNumber("grant_revision")
+    require(revision > 0)
+    val keyHash = fields.wireHex("enrolled_key_hash", 32)
+    val readKeyHash = fields.wireHex("read_key_hash", 32)
+    require(keyHash != readKeyHash)
+    return PhoneControlReply.Granted(fields.wireHex("enrollment_id", 16), fields.wireHex("grant_id", 16), revision,
+        keyHash, fields.wireHex("receiver_identity", 32), readKeyHash)
+}
+
+private fun parseChallengeReply(fields: Map<String, Any>): PhoneControlReply.Challenge {
+    fields.wireKeys("v", "type", "grant_id", "grant_revision", "receiver_identity",
+        "challenge_id", "challenge", "expires_at_ms")
+    val revision = fields.wireNumber("grant_revision")
+    require(revision > 0)
+    return PhoneControlReply.Challenge(fields.wireHex("grant_id", 16), revision, fields.wireHex("receiver_identity", 32),
+        fields.wireHex("challenge_id", 16), fields.wireHex("challenge", 32), fields.wireNumber("expires_at_ms"))
+}
+
+private fun parseUnlockedReply(fields: Map<String, Any>): PhoneControlReply.Unlocked {
+    val required = setOf("v", "type", "grant_id", "grant_revision", "period_id",
+        "idle_expires_at_ms", "absolute_expires_at_ms")
+    require(fields.keys == required || fields.keys == required + "send_supported")
+    val sendSupported = if ("send_supported" in fields) fields.wireBoolean("send_supported") else null
+    val revision = fields.wireNumber("grant_revision")
+    require(revision > 0)
+    val idle = fields.wireNumber("idle_expires_at_ms")
+    val absolute = fields.wireNumber("absolute_expires_at_ms")
+    require(idle <= absolute)
+    return PhoneControlReply.Unlocked(fields.wireHex("grant_id", 16), revision,
+        fields.wireHex("period_id", 16), idle, absolute, sendSupported)
+}
+
+private fun parseEndedReply(fields: Map<String, Any>): PhoneControlReply.Ended {
+    fields.wireKeys("v", "type", "period_id")
+    return PhoneControlReply.Ended(fields.wireHex("period_id", 16))
+}
+
+private fun parseSessionSettingsReply(fields: Map<String, Any>): PhoneControlReply.SessionSettings {
+    val required = setOf("v", "type", "controller_id", "subject_id", "operation_id", "revision", "options")
+    require(fields.keys == required || fields.keys == required + "turn")
+    val revision = fields.wireNumber("revision")
+    require(revision > 0)
+    val options = fields.wireArray("options").map { item ->
+        val option = requireNotNull(item).wireObject()
+        option.wireKeys("category", "name", "choices", "selected")
+        val name = option.wireString("name", 256)
+        fun validLabel(value: String) = value.isNotEmpty() && validWireString(value, 256) &&
+            value.none { it.code < 32 || it.code == 127 }
+        val choices = option.wireArray("choices").map {
+            (it as? String ?: throw IllegalArgumentException("invalid choice")).also { label -> require(validLabel(label)) }
+        }
+        val selected = option.wireNumber("selected")
+        require(validLabel(name) && choices.size in 1..50 && choices.distinct().size == choices.size &&
+            selected in 1..choices.size.toLong())
+        PhoneSettingChoice(option.wireString("category"), name, choices, selected.toInt())
+    }
+    val ranks = options.map { listOf("model", "thought_level", "mode").indexOf(it.category) }
+    require(options.size <= 3 && ranks.all { it >= 0 } && ranks.zipWithNext().all { (a, b) -> a < b })
+    val turn = if ("turn" in fields) {
+        val value = requireNotNull(fields["turn"]).wireObject()
+        value.wireKeys("id", "settings")
+        val id = value.wireHex("id", 16)
+        require(id != "00".repeat(16))
+        PhoneTurnSettings(id, parseSessionSettings(requireNotNull(value["settings"])))
+    } else null
+    return PhoneControlReply.SessionSettings(fields.wireHex("controller_id", 16), fields.wireHex("subject_id", 16),
+        fields.wireHex("operation_id", 16), revision, options, turn)
+}
+
+private fun parseAnswerSeenReply(fields: Map<String, Any>): PhoneControlReply.AnswerSeen {
+    fields.wireKeys("v", "type", "controller_id", "subject_id", "operation_id", "turn_id", "revision")
+    fun id(name: String) = fields.wireHex(name, 16).also { require(it != "00".repeat(16)) }
+    return PhoneControlReply.AnswerSeen(id("controller_id"), id("subject_id"), id("operation_id"),
+        id("turn_id"), fields.wireNumber("revision").also { require(it > 0) })
+}
+
+private fun parseSessionPageReply(fields: Map<String, Any>, type: String, offline: Boolean): PhoneControlReply.SessionPage {
+    require(offline || type == "session_page")
+    val legacy = offline && type == "session_page"
+    val required = setOf("v", "type", "controller_id", "subject_id", "operation_id", "revision",
+        "status", "entries", "next_before", "complete", "source")
+    val optional = if (legacy) emptySet() else if (offline) setOf("exchange_user")
+        else setOf("exchange_user", "operate_sessions", "settings", "project_path", "context", "limits",
+            "current_permission", "current_interactions", "queue", "stop_turn_id", "unread_turn_id", "answer_seq",
+            "failure", "failure_resets_at")
+    require(fields.keys.containsAll(required) && optional.containsAll(fields.keys - required))
+    val unread = if ("unread_turn_id" in fields) fields.wireHex("unread_turn_id", 16).also {
+        require(it != "00".repeat(16))
+    } else null
+    val failure = if ("failure" in fields) fields.wireString("failure").also {
+        require(it in setOf("error", "usage_limit", "warning"))
+    } else null
+    val failureResetsAt = fields["failure_resets_at"]?.let {
+        fields.wireNumber("failure_resets_at").also(::requireValidFailureReset)
+    }
+    require(failureResetsAt == null || failure == "usage_limit")
+    val answer = if ("answer_seq" in fields) fields.wireNumber("answer_seq") else null
+    val settings = if ("settings" in fields) {
+        parseSessionSettings(requireNotNull(fields["settings"]))
+    } else PhoneSessionSettings()
+    val revision = fields.wireNumber("revision")
+    require(revision > 0)
+    val status = fields.wireString("status")
+    if (status !in setOf("starting", "ready", "admitting", "configuring", "preparing", "prompting",
+        "running", "waiting_permission", "cancelling", "disposing", "error")) throw UnsupportedReply()
+    val stopTurnId = if ("stop_turn_id" in fields) fields.wireHex("stop_turn_id", 16).also {
+        require(it != "00".repeat(16) && status in setOf("admitting", "preparing",
+            "prompting", "running", "waiting_permission", "cancelling"))
+    } else null
+    val permission = if ("current_permission" in fields) {
+        require(status == "waiting_permission")
+        parsePermission(requireNotNull(fields["current_permission"]).wireObject())
+    } else null
+    val projectPath = fields["project_path"]?.let {
+        fields.wireString("project_path").also { require(it.startsWith("/") && it.toByteArray().size > 512) }
+    }
+    val context = fields["context"]?.let(::parseContext)
+    val limits = if (offline) null else parseLimits(requireNotNull(fields["limits"]))
+    val entries = fields.wireArray("entries").map { parseEntry(requireNotNull(it)) }
+    require(entries.zipWithNext().all { (left, right) -> left.seq < right.seq })
+    val currentInteractions = if ("current_interactions" in fields) {
+        val value = requireNotNull(fields["current_interactions"]).wireObject()
+        value.wireKeys("entries", "incomplete")
+        val current = value.wireArray("entries").map { parseEntry(requireNotNull(it)) }
+        val incomplete = value.wireBoolean("incomplete")
+        require(current.all { it is PhoneControlEntry.Question || it is PhoneControlEntry.Plan })
+        require(current.zipWithNext().all { (left, right) -> left.seq < right.seq })
+        require(incomplete || current.isNotEmpty() && current.none { it.truncated })
+        require(current.all { item -> entries.firstOrNull { it.seq == item.seq }?.let { it == item } != false })
+        PhoneCurrentInteractions(current, incomplete)
+    } else null
+    val nextBefore = fields.wireNumber("next_before")
+    require(nextBefore == 0L || entries.isEmpty() || nextBefore <= entries.first().seq)
+    val source = requireNotNull(fields["source"]).wireObject()
+    source.wireKeys("replay", "archive", "redaction", "missing", "truncated")
+    val replay = source.wireString("replay")
+    val archive = source.wireString("archive")
+    val redaction = source.wireString("redaction")
+    if (replay !in setOf("unverified", "not_applicable") || archive != "unavailable" ||
+        redaction !in setOf("present", "unknown")) throw UnsupportedReply()
+    val details = PhoneHistorySource(replay, archive, redaction,
+        source.wireBoolean("missing"), source.wireBoolean("truncated"))
+    val prompt = fields["exchange_user"]?.let { parseEntry(it) }
+    require(prompt == null || prompt is PhoneControlEntry.Message && prompt.role == "user" &&
+        prompt.seq < nextBefore && entries.size < 50 &&
+        entries.none { it is PhoneControlEntry.Message && it.role == "user" })
+    require(!legacy || entries.none { it is PhoneControlEntry.Thinking })
+    require(details.truncated || prompt?.truncated != true && entries.none { it.truncated })
+    require(nextBefore == 0L || details.missing || entries.firstOrNull()?.seq == nextBefore)
+    val complete = fields.wireBoolean("complete")
+    require(!complete || replay == "not_applicable" && redaction == "unknown" && !details.missing && !details.truncated)
+    require(!complete || permission?.incomplete != true)
+    require(!complete || currentInteractions?.incomplete != true)
+    val queue = fields["queue"]?.let { parseQueue(it) }
+    require(!complete || queue == null || (queue.entries.none { it.truncated } &&
+        queue.active?.entry?.truncated != true && queue.replacement?.entry?.truncated != true))
+    return PhoneControlReply.SessionPage(fields.wireHex("controller_id", 16), fields.wireHex("subject_id", 16),
+        fields.wireHex("operation_id", 16), revision,
+        status, entries, nextBefore, complete, details, settings, permission, currentInteractions,
+        queue, stopTurnId, "operate_sessions" in fields && fields.wireBoolean("operate_sessions"),
+        unread, answer, failure, failureResetsAt, prompt, context, limits, projectPath).also {
+            require(answer == null || it.hasIntactAnswer())
+        }
+}
+
+private fun parseControllerListReply(fields: Map<String, Any>): PhoneControlReply.ControllerList {
+    fields.wireKeys("v", "type", "operation_id", "controllers", "next_after", "editor_state", "roster_stamp")
+    val state = PhoneEditorState.entries.firstOrNull { it.name.lowercase() == fields.wireString("editor_state") }
+        ?: throw UnsupportedReply()
+    val stamp = fields.wireHex("roster_stamp", 16).also { require(it != "00".repeat(16)) }
+    val controllers = fields.wireArray("controllers").map { item ->
+        (item as? String ?: throw IllegalArgumentException("invalid controller")).also {
+            phoneControlHex(it, 16)
+            require(it != "00".repeat(16))
+        }
+    }
+    require((state == PhoneEditorState.RUNNING) == controllers.isNotEmpty())
+    require(controllers.zipWithNext().all { (left, right) -> left < right })
+    val next = fields.wireString("next_after")
+    if (next.isNotEmpty()) {
+        phoneControlHex(next, 16)
+        require(controllers.lastOrNull() == next)
+    }
+    return PhoneControlReply.ControllerList(fields.wireHex("operation_id", 16), controllers, next, state, stamp)
+}
+
+private fun parseSessionListReply(fields: Map<String, Any>): PhoneControlReply.SessionList {
+    fields.wireKeys("v", "type", "controller_id", "operation_id", "sessions", "next_after",
+        "list_revision", "unchecked", "hidden_count", "operate_sessions")
+    val controller = fields.wireHex("controller_id", 16)
+    require(controller != "00".repeat(16))
+    val revision = fields.wireNumber("list_revision").also { require(it > 0) }
+    val sessions = fields.wireArray("sessions").map { parseSessionSummary(requireNotNull(it).wireObject()) }
+    require(sessions.zipWithNext().all { (left, right) -> left.subjectId < right.subjectId })
+    val next = fields.wireString("next_after")
+    if (next.isNotEmpty()) {
+        phoneControlHex(next, 16)
+        require(sessions.lastOrNull()?.subjectId == next)
+    }
+    val hidden = fields.wireNumber("hidden_count").also { require(it in 0..65535) }
+    return PhoneControlReply.SessionList(controller, fields.wireHex("operation_id", 16), sessions, next, revision,
+        fields.wireBoolean("unchecked"), hidden.toInt(), fields.wireBoolean("operate_sessions"))
+}
+
+private fun parseSelectionListReply(fields: Map<String, Any>): PhoneControlReply.SelectionList {
+    fields.wireKeys("v", "type", "controller_id", "operation_id", "agents", "projects", "next_after", "operate_sessions")
+    val controller = fields.wireHex("controller_id", 16)
+    require(controller != "00".repeat(16))
+    val agents = fields.wireArray("agents").map { item ->
+        (item as? String ?: throw IllegalArgumentException("invalid agent")).also {
+            require(it.isNotEmpty() && validWireString(it, 512))
+        }
+    }
+    require(agents.size <= 50 && agents.toSet().size == agents.size)
+    val projects = fields.wireArray("projects").map { item ->
+        val row = requireNotNull(item).wireObject()
+        row.wireKeys("id", "path")
+        val id = row.wireHex("id", 16)
+        val path = row.wireString("path", 512)
+        require(id != "00".repeat(16) && path.startsWith("/"))
+        PhoneSelectionProject(id, path)
+    }
+    require(projects.size <= 50 && projects.zipWithNext().all { (left, right) -> left.id < right.id })
+    val next = fields.wireString("next_after")
+    if (next.isNotEmpty()) {
+        phoneControlHex(next, 16)
+        require(projects.lastOrNull()?.id == next)
+    }
+    return PhoneControlReply.SelectionList(controller, fields.wireHex("operation_id", 16), agents, projects, next,
+        fields.wireBoolean("operate_sessions"))
+}
+
+private fun parseActionExcludedReply(fields: Map<String, Any>): PhoneControlReply.ActionExcluded {
+    fields.wireKeys("v", "type", "request_id", "operation_id", "receiver_identity", "at_ms", "evidence")
+    return PhoneControlReply.ActionExcluded(fields.wireHex("request_id", 16), fields.wireHex("operation_id", 16),
+        fields.wireHex("receiver_identity", 32), fields.wireNumber("at_ms"), fields.wireHex("evidence", 32))
+}
+
+private fun parseActionHistoryReply(fields: Map<String, Any>): PhoneControlReply.ActionHistory {
+    fields.wireKeys("v", "type", "request_id", "record")
+    return PhoneControlReply.ActionHistory(fields.wireHex("request_id", 16),
+        parseActionRecord(requireNotNull(fields["record"])))
+}
+
+private fun parseActionHistoryPageReply(fields: Map<String, Any>): PhoneControlReply.ActionHistoryPage {
+    fields.wireKeys("v", "type", "request_id", "records", "next_after")
+    val records = fields.wireArray("records").map { parseActionRecord(requireNotNull(it)) }
+    require(records.zipWithNext().all { (left, right) -> left.operationId < right.operationId })
+    val next = fields.wireString("next_after")
+    if (next.isNotEmpty()) {
+        phoneControlHex(next, 16)
+        require(records.isNotEmpty() && next == records.last().operationId)
+    }
+    return PhoneControlReply.ActionHistoryPage(fields.wireHex("request_id", 16), records, next)
 }
 
 private fun validWireString(value: String, maxBytes: Int): Boolean {
