@@ -2237,7 +2237,7 @@ async fn send_scenarios(scenarios: &[&str]) {
             .await;
             assert!(
                 matches!(next, Ok(Ok(0))),
-                "a replaced project must never receive a gate: {line}"
+                "{scenario}: a replaced project must never receive a gate: {line}"
             );
             server_task.abort();
             continue;
@@ -2271,7 +2271,7 @@ async fn send_scenarios(scenarios: &[&str]) {
             .await;
             assert!(
                 matches!(next, Ok(Ok(0))),
-                "revocation must close the pending gate: {line}"
+                "{scenario}: revocation must close the pending gate: {line}"
             );
             server_task.abort();
             continue;
