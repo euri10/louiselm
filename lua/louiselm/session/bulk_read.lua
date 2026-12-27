@@ -17,7 +17,7 @@ local M = { key = "io.github.euri10.louiselm.bulkRead" }
 ---@field failed table<string,boolean> Turn-local digests only.
 ---@field answered? string Digest awaiting the adapter's source recheck.
 
----Only dedicated main Sessions on the advertised v1 contract qualify.
+---Only dedicated main Sessions on the advertised v4 contract qualify.
 ---@param session louiselm.session.Session
 ---@return boolean supported
 function M.supported(session)
