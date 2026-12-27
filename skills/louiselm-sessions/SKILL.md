@@ -248,8 +248,12 @@ approval, inspect the ID and follow `review.coordinator_watch` in the same turn
 to continue through the decision. Use `watch` for progress updates too.
 
 Allow for tool startup. The default wait budget is 60 seconds. Use
-`--unlimited` only for explicitly requested unlimited supervision. Each RPC
-remains bounded. On `unknown`, inspect the original IDs. Wait again only for
+`--unlimited` only for explicitly requested unlimited supervision. Each
+inspection has five seconds. A finite wait stops if the editor is busy.
+`--unlimited` quietly retries inspections for unreported IDs until the editor
+answers. Any reply restarts the ten-minute limit on silence. After ten minutes
+without a reply, or immediately if the editor disappears, the remaining IDs
+report `unknown`. On `unknown`, inspect the original IDs. Wait again only for
 unresolved work within the agreed budget. Expiry leaves children unchanged.
 Use `--result` on wait or inspect only when needed for private `result.text`
 (up to the last 8192 bytes) and `result.truncated`. Cross-check progress against

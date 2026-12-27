@@ -377,7 +377,16 @@ through a pending approval in the same coordinator turn.
 
 Check each line for the phase, available Session and turn IDs, admission,
 delivery, stop reason and error. Unknown IDs report `outcome=unknown`.
-On deadline, stalled RPC or editor loss, each remaining ID reports uncertainty.
+
+Each inspection has a five-second limit. A finite wait stops at the first
+stalled inspection or when its overall budget expires. With `--unlimited`,
+a busy editor triggers another read of the outstanding IDs. Already printed
+IDs stay out of subsequent requests. Any reply, even for an operation still
+running, restarts the ten-minute limit on silence.
+
+After ten minutes without a reply under `--unlimited`, or immediately on
+connection failure in either mode, each outstanding ID reports
+`outcome=unknown`. The same applies when a finite wait expires.
 Inspect the original IDs before proceeding. Waiting never starts, retries
 or cancels work. Failed, timed-out or unknown operations cause a nonzero exit.
 Blocked and cancelled operations can exit zero.
@@ -707,7 +716,7 @@ restore it. Keep the original operation and editor for this assignment.
 | Results/errors | Assistant tail at most 8192 bytes; error at most 1024 bytes |
 | Child deadline | `timeout_ms` covers creation through initial-turn completion; default 300000, maximum 3600000; `false` explicitly means no deadline; expiry disposes a still-owned child |
 | Local watch | Default/maximum 60000 ms per call; expiration does not cancel the child |
-| Local wait | Default 60000 ms for all IDs together. Choose `--timeout-ms N` (1–2147483647) or explicit `--unlimited`. A separate five-second watchdog still bounds each inspection. |
+| Local wait | Default 60000 ms for all IDs together. Choose `--timeout-ms N` (1–2147483647) or explicit `--unlimited`. Each inspection has five seconds. Only `--unlimited` retries busy reads, for up to ten minutes without a reply. |
 | CLI transport | JSON file/stdin at most 1 MiB; ordinary RPC calls have a 5-second client deadline; batch dispatch waiting is at most 60 seconds plus a 5-second reporting grace |
 
 For an explicitly unlimited task, set `"timeout_ms": false`. No operation timer

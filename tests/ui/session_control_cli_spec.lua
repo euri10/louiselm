@@ -25,7 +25,7 @@ local function server(source, teardown)
   return child, directory
 end
 
-local function run(directory, arguments, input, socket)
+local function run(directory, arguments, input, socket, timeout)
   local command = { root .. "/scripts/session-control" }
   nvim.list_extend(command, arguments)
   return nvim
@@ -35,7 +35,7 @@ local function run(directory, arguments, input, socket)
       stdin = input,
       env = { NVIM = socket or directory .. "/editor.sock" },
     })
-    :wait(8000)
+    :wait(timeout or 8000)
 end
 
 local function records(result)
@@ -1510,17 +1510,47 @@ return M
   end
 end
 
-T["unlimited wait still bounds stalled inspections and accounts for missing replies"] = function()
-  local child, directory = server([[
-local M = { actions = {} }
+local stall_once = [[
+local M = { requests = {} }
 function M.session_control(r)
-  table.insert(M.actions, r.action)
-  if r.id == "stalled" then vim.uv.sleep(6500) end
-  return { id = r.id, phase = "completed" }
+  table.insert(M.requests, r)
+  if r.id == "gone" then return nil, "unknown operation" end
+  if r.id == "stalled" and #M.requests == 2 then vim.uv.sleep(6500) end
+  return { id = r.id, phase = "completed", result = r.result and { text = "answer" } or nil }
 end
 return M
-]])
-  local result = run(directory, { "wait", "done", "stalled", "other", "--unlimited" })
+]]
+
+T["unlimited wait retries only outstanding inspections after a busy editor recovers"] = function()
+  local child, directory = server(stall_once)
+  local result = run(directory, { "wait", "done", "stalled", "other", "--unlimited" }, nil, nil, 15000)
+  MiniTest.expect.equality(records(result), {
+    { id = "done", phase = "completed" },
+    { id = "stalled", phase = "completed" },
+    { id = "other", phase = "completed" },
+  })
+  MiniTest.expect.equality(result.code, 0)
+  MiniTest.expect.equality(child.lua_get("require('louiselm').requests"), {
+    { action = "inspect", id = "done" },
+    { action = "inspect", id = "stalled" },
+    { action = "inspect", id = "stalled" },
+    { action = "inspect", id = "other" },
+  })
+end
+
+T["unlimited wait keeps an earlier error and requested results across a retry"] = function()
+  local _, directory = server(stall_once)
+  local result = run(directory, { "wait", "gone", "stalled", "--result", "--unlimited" }, nil, nil, 15000)
+  MiniTest.expect.equality(records(result), {
+    { id = "gone", outcome = "unknown", error = "unknown operation" },
+    { id = "stalled", phase = "completed", result = { text = "answer" } },
+  })
+  MiniTest.expect.equality(result.code, 1)
+end
+
+T["finite wait still bounds stalled inspections and accounts for missing replies"] = function()
+  local child, directory = server(stall_once)
+  local result = run(directory, { "wait", "done", "stalled", "other" })
   MiniTest.expect.equality(result.code, 1)
   local rows = records(result)
   MiniTest.expect.equality(#rows, 3)
@@ -1530,20 +1560,52 @@ return M
     MiniTest.expect.equality({ row.id, row.outcome }, { id, "unknown" })
     assert(row.error:find("busy", 1, true))
   end
-  MiniTest.expect.equality(child.lua_get("require('louiselm').actions"), { "inspect", "inspect" })
+  MiniTest.expect.equality(child.lua_get("require('louiselm').requests"), {
+    { action = "inspect", id = "done" },
+    { action = "inspect", id = "stalled" },
+  })
+end
+
+-- Exercise the real ten-minute limit without adding ten minutes to every suite.
+if nvim.env.LOUISELM_TEST_WAIT_SILENCE == "1" then
+  T["unlimited wait bounds continuous silence from the last quiet reply"] = function()
+    local _, directory = server([[
+local calls = 0
+return { session_control = function(r)
+  assert(r.action == "inspect")
+  calls = calls + 1
+  if calls == 1 then vim.uv.sleep(6500) end
+  if calls == 3 then vim.uv.sleep(610000) end
+  return { id = r.id, phase = "running" }
+end }
+]])
+    local start = nvim.uv.hrtime()
+    local result = run(directory, { "wait", "a", "b", "--unlimited" }, nil, nil, 625000)
+    local elapsed = (nvim.uv.hrtime() - start) / 1e9
+    MiniTest.expect.equality(result.code, 1)
+    assert(elapsed >= 606 and elapsed < 616, tostring(elapsed))
+    local rows = records(result)
+    MiniTest.expect.equality(#rows, 2)
+    for i, id in ipairs({ "a", "b" }) do
+      MiniTest.expect.equality({ rows[i].id, rows[i].outcome }, { id, "unknown" })
+      assert(rows[i].error:find("busy", 1, true))
+    end
+  end
 end
 
 T["wait accounts for every ID when the editor vanishes"] = function()
   local _, directory = server(stub)
-  local result = run(directory, { "wait", "a", "b" }, nil, directory .. "/missing.sock")
-  MiniTest.expect.equality(result.code, 1)
-  local rows = records(result)
-  MiniTest.expect.equality(#rows, 2)
-  for i, id in ipairs({ "a", "b" }) do
-    MiniTest.expect.equality(
-      rows[i],
-      { id = id, outcome = "unknown", error = "could not connect to the editor in NVIM" }
-    )
+  for _, args in ipairs({ { "wait", "a", "b" }, { "wait", "a", "b", "--unlimited" } }) do
+    local result = run(directory, args, nil, directory .. "/missing.sock")
+    MiniTest.expect.equality(result.code, 1)
+    local rows = records(result)
+    MiniTest.expect.equality(#rows, 2)
+    for i, id in ipairs({ "a", "b" }) do
+      MiniTest.expect.equality(
+        rows[i],
+        { id = id, outcome = "unknown", error = "could not connect to the editor in NVIM" }
+      )
+    end
   end
 end
 

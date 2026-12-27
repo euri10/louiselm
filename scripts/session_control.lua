@@ -6,6 +6,7 @@ local MAX_INPUT = 1024 * 1024
 -- a definite worker answer is never cut off by an equal outer deadline.
 local REPORT_GRACE_MS = 5000
 local RPC_TIMEOUT_MS = 5000
+local MAX_SILENCE_MS = 10 * 60 * 1000
 local BUSY = "editor did not answer in time; its main loop is busy (an open prompt or long command blocks it)"
 local RESEND = "inspect this original ID, or resend the identical request, which never launches twice"
 local USAGE =
@@ -213,6 +214,10 @@ local function now_ms()
   return nvim.uv.hrtime() / 1000000
 end
 
+local function wait_failed(row)
+  return row.error ~= nil or row.phase == "failed" or row.phase == "timed_out"
+end
+
 if socket == nil or socket == "" then
   fail("NVIM must name the hosting editor's RPC socket")
 end
@@ -233,17 +238,13 @@ if not rpc_worker then
     "--",
     "--rpc-worker",
   }
-  nvim.list_extend(command, is_file and { action, "-" } or arguments)
-  if is_batch then
-    nvim.list_extend(command, { "--timeout-ms", tostring(watch_timeout) })
-  end
   local partial, output_error, emitted = "", nil, false
   local worker_failure ---@type string?
   local received_ids = {}
   local last_reply = now_ms()
   local deadline = wait_timeout and last_reply + wait_timeout
-  local finished = false
-  local process = nvim.system(command, {
+  local failed = false
+  local options = {
     stdin = is_file and nvim.json.encode(request) or nil,
     -- vim.system otherwise replaces NVIM with this client's own address.
     env = { NVIM = socket },
@@ -268,6 +269,7 @@ if not rpc_worker then
             if decoded and type(record) == "table" and type(record.id) == "string" then
               received_ids[record.id] = true
               last_reply = now_ms()
+              failed = failed or wait_failed(record)
             elseif decoded and type(record) == "table" and type(record.error) == "string" then
               -- Every editor reply carries an ID, so an ID-less error precedes contact.
               worker_failure = record.error
@@ -287,38 +289,71 @@ if not rpc_worker then
       end
     end,
     stderr = false,
-  }, function()
-    finished = true
-  end)
+  }
   if wait_ids then
-    -- Bound each silent interval independently, even without an overall deadline.
-    while not finished do
-      local remaining = math.ceil(math.min(last_reply + RPC_TIMEOUT_MS, deadline or math.huge) - now_ms())
-      if remaining <= 0 then
-        break
+    local function inspect_pending(ids)
+      local cmd = nvim.list_slice(command)
+      cmd[#cmd + 1] = "wait"
+      nvim.list_extend(cmd, ids)
+      if wait_result then
+        cmd[#cmd + 1] = "--result"
       end
-      local _, reason = nvim.wait(remaining, function()
-        return finished
+      -- A new reader gets a fresh request deadline. Only an editor reply
+      -- (including a quiet one) resets the silence limit.
+      local started, finished = now_ms(), false
+      local process = nvim.system(cmd, options, function()
+        finished = true
       end)
-      if reason == -2 then
-        worker_failure = "wait interrupted; child unchanged"
-        break
+      while not finished do
+        local request_limit = math.max(started, last_reply) + RPC_TIMEOUT_MS
+        local remaining = math.ceil(math.min(request_limit, deadline or last_reply + MAX_SILENCE_MS) - now_ms())
+        if remaining <= 0 then
+          break
+        end
+        local _, reason = nvim.wait(remaining, function()
+          return finished
+        end)
+        if reason == -2 then
+          worker_failure = "wait interrupted; child unchanged"
+          break
+        end
       end
+      return process:wait(0).code
     end
+
+    local pending = wait_ids
+    local code
+    repeat
+      partial = ""
+      code = inspect_pending(pending)
+      local missing = {}
+      for _, id in ipairs(pending) do
+        if not received_ids[id] then
+          missing[#missing + 1] = id
+        end
+      end
+      pending = missing
+    until code ~= 124
+      or deadline
+      or worker_failure
+      or output_error
+      or #pending == 0
+      or now_ms() >= last_reply + MAX_SILENCE_MS
+
     local reason = worker_failure or "wait worker ended without a response"
-    if not finished and not worker_failure then
+    if code == 124 and not worker_failure then
       reason = deadline and now_ms() >= deadline and "wait deadline reached; child unchanged" or BUSY
     end
-    local result = process:wait(0)
-    local missing = false
-    for _, id in ipairs(wait_ids) do
-      if not received_ids[id] then
-        missing = true
-        emit({ id = id, outcome = "unknown", error = reason })
-      end
+    for _, id in ipairs(pending) do
+      emit({ id = id, outcome = "unknown", error = reason })
     end
-    os.exit((missing or output_error ~= nil or partial ~= "" or result.code ~= 0) and 1 or 0)
+    os.exit((failed or #pending > 0 or output_error ~= nil or partial ~= "" or code ~= 0) and 1 or 0)
   end
+  nvim.list_extend(command, is_file and { action, "-" } or arguments)
+  if is_batch then
+    nvim.list_extend(command, { "--timeout-ms", tostring(watch_timeout) })
+  end
+  local process = nvim.system(command, options)
   local result = process:wait(
     comparison and 15000 + REPORT_GRACE_MS
       or action == "watch" and watch_timeout
@@ -474,7 +509,7 @@ if wait_ids then
       local row = wait_row(id)
       if row then
         emit(row)
-        failed = failed or row.error ~= nil or row.phase == "failed" or row.phase == "timed_out"
+        failed = failed or wait_failed(row)
       else
         active[#active + 1] = id
         -- A closed supervisor pipe also ends an unlimited wait.
