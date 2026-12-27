@@ -5529,12 +5529,26 @@ class PhoneControlActivityTest {
 
         openWorkspaceTool("Saved")
         repeat(5) { drainBackground() }
-        val row = activity.savedRows("Drafts").single { it.contentDescription.contains(text) }
-        assertFalse(row.performLongClick())
-        row.performClick()
-        repeat(4) { drainBackground() }
+        fun row() = activity.savedRows("Drafts").single { it.contentDescription.contains(text) }
         // A competing transfer owns the same editor until it has reserved or rolled back.
         val id = store.id(original.source)
+        (activity.application as CaptureApplication).withDrafts(listOf(id)) {
+            val delete = row().createAccessibilityNodeInfo().actionList.single { it.label == "Delete" }
+            assertTrue(row().performAccessibilityAction(delete.id, null))
+            val warning = ShadowAlertDialog.getLatestAlertDialog()
+            assertTrue(shadowOf(warning).message.contains("Send stays locked"))
+            warning.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            runBackground(removals)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(visibleText(activity.getString(R.string.saved_failed)))
+            assertEquals(1, store.list(key).submissions.size)
+            assertTrue(store.list(key).blockedSends.isEmpty())
+            PhoneControlResult.Value(Unit)
+        }
+        repeat(5) { drainBackground() }
+        row().performClick()
+        repeat(4) { drainBackground() }
         (activity.application as CaptureApplication).withDrafts(listOf(id)) {
             shownButtonText("Remove saved copy").performClick()
             ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
