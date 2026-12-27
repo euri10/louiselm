@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Run with the Android build and Robolectric SDKs already cached.
+set -euo pipefail
+cd "$(dirname "$0")/../../android"
+output="$HOME/.cache/louiselm-showcase/phone"
+lock="$HOME/.cache/louiselm-fvihx/gradle.lock"
+gradle_home=${GRADLE_USER_HOME:-$HOME/.gradle}
+# The wrapper can download Gradle before Gradle sees --offline.
+dist=$(sed -n 's|^distributionUrl=.*/\(gradle-.*\)\.zip$|\1|p' gradle/wrapper/gradle-wrapper.properties)
+if ! compgen -G "$gradle_home/wrapper/dists/$dist/*/$dist.zip.ok" >/dev/null; then
+    echo "Missing cached $dist. Cannot render offline." >&2
+    exit 1
+fi
+mkdir -p "$output" "$(dirname "$lock")"
+work=$(mktemp -d "$output/.render.XXXXXXXX")
+cleanup() {
+    local gate
+    if [[ -f "$work/gate" ]]; then
+        gate=$(cat "$work/gate")
+        if [[ "$gate" =~ ^run\.[[:alnum:]]{8}$ ]]; then
+            rm -rf -- ".gate-runs/$gate"
+        fi
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+mkdir "$work"/{home,cache,config,data,state,runtime,jars}
+chmod 700 "$work/runtime"
+ln -s "$HOME"/.m2/repository/org/robolectric/android-all-instrumented/*/*.jar "$work/jars/"
+cat > "$work/phone.gradle" <<'GRADLE'
+def props = gradle.startParameter.projectProperties
+def output = props.louiselmShowcase
+if (!output) return
+new File(output, 'gate').text = props.louiselmGateRun
+allprojects {
+    plugins.withId("com.android.application") {
+        android.sourceSets.test.kotlin.srcDir("src/test/showcase")
+    }
+    tasks.withType(Test).configureEach {
+        testLogging.exceptionFormat = 'full'
+        systemProperty 'robolectric.dependency.dir', System.getenv('ANDROID_JARS')
+        systemProperty 'louiselm.showcase', output
+    }
+}
+GRADLE
+
+env -i PATH="$PATH" LANG=C.UTF-8 TZ=UTC HOME="$work/home" \
+    XDG_CACHE_HOME="$work/cache" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" \
+    XDG_STATE_HOME="$work/state" XDG_RUNTIME_DIR="$work/runtime" \
+    GRADLE_USER_HOME="$gradle_home" ANDROID_JARS="$work/jars" \
+    JAVA_TOOL_OPTIONS="-Duser.home=$work/home -XX:ActiveProcessorCount=4" \
+    flock "$lock" ./gradle-gate --offline --build-cache --no-daemon --max-workers=4 \
+        -Pkotlin.compiler.execution.strategy=in-process -PlouiselmFirebase=false \
+        --init-script "$work/phone.gradle" -PlouiselmShowcase="$work" \
+        :app:testDebugUnitTest --tests dev.louiselm.capture.PhoneShowcaseTest
+for name in sessions permission result story; do
+    mv "$work/$name.png" "$output/$name.png"
+    echo "$output/$name.png"
+done
