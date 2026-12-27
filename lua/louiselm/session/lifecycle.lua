@@ -209,7 +209,7 @@ local nvim = vim
 ---@field queue_cancel fun(self: louiselm.session.Session, id: string, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
 ---@field queue_move fun(self: louiselm.session.Session, id: string, position: integer, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
 ---@field queue_replace fun(self: louiselm.session.Session, id: string, revision: integer, prompt: louiselm.session.Prompt, callback: fun(changed: boolean, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]): boolean, string?
----@field queue_continue fun(self: louiselm.session.Session, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
+---@field queue_continue fun(self: louiselm.session.Session, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string? Resume a reviewed queue. A held unsent instruction keeps its context and goes first. The callback confirms the queue change, not dispatch.
 ---@field queue_resolve_active fun(self: louiselm.session.Session, id: string, revision: integer, choice: "drop"|"resend", callback: fun(changed: boolean, error_message?: string)): boolean, string?
 ---@field queue_phone fun(self: louiselm.session.Session, request: table, revision: integer, gate: table, identity: table, callback: fun(changed: boolean, error_message?: string)): boolean, string? Apply a reviewed phone queue action through its registered gate.
 ---@field set_reader fun(self: louiselm.session.Session, enabled: boolean): boolean, string?
@@ -2948,7 +2948,7 @@ local function prepare_prompt(self, prompt, turn_id, provider, before_dispatch)
         end
       )
       if request_id == nil then
-        record_observation(self, "outcome", { outcome = "not_sent", peer_response = false })
+        -- A failed transport write cannot prove that the peer received nothing.
         fail(self, request_error or "ACP prompt request could not be sent")
         return
       end

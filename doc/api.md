@@ -417,7 +417,7 @@ string|table
 - `prompt_phone: fun(self: louiselm.session.Session, text: string, gate: table, callback?: fun(result: unknown, error?: string, peer_ended?: boolean), identity?: table):string?, string?` -- Admit phone text through the registered one-use gate.
 - `queue: (louiselm.session.Queue)?` -- Session-owned submitted instructions.
 - `queue_cancel: fun(self: louiselm.session.Session, id: string, revision: integer, callback: fun(changed: boolean, error_message?: string)):boolean, string?`
-- `queue_continue: fun(self: louiselm.session.Session, revision: integer, callback: fun(changed: boolean, error_message?: string)):boolean, string?`
+- `queue_continue: fun(self: louiselm.session.Session, revision: integer, callback: fun(changed: boolean, error_message?: string)):boolean, string?` -- Resume a reviewed queue. A held unsent instruction keeps its context and goes first. The callback confirms the queue change, not dispatch.
 - `queue_inspect: fun(self: louiselm.session.Session):louiselm.session.QueueState`
 - `queue_move: fun(self: louiselm.session.Session, id: string, position: integer, revision: integer, callback: fun(changed: boolean, error_message?: string)):boolean, string?`
 - `queue_pause_reason: string?` -- Pause retained if a queue identity could not yet be allocated.

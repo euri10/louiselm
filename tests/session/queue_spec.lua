@@ -85,6 +85,117 @@ local function change(start)
   return changed, failure
 end
 
+local function recording_mode(directory, mode)
+  nvim.fn.mkdir(directory, "p", 448)
+  assert(nvim.uv.fs_chmod(directory, mode))
+  MiniTest.expect.equality(assert(nvim.uv.fs_stat(directory)).mode % 512, mode)
+end
+
+local function held_entry(session, previous)
+  wait_for(function()
+    local queue = session:queue_inspect()
+    return queue.paused and not queue.pending and queue.active_status == "not_sent" and queue.active_turn_id ~= previous
+  end)
+  local queue = session:queue_inspect()
+  assert(queue.reason:find("0700", 1, true), queue.reason)
+  return queue
+end
+
+T["Continue retries only the frozen instruction after recording is repaired"] = function()
+  local directory = nvim.fn.tempname()
+  local _, session = fixture(directory, nil, "echo")
+  MiniTest.finally(function()
+    recording_mode(directory, 448)
+  end)
+  local dispatched = {}
+  session:on(function(event)
+    if event.type == "prompt_dispatched" then
+      dispatched[#dispatched + 1] = event.data
+    end
+  end)
+  local context = { label = "selection", text = "original selection" }
+  local prompt = { { type = "text", text = context.text }, { type = "text", text = "review this" } }
+  recording_mode(directory, 511)
+  assert(session:enqueue(prompt, function(id, err)
+    assert(id, err)
+  end, { workload = "review" }, "review this", { context }))
+  local held = held_entry(session)
+  MiniTest.expect.equality(held.active.contexts, { context })
+  MiniTest.expect.equality(#held.active.prompt, 2)
+  assert(change(function(callback)
+    return session:queue_continue(held.revision, callback)
+  end))
+  local again = held_entry(session, held.active_turn_id)
+  MiniTest.expect.equality(again.active, held.active)
+  MiniTest.expect.equality(dispatched, {})
+  recording_mode(directory, 448)
+  assert(change(function(callback)
+    return session:queue_continue(again.revision, callback)
+  end))
+  wait_for(function()
+    local queue = session:queue_inspect()
+    return queue.active == nil and not queue.pending
+  end)
+  MiniTest.expect.equality(#dispatched, 1)
+  MiniTest.expect.equality(dispatched[1].prompt, held.active.prompt)
+  MiniTest.expect.equality(dispatched[1].queue_entry, held.active)
+  assert(dispatched[1].turn_id ~= again.active_turn_id)
+end
+
+T["Continue keeps a held entry ahead of all twenty waiting places"] = function()
+  local directory = nvim.fn.tempname()
+  local _, session = fixture(directory, nil, "hold")
+  recording_mode(directory, 511)
+  local first = assert(admit(session, "first"))
+  local held = held_entry(session)
+  recording_mode(directory, 448)
+  for index = 1, 20 do
+    assert(admit(session, "waiting " .. index))
+  end
+  local full = session:queue_inspect()
+  local ok, err = change(function(callback)
+    return session:queue_continue(held.revision, callback)
+  end)
+  MiniTest.expect.equality({ ok, err }, { false, "queue changed; review it again" })
+  assert(change(function(callback)
+    return session:queue_continue(full.revision, callback)
+  end))
+  wait_for(function()
+    return session:queue_inspect().active_status == "dispatched"
+  end)
+  local sent = session:queue_inspect()
+  MiniTest.expect.equality(sent.active.id, first)
+  MiniTest.expect.equality(sent.entries, full.entries)
+  ok, err = change(function(callback)
+    return session:queue_continue(sent.revision, callback)
+  end)
+  MiniTest.expect.equality({ ok, err }, { false, "active queue entry has not settled" })
+end
+
+T["a new Send during Continue stays behind the held instruction"] = function()
+  local directory = nvim.fn.tempname()
+  local _, session = fixture(directory, nil, "echo")
+  recording_mode(directory, 511)
+  assert(admit(session, "first"))
+  local held = held_entry(session)
+  recording_mode(directory, 448)
+  local order = {}
+  session:on(function(event)
+    if event.type == "prompt_dispatched" then
+      order[#order + 1] = event.data.display_text
+    end
+  end)
+  assert(session:queue_continue(held.revision, function(ok, err)
+    assert(ok, err)
+  end))
+  assert(admit(session, "second"))
+  wait_for(function()
+    local queue = session:queue_inspect()
+    return not queue.pending and queue.active == nil and #queue.entries == 0
+  end)
+  MiniTest.expect.equality(order, { "first", "second" })
+end
+
 T["a forged phone queue gate cannot change waiting work"] = function()
   local _, session = fixture()
   session.queue = assert(require("louiselm.session.queue").new(session, session.owner.queue_store))
@@ -463,6 +574,52 @@ local function crash_editor(directory, settled, graceful, replacement_phase, bef
   return acp_id
 end
 
+T["a recording failure before the first turn survives a restart with its context"] = function()
+  local directory = nvim.fn.tempname()
+  local acp_id = crash_editor(directory, false, false, "recording_failure")
+  recording_mode(directory, 448)
+  local _, restored = fixture(directory, acp_id, "echo")
+  local queue = restored:queue_inspect()
+  MiniTest.expect.equality(queue.active_status, "not_sent")
+  MiniTest.expect.equality(queue.active.contexts, { { label = "selection", text = "selection" } })
+  MiniTest.expect.equality(queue.paused, true)
+  MiniTest.expect.equality(restored:inspect().current_turn, 0)
+  local prompts = {}
+  restored:on(function(event)
+    if event.type == "prompt_dispatched" then
+      prompts[#prompts + 1] = event.data.prompt
+    end
+  end)
+  assert(change(function(callback)
+    return restored:queue_continue(queue.revision, callback)
+  end))
+  wait_for(function()
+    return restored:queue_inspect().active == nil
+  end)
+  MiniTest.expect.equality(prompts, { { { type = "text", text = "selection" }, { type = "text", text = "review" } } })
+end
+
+T["a saved dispatch cannot be continued even with a contradictory not_sent record"] = function()
+  local directory = nvim.fn.tempname()
+  local acp_id = crash_editor(directory, false, false, "disposed_active")
+  local result = nvim
+    .system({
+      "sqlite3",
+      directory .. "/turns.sqlite3",
+      "UPDATE turn_events SET data=json_set(data,'$.outcome','not_sent') WHERE kind='outcome'; SELECT changes();",
+    }, { text = true })
+    :wait()
+  assert(result.code == 0 and result.stdout == "1\n", result.stderr)
+  local _, restored = fixture(directory, acp_id, "echo")
+  local queue = restored:queue_inspect()
+  MiniTest.expect.equality(queue.active_status, "dispatched")
+  MiniTest.expect.equality(queue.uncertain, true)
+  MiniTest.expect.equality(
+    { restored:queue_continue(queue.revision, function() end) },
+    { false, "saved queue has unresolved turn outcomes" }
+  )
+end
+
 T["queue waits for a typed interaction without answering it"] = function()
   local _, session = fixture(nil, nil, "echo", nvim.fn.getcwd() .. "/tests/fixtures/grok_ask_user_question.json")
   local interactions, dispatched = {}, {}
@@ -707,7 +864,7 @@ T["transport loss preserves uncertain dispatched work and pauses later entries"]
 end
 
 T["a failed transport write remains uncertain when admission reports uncertainty"] = function()
-  local _, session = fixture()
+  local api, session = fixture()
   local transport = session.client.transport
   local send = transport.send
   transport.send = function(self, message)
@@ -726,6 +883,22 @@ T["a failed transport write remains uncertain when admission reports uncertainty
   local queue = session:queue_inspect()
   MiniTest.expect.equality(queue.active_status, "uncertain")
   MiniTest.expect.equality(queue.uncertain, true)
+  MiniTest.expect.equality(session:queue_continue(queue.revision, function() end), false)
+  local flushed
+  api:flush_recording(function(err)
+    assert(err == nil)
+    flushed = true
+  end)
+  wait_for(function()
+    return flushed and not session:queue_inspect().pending
+  end)
+  local restored = assert(api:load_session("mock", session:inspect().acp_session_id, { cwd = nvim.fn.getcwd() }))
+  wait_for(function()
+    return restored:inspect().status == "ready"
+  end)
+  local saved = restored:queue_inspect()
+  MiniTest.expect.equality(saved.active_status, "uncertain")
+  MiniTest.expect.equality(restored:queue_continue(saved.revision, function() end), false)
 end
 
 T["Session Disposal completes only after its saved waiting work is fenced"] = function()
@@ -1449,7 +1622,7 @@ end
 T["a lost decision acknowledgement never authorizes or retries a resend"] = function()
   local directory = nvim.fn.tempname()
   local acp_id = crash_editor(directory, false, false, "disposed_active")
-  local _, restored = fixture(directory, acp_id, "hold")
+  local api, restored = fixture(directory, acp_id, "hold")
   local queue = restored:queue_inspect()
   assert(queue.recovery_review)
   local store, save = restored.owner.queue_store, restored.owner.queue_store.save
@@ -1476,6 +1649,18 @@ T["a lost decision acknowledgement never authorizes or retries a resend"] = func
   MiniTest.expect.equality({ retry, retry_error }, { false, "decision acknowledgement lost" })
   nvim.wait(100)
   MiniTest.expect.equality(restored:inspect().current_turn, 0)
+  assert(restored:abandon())
+  local reloaded = assert(api:load_session("mock", acp_id, { cwd = nvim.fn.getcwd() }))
+  wait_for(function()
+    return reloaded:inspect().status == "ready"
+  end)
+  local saved = reloaded:queue_inspect()
+  MiniTest.expect.equality(saved.active.id, queue.active.id)
+  local continued, reason = change(function(callback)
+    return reloaded:queue_continue(saved.revision, callback)
+  end)
+  MiniTest.expect.equality({ continued, reason }, { false, "active queue entry has not settled" })
+  MiniTest.expect.equality(reloaded:inspect().current_turn, 0)
 end
 
 T["restart preserves an unacknowledged Stop as unknown and keeps waiting work paused"] = function()

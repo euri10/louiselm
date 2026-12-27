@@ -606,10 +606,13 @@ function Store:load(agent, acp_id, cwd, callback)
     end
     local function read_saved(decisions, journal)
       local reviewed = "'[]'"
+      local resend = "NULL"
       if decisions then
         -- A reviewed turn stays resolved even when its queue has since closed.
         reviewed = [[(SELECT json_group_array(turn_id) FROM queue_decisions
           WHERE queue_id=queues.id AND choice IN ('drop','resend'))]]
+        resend = [[(SELECT entry_id FROM queue_decisions WHERE queue_id=queues.id
+          AND entry_id=json_extract(queues.payload,'$.state.active.id') AND choice='resend')]]
       end
       local header = [[
 .timeout 1000
@@ -629,7 +632,9 @@ function Store:load(agent, acp_id, cwd, callback)
       local sql = header
         .. "SELECT id,revision,payload,EXISTS(SELECT 1 FROM sqlite_schema WHERE name='queue_decisions') AS has_decisions,"
         .. reviewed
-        .. " AS reviewed FROM queues WHERE "
+        .. " AS reviewed,"
+        .. resend
+        .. " AS resend_entry_id FROM queues WHERE "
         .. subject
         .. "; COMMIT;"
       -- SQLite needs write access to roll back a hot journal. Never create
@@ -694,6 +699,7 @@ function Store:load(agent, acp_id, cwd, callback)
             end
             if snapshot.state.disposed ~= true then
               snapshot.reviewed_turns = reviewed_ids
+              snapshot.resend_entry_id = row.resend_entry_id
               records[#records + 1] = snapshot
             end
           end

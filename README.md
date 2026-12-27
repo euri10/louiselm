@@ -389,7 +389,10 @@ Use `:LouiselmQueue` to inspect, cancel, replace or reorder waiting instructions
 and to continue a paused queue. There can be 20 waiting instructions per Session.
 Stop pauses the queue. Once the turn stops or finishes normally, an empty
 queue resumes on its own. Instructions added before Stop settles still wait
-for Continue. Failures still need review. Saved instructions return paused
+for Continue. If recording fails before dispatch, fix the reported problem
+and choose **Continue queue** in `:LouiselmQueue`. The held instruction goes
+first with its original context. **Replace** creates a new text-only instruction.
+Saved instructions return paused
 only when the same Agent Session can be recovered and its earlier outcome and
 owner can be reconciled; uncertain work never runs automatically. If an active
 instruction was interrupted by editor exit or a reboot, open `:LouiselmQueue`

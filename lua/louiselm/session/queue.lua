@@ -31,7 +31,7 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field revision integer Revision of the committed queue.
 ---@field pending? boolean A local admission or edit awaits acknowledgement.
 ---@field entries louiselm.session.QueueEntry[] Waiting entries in acceptance order.
----@field active? louiselm.session.QueueEntry Entry whose dispatch has started.
+---@field active? louiselm.session.QueueEntry Frozen instruction in admission, in flight or held before dispatch.
 ---@field active_status? "admitting"|"dispatched"|"not_sent"|"uncertain" Distinct local dispatch evidence for the active entry.
 ---@field active_turn_id? string Stable admission identity, not proof of peer receipt.
 ---@field replacement? louiselm.session.QueueReplacement Reserved Stop-and-send instruction, separate from ordinary waiting places.
@@ -74,7 +74,8 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field phone_queue_turn_id? string Exact admitted queued turn.
 ---@field phone_queue_starting? boolean Queue prompt is publishing its new turn.
 ---@field phone_queue_done? fun(sent: boolean) Complete the receiver permit request.
----@field resend_once? table One in-memory authorization for the reviewed active entry.
+---@field resend_once? { id: string, revision?: integer } Only an interrupted turn needs a revision-bound override of the pause.
+---@field resend_entry_id? string Interrupted entry already subject to a Resend once decision.
 ---@field disposal_callback? fun(error_message?: string)
 ---@field inspect fun(self: louiselm.session.Queue): louiselm.session.QueueState
 ---@field enqueue fun(self: louiselm.session.Queue, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(id: string?, error_message?: string), phone_origin?: table): boolean, string?
@@ -402,6 +403,7 @@ local function restore_saved(queue, records, error_message)
     if valid then
       queue.id = saved.queue_id
       queue.state = nvim.deepcopy(state)
+      queue.resend_entry_id = saved.resend_entry_id
       -- A previous owner's review flag is not an ownership fence.
       queue.state.recovery_review = nil
       local replacement = queue.state.replacement
@@ -585,6 +587,10 @@ function Queue:reconcile(snapshot, callback)
           uncertain("saved queue has unresolved turn outcomes")
           return
         end
+        if outcome == "not_sent" and (state.active_status == "dispatched" or state.active_status == "uncertain") then
+          uncertain("saved queue has conflicting dispatch evidence")
+          return
+        end
         local review = (outcome == "disposed" or outcome == "interrupted")
           and state.active ~= nil
           and state.active_status ~= "not_sent"
@@ -655,6 +661,7 @@ function Queue:reconcile(snapshot, callback)
         await_exit = state.active ~= nil and state.active_status == "dispatched" and unresolved_stop == nil,
         rebooted = self.store:previous_boot(dispatch_boot),
         reviewed_turns = snapshot.reviewed_turns,
+        not_sent = state.active_status == "not_sent" and unresolved_stop == nil,
       }
     )
   end, snapshot.queue_id or self.id, self)
@@ -1339,6 +1346,7 @@ function Queue:resolve_active(id, revision, choice, callback)
     if changed then
       self.pause_requested = self.state.paused
       if choice == "resend" then
+        self.resend_entry_id = id
         self.resend_once = { id = id, revision = self.state.revision }
       end
     end
@@ -1495,7 +1503,7 @@ function Queue:pause(reason)
   end)
 end
 
----Continue only a reviewed, known queue at its current revision.
+---Continue a reviewed queue, admitting a held unsent entry before waiting work.
 ---@param self louiselm.session.Queue
 ---@param revision integer
 ---@param callback fun(changed: boolean, error_message?: string)
@@ -1505,13 +1513,20 @@ function Queue:continue(revision, callback, phone)
   return change(self, revision, function(changed, err)
     if changed then
       self.pause_requested = false
+      if self.state.active ~= nil then
+        -- Later waiting entries can change the revision before the pump runs.
+        self.resend_once = { id = self.state.active.id }
+      end
     end
     callback(changed, err)
   end, function(state)
     if state.uncertain then
       return false, "queue outcome requires reconciliation"
     end
-    if state.active ~= nil then
+    if
+      state.active ~= nil
+      and (not state.paused or state.active_status ~= "not_sent" or state.active.id == self.resend_entry_id)
+    then
       return false, "active queue entry has not settled"
     end
     if state.replacement ~= nil then
@@ -1637,7 +1652,8 @@ pump = function(self)
   if
     resend ~= nil
     and (
-      self.state.revision ~= resend.revision
+      (resend.revision ~= nil and self.state.revision ~= resend.revision)
+      or (resend.revision == nil and (self.pause_requested or self.state.paused))
       or self.state.active == nil
       or self.state.active.id ~= resend.id
       or self.state.active_status ~= "not_sent"
@@ -1663,7 +1679,8 @@ pump = function(self)
   if resend == nil then
     state.active = table.remove(state.entries, 1)
   end
-  state.active_status = "admitting"
+  state.active_status, state.active_turn_id = "admitting", nil
+  self.current_turn_id = nil
   state.revision = state.revision + 1
   commit(self, state, function(err)
     if err ~= nil or self.stopped then

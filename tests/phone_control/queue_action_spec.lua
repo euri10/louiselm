@@ -45,7 +45,7 @@ T["queued Send requires a complete owner report for the matching operation"] = f
   end, "Expected value")
 end
 
-local function registered_queue(send_text, expected)
+local function registered_queue(send_text, expected, recording_failure)
   local root, directory = nvim.fn.getcwd(), nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)
   local previous = nvim.env.LOUISELM_CAPTURE_STATE_DIR
@@ -288,21 +288,56 @@ local function registered_queue(send_text, expected)
   assert(nvim.wait(6000, function()
     return nvim.uv.fs_stat(directory .. "/queue-helper-started") ~= nil
   end))
-  MiniTest.expect.equality(
-    read({
+  local function dispatch(gate)
+    return read({
       v = 2,
       type = "queued_commit",
       controller_id = controller_id,
       subject_id = subject,
       operation_id = queued_entry.id,
-      gate_id = string.rep("24", 16),
+      gate_id = string.rep(gate, 16),
       remaining_ms = 5000,
       grant_id = send.request.grant_id,
       grant_revision = send.request.grant_revision,
       receiver_identity = send.request.receiver_identity,
-    }).type,
-    "queued_dispatched"
-  )
+    }).type
+  end
+  if recording_failure then
+    local usage = directory .. "/usage"
+    assert(nvim.uv.fs_chmod(usage, 511))
+    assert(nvim.uv.fs_stat(usage).mode % 512 == 511)
+    MiniTest.expect.equality(dispatch("25"), "error")
+    assert(nvim.fn.writefile({}, directory .. "/queue-helper-release") == 0)
+    assert(nvim.wait(6000, function()
+      local held = session:queue_inspect()
+      return held.paused
+        and not held.pending
+        and held.active_status == "not_sent"
+        and not controller.queued_actions[queued_entry.id]
+    end))
+    local held = session:queue_inspect()
+    MiniTest.expect.equality(held.active, queued_entry)
+    assert(nvim.uv.fs_chmod(usage, 448))
+    assert(nvim.uv.fs_stat(usage).mode % 512 == 448)
+    assert(nvim.fn.delete(directory .. "/queue-helper-release") == 0)
+    assert(nvim.fn.delete(directory .. "/queue-helper-started") == 0)
+    local refused
+    assert(session:queue_phone({ action = 8, payload = string.char(1) }, held.revision, {}, {}, function(ok, err)
+      refused = { ok, err }
+    end))
+    assert(nvim.wait(6000, function()
+      return refused ~= nil
+    end))
+    MiniTest.expect.equality(refused, { false, "phone admission unavailable" })
+    MiniTest.expect.equality(mutate(8, "01", held.revision, string.rep("15", 16)).state, "completed")
+    assert(nvim.wait(6000, function()
+      return nvim.uv.fs_stat(directory .. "/queue-helper-started") ~= nil
+    end))
+    MiniTest.expect.equality(session:queue_inspect().active, queued_entry)
+    MiniTest.expect.equality(session:queue_inspect().active_turn_id, nil)
+    MiniTest.expect.equality(reported(directory, send.request.operation_id, "dispatched"), false)
+  end
+  MiniTest.expect.equality(dispatch("24"), "queued_dispatched")
   assert(nvim.fn.writefile({}, directory .. "/queue-helper-release") == 0)
   assert(
     nvim.wait(6000, function()
@@ -323,6 +358,10 @@ end
 
 T["registered queue changes use the reviewed queue revision and durable owner journal"] = function()
   registered_queue("phone queued instruction", "completed")
+end
+
+T["phone Continue of a held Send requires fresh queue and dispatch gates"] = function()
+  registered_queue("held phone instruction", "completed", true)
 end
 
 T["a quota reply interrupts the dispatched queued Send and keeps waiting work paused"] = function()

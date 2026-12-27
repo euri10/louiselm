@@ -36,6 +36,13 @@ local session = assert(api:create_session("mock", { cwd = root }, function(value
     assert(value:enqueue("interrupt before exit", function(id, enqueue_error)
       assert(id, enqueue_error)
     end))
+  elseif replacement_phase == "recording_failure" then
+    assert(nvim.uv.fs_chmod(directory, 511))
+    assert(nvim.uv.fs_stat(directory).mode % 512 == 511)
+    local prompt = { { type = "text", text = "selection" }, { type = "text", text = "review" } }
+    assert(value:enqueue(prompt, function(id, enqueue_error)
+      assert(id, enqueue_error)
+    end, nil, "review", { { label = "selection", text = "selection" } }))
   elseif replacement_phase == "drained" then
     assert(value:enqueue("finished before exit", function(id, enqueue_error)
       assert(id, enqueue_error)
@@ -105,6 +112,18 @@ INSERT INTO phone_outbox(payload) VALUES(hex(zeroblob(131072)));
 end
 
 session:on(function(event)
+  if replacement_phase == "recording_failure" then
+    if
+      event.type == "queue_changed"
+      and event.data.active_status == "not_sent"
+      and event.data.paused
+      and not event.data.pending
+    then
+      assert(event.data.reason:find("0700", 1, true))
+      nvim.fn.writefile({ session:inspect().acp_session_id }, directory .. "/ready")
+    end
+    return
+  end
   if background then
     if event.type == "prompt_dispatched" then
       nvim.schedule(function()

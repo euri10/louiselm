@@ -296,11 +296,11 @@ T["queue reconciliation settles old disposed turns but keeps missing outcomes un
       )
     end
   end
-  local function reconcile(turn_id)
+  local function reconcile(turn_id, options)
     local result
     writer:queue_reconciliation("mock", "session", turn_id, function(unresolved, value, err)
       result = { unresolved = unresolved, outcome = value, err = err }
-    end)
+    end, options)
     wait_for(function()
       return result ~= nil
     end)
@@ -311,6 +311,22 @@ T["queue reconciliation settles old disposed turns but keeps missing outcomes un
   MiniTest.expect.equality(reconcile(nil), { unresolved = false })
   MiniTest.expect.equality(reconcile("completed"), { unresolved = false, outcome = "completed" })
   MiniTest.expect.equality(reconcile("disposed"), { unresolved = false, outcome = "disposed" })
+  -- A failed transport write once recorded not_sent before settling as uncertain.
+  -- The editor may have exited between those two records.
+  outcome("attempt", { outcome = "not_sent", peer_response = false })
+  MiniTest.expect.equality(reconcile("attempt"), { unresolved = false })
+  query(
+    writer,
+    [[
+    INSERT INTO admission_events VALUES('attempt','settlement','mock','session','now','{"result":"uncertain"}');
+  ]]
+  )
+  MiniTest.expect.equality(reconcile("attempt"), { unresolved = false })
+  query(writer, [[UPDATE admission_events SET data='{"result":"not_sent"}' WHERE turn_id='attempt';]])
+  MiniTest.expect.equality(reconcile("attempt"), { unresolved = false, outcome = "not_sent" })
+  query(writer, [[INSERT INTO turn_events VALUES('attempt',2,'dispatch','now','{}');]])
+  MiniTest.expect.equality(reconcile("attempt"), { unresolved = false })
+  MiniTest.expect.equality(reconcile("attempt", { not_sent = true }), { unresolved = true })
   outcome("open", nil)
   MiniTest.expect.equality(reconcile(nil), { unresolved = true })
 end

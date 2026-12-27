@@ -1036,6 +1036,7 @@ end
 ---@field await_exit? boolean Allow an in-flight exit write to finish.
 ---@field rebooted? boolean The saved dispatch predates the current boot.
 ---@field reviewed_turns? string[] Prior operator decisions for this Session and workspace.
+---@field not_sent? boolean The saved queue proves the active instruction never reached transport.
 
 ---Read payload-free terminal evidence before a saved queue can be continued.
 ---A prior decision settles only its queue obligation. An interrupted dispatch
@@ -1052,7 +1053,7 @@ function Store:queue_reconciliation(agent, acp_session_id, turn_id, callback, op
   local sql = string.format(
     [[
 WITH subject AS (
-  SELECT id FROM active_turns WHERE agent=%s AND acp_session_id=%s
+  SELECT id,agent,acp_session_id FROM active_turns WHERE agent=%s AND acp_session_id=%s
 ), missing AS (
   SELECT s.id, (SELECT count(*)=1 FROM turn_events d WHERE d.turn_id=s.id AND d.kind='dispatch') AS dispatched
   FROM subject s LEFT JOIN turn_events e ON e.turn_id=s.id AND e.kind='outcome'
@@ -1063,9 +1064,15 @@ WITH subject AS (
 )
 SELECT count(*)>0 AS unresolved,
        count(*)=1 AND min(id) IS %s AND min(dispatched) AS interrupted,
+       EXISTS(SELECT 1 FROM subject WHERE id=%s) AS recorded,
        (SELECT json_extract(e.data,'$.outcome') FROM subject s JOIN turn_events e ON e.turn_id=s.id
         WHERE s.id=%s AND e.kind='outcome' AND (
-          json_extract(e.data,'$.peer_response')=1 OR json_extract(e.data,'$.outcome')='not_sent'
+          (json_extract(e.data,'$.peer_response')=1 AND json_extract(e.data,'$.outcome')<>'not_sent')
+          OR (json_extract(e.data,'$.outcome')='not_sent' AND json_extract(e.data,'$.peer_response')=0
+              AND NOT EXISTS (SELECT 1 FROM turn_events d WHERE d.turn_id=s.id AND d.kind='dispatch')
+              AND EXISTS (SELECT 1 FROM admission_events a WHERE a.turn_id=s.id AND a.phase='settlement'
+                          AND a.agent=s.agent AND a.acp_session_id=s.acp_session_id
+                          AND json_extract(a.data,'$.result') IN ('not_sent','cancelled')))
           OR (json_extract(e.data,'$.outcome')='disposed' AND json_extract(e.data,'$.peer_response')=0)
         )) AS outcome
 FROM pending;
@@ -1073,6 +1080,7 @@ FROM pending;
     sql_text(agent),
     sql_text(acp_session_id),
     sql_text(json(options.reviewed_turns or {})),
+    sql_text(turn_id),
     sql_text(turn_id),
     sql_text(turn_id)
   )
@@ -1089,7 +1097,12 @@ FROM pending;
         return
       end
       if #rows == 0 then
-        callback(nil, nil, failure("storage"))
+        -- A first admission can fail before the database is even created.
+        if options.not_sent then
+          callback(false)
+        else
+          callback(nil, nil, failure("storage"))
+        end
         return
       end
       local row = rows[1]
@@ -1097,9 +1110,16 @@ FROM pending;
         #rows ~= 1
         or (row.unresolved ~= 0 and row.unresolved ~= 1)
         or (row.interrupted ~= 0 and row.interrupted ~= 1)
+        or (row.recorded ~= 0 and row.recorded ~= 1)
         or (row.outcome ~= nil and (type(row.outcome) ~= "string" or row.outcome == "interrupted"))
       then
         callback(nil, nil, failure("corrupt"))
+        return
+      end
+      -- A missing turn is expected before recording succeeds. A recorded
+      -- turn with no proof of non-delivery must not be treated as missing.
+      if options.not_sent and row.recorded == 1 and row.outcome ~= "not_sent" then
+        callback(true)
         return
       end
       if options.rebooted and row.interrupted == 1 and row.outcome == nil then

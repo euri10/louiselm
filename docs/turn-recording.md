@@ -51,6 +51,17 @@ After the queue saves it, the next draft is separate. Each Session can hold
 them. A text-only replacement gets a new identity. Choose Continue to restart
 a paused queue after review.
 
+If recording fails before dispatch, the active entry shows `not_sent`.
+Fix the reported problem, then choose **Continue queue** in `:LouiselmQueue`.
+LouiseLM tries that entry once with its original text and context before any
+waiting instructions. If recording still fails, the entry stays paused with
+the reason. Continue never repeats a dispatched or uncertain instruction.
+Phone entries still need a fresh authority check before dispatch.
+
+Headless clients call `session:queue_continue(revision, callback)`. The callback
+confirms the queue change. Check `session:queue_inspect()` for a new hold or
+observe `prompt_dispatched` for local transport acceptance.
+
 Stop pauses waiting work, even instructions added before the result arrives.
 An empty queue resumes after confirmed cancellation, normal completion or
 a known local stop before dispatch. Failures, uncertainty and replacements
@@ -72,7 +83,9 @@ replayed. Headless callers can target a turn with `session:stop(turn_id)` or
 Headless `usage_directory` puts the queue at
 `<usage_directory>/queues/queues.sqlite3`. Restore requires the same Agent,
 ACP Session ID and workspace. The former owner and recorded turns must have
-settled. Missing evidence blocks execution. Restored work waits for Continue.
+settled. A saved pre-dispatch failure can be recovered even if it prevented
+creation of the first usage database. Missing evidence for a possible dispatch
+blocks execution. Restored work waits for Continue.
 
 Exiting Neovim preserves saved work. Closing a Session fences its queue before
 confirming Disposal. If fencing fails after local shutdown, the callback reports

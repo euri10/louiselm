@@ -432,7 +432,9 @@ Replacement text is 1–4095 UTF-8 bytes without NUL. Success advances the
 page revision and returns v2 `action_history` with the durable record.
 A stale revision or missing entry leaves the queue unchanged. Refresh before
 trying again. A busy Session queues Send by default. Answer still responds
-to the pending request.
+to the pending request. Continue can retry a held instruction only when the
+owner knows it was never sent. It preserves the original entry and context.
+The queue action does not authorize dispatch of a phone entry by itself.
 
 Phone-authored waiting entries retain their original grant identity with the
 computer-side queue. Before dispatch, the native owner obtains a one-use gate
