@@ -8,7 +8,8 @@ local Schema = require("louiselm.schema")
 local Skills = require("louiselm.skills")
 local Config = require("louiselm.config")
 
-local M = {}
+local M = { WINDOWS_ERROR = "Native Windows is unsupported. Use WSL2 to run Neovim and your Agent." }
+local systems = "LouiseLM is tested on Linux. WSL2 and macOS chat are untested. Phone actions need Linux."
 local configuration ---@type louiselm.health.Configuration?
 
 ---@return table
@@ -506,10 +507,16 @@ function M.reset()
 end
 
 ---Run the LouiseLM healthcheck discovered by `:checkhealth`.
----@return boolean checked False when setup has not registered a configuration.
+---@return boolean checked False on native Windows or before setup.
 function M.check()
   local health = nvim().health
   health.start("louiselm")
+  health.info(systems)
+  if require("louiselm.is_windows")() then
+    health.error(M.WINDOWS_ERROR)
+    return false
+  end
+  health.info(M.WINDOWS_ERROR)
   if configuration == nil then
     health.warn("LouiseLM has not been configured; run setup() before checking configuration")
     return false

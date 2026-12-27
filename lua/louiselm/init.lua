@@ -182,7 +182,10 @@ function M.setup(config)
   end
 
   local transition_error
-  if #require("louiselm.session").exit_verdict() > 0 then
+  -- Phone queue recovery and profile setup can both reach POSIX owner checks.
+  if require("louiselm.is_windows")() then
+    transition_error = Health.WINDOWS_ERROR
+  elseif #require("louiselm.session").exit_verdict() > 0 then
     transition_error = "live Sessions retain their configuration; close them before reconfiguring LouiseLM"
   else
     local capture_configured, capture_error = CaptureCommand.configure(config)

@@ -60,6 +60,24 @@ end
 
 T["check"] = MiniTest.new_set()
 
+T["check"]["native Windows gives WSL2 advice before any probes"] = function()
+  local result = nvim
+    .system({
+      nvim.v.progpath,
+      "--headless",
+      "-u",
+      "NONE",
+      "-i",
+      "NONE",
+      "--cmd",
+      "set runtimepath^=tests/fixtures/windows",
+      "-l",
+      "tests/fixtures/windows_health.lua",
+    }, { text = true })
+    :wait(15000)
+  assert(result.code == 0, result.stderr)
+end
+
 T["check"]["disabled capabilities explain opt-ins without probing installed tools or skill paths"] = function()
   assert(
     Health.configure(
@@ -74,6 +92,10 @@ T["check"]["disabled capabilities explain opt-ins without probing installed tool
     MiniTest.expect.equality(calls.executables, { "sqlite3" })
     local guidance = table.concat(calls.info, "\n")
     for _, setting in ipairs({
+      "LouiseLM is tested on Linux.",
+      "Use WSL2",
+      "WSL2 and macOS chat are untested.",
+      "Phone actions need Linux.",
       "attention.enabled = true",
       "beads.enabled = true",
       "capture.enabled = true",
@@ -131,8 +153,8 @@ T["check"]["reports setup validation and agent version"] = function()
     MiniTest.expect.equality(calls.error, {})
     MiniTest.expect.equality(calls.ok[1], "configuration is valid")
     MiniTest.expect.equality(calls.ok[2], "agent — agent 1.2.3")
-    MiniTest.expect.equality(calls.info[1], "agent agent capabilities: none declared")
-    MiniTest.expect.equality(calls.info[3], "agent agent skills policy: native")
+    MiniTest.expect.equality(calls.info[3], "agent agent capabilities: none declared")
+    MiniTest.expect.equality(calls.info[5], "agent agent skills policy: native")
     MiniTest.expect.equality(calls.warn, {})
     MiniTest.expect.equality(calls.ok[3], "discovered 0 skills")
     MiniTest.expect.equality(calls.ok[4], "capture recorder is executable: pw-record")
@@ -151,7 +173,7 @@ T["check"]["reports declared agent capabilities without starting the version che
 
   with_health_stubs(function(calls)
     Health.check()
-    MiniTest.expect.equality(calls.info[1], "agent agent capabilities: image-generation, ocr")
+    MiniTest.expect.equality(calls.info[3], "agent agent capabilities: image-generation, ocr")
   end)
 
   Health.reset()

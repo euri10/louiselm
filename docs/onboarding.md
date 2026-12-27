@@ -6,6 +6,10 @@ The demo uses scripted replies and connects to no Provider.
 
 ## Prerequisites
 
+LouiseLM is tested on Linux. Native Windows is unsupported. Use WSL2 to
+run Neovim and your Agent on Windows. WSL2 and macOS chat are untested.
+Phone actions need Linux.
+
 You need Neovim 0.12 or newer, Git, network access for the first download
 and one ACP Agent. You install and authenticate the Agent separately.
 
