@@ -1,0 +1,80 @@
+# Releases follow the CI workflow. Keep these checks separate and optional.
+name: Platforms
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/platforms.yml"
+      - "lua/**"
+      - "tests/**"
+      - "doc/**"
+      - "scripts/install-test-deps"
+      - "scripts/test-lua"
+      - "scripts/interaction_qa.lua"
+      - "scripts/session-control"
+      - "scripts/session_control.lua"
+      - "scripts/*-acp-usage*"
+      - "skills/louiselm-verify-chat/scripts/**"
+      - "android/app/src/test/resources/*.json"
+      - "usage-cli/transcript/tests/proxy/**"
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Native Windows health advice
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: rhysd/action-setup-vim@6bdd3f21930f4d3603cae241f2addd0df566dad8 # v1
+        with:
+          neovim: true
+          version: stable
+      - name: Load LouiseLM and check the WSL2 error
+        run: nvim --headless -u NONE -i NONE -l tests/fixtures/windows_health.lua
+
+  macos:
+    name: Lua tests on macOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: rhysd/action-setup-vim@6bdd3f21930f4d3603cae241f2addd0df566dad8 # v1
+        with:
+          neovim: true
+          version: stable
+      - run: ./scripts/install-test-deps
+      - name: Build lyaml for Neovim and select SQLite
+        run: |
+          brew install luajit luarocks libyaml sqlite
+          rocks="$RUNNER_TEMP/rocks"
+          luarocks --lua-version 5.1 --lua-dir "$(brew --prefix luajit)" --tree "$rocks" \
+            install lyaml YAML_DIR="$(brew --prefix libyaml)"
+          eval "$(luarocks --lua-version 5.1 --tree "$rocks" path --no-bin)"
+          {
+            echo "LUA_PATH=$LUA_PATH"
+            echo "LUA_CPATH=$LUA_CPATH"
+          } >> "$GITHUB_ENV"
+          echo "$(brew --prefix sqlite)/bin" >> "$GITHUB_PATH"
+      - name: Run Lua tests and report Linux-only skips
+        run: |
+          nvim --headless -u NONE -i NONE -l - <<< 'assert(require("lyaml"))'
+          sqlite3 :memory: "SELECT sqlite_version(), json_valid('{}');"
+          # Keep Unix socket paths short and use the real path behind /tmp.
+          TMPDIR="$(mktemp -d /private/tmp/louiselm.XXXXXX)"
+          export TMPDIR
+          ./scripts/test-lua

@@ -136,6 +136,11 @@ tokens, recovering drafts or preparing proposals. A refusal fails that job and
 leaves the other job free to proceed. Keep branch protections and track each
 red job in its own issue.
 
+The separate **Platforms** workflow checks the Windows health message and
+runs the Lua tests on macOS. It runs on related pushes to `main`, weekly
+and by hand. Keep both jobs optional. A failure there cannot fail CI or
+block a release.
+
 `scripts/release-checks.json` maps every displayed CI job name to its consumers.
 The release contract fixture checks names including the Neovim matrix.
 When changing CI, review the consumers of each moved or renamed test.
