@@ -2149,7 +2149,8 @@ class PhoneControlActivityTest {
                 .takeWhile { (it as? TextView)?.text.toString() != nextHeading }
             assertTrue("question $heading", current.any { it is TextView && it.isShown && it.text.toString() == heading })
             for (option in question.options) {
-                val text = activity.getString(R.string.phone_option, option.label, option.description, option.preview)
+                val text = option.label + (if (option.description.isEmpty()) "" else " – ${option.description}") +
+                    if (option.preview.isEmpty()) "" else "\n${option.preview}"
                 val label = questionViews.filterIsInstance<TextView>().single { it.isShown && it.text.toString() == text }
                 assertTrue(label is android.widget.CompoundButton)
             }
@@ -2267,6 +2268,32 @@ class PhoneControlActivityTest {
         assertEquals(2, selections.getJSONObject(1).getJSONArray("options").length())
         assertEquals("Extra", selections.getJSONObject(2).getString("notes"))
         assertFalse(store.pending().toString().contains("Extra"))
+    }
+
+    @Test
+    fun choicesAreSeparatedFromTheirExplanationLiveAndInHistory() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val question = PhoneControlEntry.Question(1, "request-1", "Which road?", listOf(
+            PhoneControlOption("North", "Shorter", ""), PhoneControlOption("South", "Dry", "map"),
+            PhoneControlOption("West", "", ""),
+        ), false, false, "default")
+        PhoneScreenFixture.latest = listOf(question)
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
+        PhoneScreenFixture.sessionStatus = "prompting"
+        openTextDraftSession(textDraftIntent())
+        val expected = listOf("North – Shorter", "South – Dry\nmap", "West")
+        assertEquals(expected, views(activity.window.decorView).filterIsInstance<RadioButton>()
+            .filter { it.isShown }.map { it.text.toString() }.toList())
+        assertEquals(1, visibleLabels(activity.conversation).count { it == "Your notes" })
+        assertNull(questionNotes().single().hint)
+
+        PhoneScreenFixture.currentInteractions = null
+        PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(3) { drainBackground() }
+        assertTrue(views(activity.window.decorView).filterIsInstance<RadioButton>().none { it.isShown })
+        val history = visibleLabels(activity.conversation).joinToString("\n")
+        assertTrue(history, history.contains(expected.joinToString("\n")))
     }
 
     @Test
@@ -2436,7 +2463,12 @@ class PhoneControlActivityTest {
     }
 
     private fun draftInput(hint: Int): EditText = views(activity.window.decorView).filterIsInstance<EditText>()
-        .single { it.isShown && it.hint?.toString() == activity.getString(hint) }
+        .single { it.isShown && boxName(it) == activity.getString(hint) }
+
+    /** What a screen reader calls this box: the visible label that names it, else its own hint. */
+    private fun boxName(input: EditText): String? = views(input.rootView).filterIsInstance<TextView>()
+        .singleOrNull { it.isShown && input.id != View.NO_ID && it.labelFor == input.id }?.text?.toString()
+        ?: input.hint?.toString()
 
     private fun replaceEditor(index: Int = 0): EditText {
         views(activity.window.decorView).filterIsInstance<Button>()
@@ -2515,7 +2547,7 @@ class PhoneControlActivityTest {
             .single { it.isShown && it.text.toString() == "Request changes" }.performClick()
         draftInput(R.string.phone_plan_feedback).setText("saved plan feedback")
         views(activity.window.decorView).filterIsInstance<EditText>()
-            .filter { it.isShown && it.hint?.toString() == activity.getString(R.string.phone_question_notes) }
+            .filter { it.isShown && boxName(it) == activity.getString(R.string.phone_question_notes) }
             .toList().forEachIndexed { index, input -> input.setText("saved question ${index + 1}") }
         for (index in 0..1) {
             replaceEditor(index).setText("saved replace ${index + 1}")
@@ -2531,7 +2563,7 @@ class PhoneControlActivityTest {
         assertEquals("ordinary composer", replyInput().text.toString())
         assertEquals("saved plan feedback", draftInput(R.string.phone_plan_feedback).text.toString())
         val notes = views(activity.window.decorView).filterIsInstance<EditText>()
-            .filter { it.isShown && it.hint?.toString() == activity.getString(R.string.phone_question_notes) }.toList()
+            .filter { it.isShown && boxName(it) == activity.getString(R.string.phone_question_notes) }.toList()
         assertEquals(listOf("saved question 1", "saved question 2"), notes.map { it.text.toString() })
         for (index in 0..1) {
             assertEquals("saved replace ${index + 1}", replaceEditor(index).text.toString())
@@ -2574,7 +2606,7 @@ class PhoneControlActivityTest {
 
     private fun questionNotes(root: View = activity.window.decorView): List<EditText> =
         views(root).filterIsInstance<EditText>()
-            .filter { it.isShown && it.hint?.toString() == activity.getString(R.string.phone_question_notes) }.toList()
+            .filter { it.isShown && boxName(it) == activity.getString(R.string.phone_question_notes) }.toList()
 
     private fun previousAnswerText(input: EditText, heading: String, text: String, status: String): ViewGroup {
         val ordered = views(input.parent as ViewGroup).filterIsInstance<TextView>().filter { it.isShown }.toList()
@@ -2649,7 +2681,7 @@ class PhoneControlActivityTest {
         val node = control.createAccessibilityNodeInfo()
         assertTrue("$label focusable", control.isFocusable)
         assertTrue("$label clickable", control.isShown && control.isClickable)
-        assertEquals(label, if (control is EditText) control.hint.toString() else control.text.toString())
+        assertEquals(label, if (control is EditText) boxName(control) else control.text.toString())
         assertTrue(label, if (control is EditText) node.isEditable else node.text.toString().equals(label, ignoreCase = true))
     }
 
@@ -3056,7 +3088,7 @@ class PhoneControlActivityTest {
             references)
         assertFalse(pending.toString().contains("first note"))
         assertEquals(listOf("", "", ""), questionNotes().map { it.text.toString() })
-        assertTrue(questionNotes().all { it.hint.toString() == "Your notes" })
+        assertTrue(questionNotes().all { it.hint == null && boxName(it) == "Your notes" })
         previousAnswerText(questionNotes()[0], "Previous notes", "first note", "Accepted. Delivery not confirmed.")
         previousAnswerText(questionNotes()[1], "Previous notes", "second note", "Accepted. Delivery not confirmed.")
         assertFalse(views(questionNotes()[2].parent as View).filterIsInstance<TextView>().any { it.text.toString() == "Previous notes" })
@@ -3112,7 +3144,8 @@ class PhoneControlActivityTest {
         val bytes = pendingCiphertext()
         val input = draftInput(R.string.phone_plan_feedback)
         assertEquals("", input.text.toString())
-        assertEquals("Your feedback", input.hint.toString())
+        assertEquals("Your feedback", boxName(input))
+        assertNull(input.hint)
         assertTrue(durableEditorTexts().isEmpty())
         assertEquals(original.drafts.single(), durableDraftListing().submissions.getValue(reference).copy(submitted = null))
         previousAnswerText(input, "Previous feedback", "review feedback", "Not sure if it was sent.")
@@ -3463,7 +3496,7 @@ class PhoneControlActivityTest {
         val input = queueDialogInput(recovery)
         assertEquals("", input.text.toString())
         previousQueueChange(recovery, text, "Not sure if the change was made.")
-        assertEquals("New text for waiting message", input.hint.toString())
+        assertEquals("New text for waiting message", boxName(input))
         assertNull(recovery.getButton(DialogInterface.BUTTON_POSITIVE)?.takeIf { it.isShown })
         val copy = queueDialogText(recovery, "Copy to box") as Button
         assertTrue(copy.isEnabled)

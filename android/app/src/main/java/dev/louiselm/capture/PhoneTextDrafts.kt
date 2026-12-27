@@ -123,6 +123,8 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
             isAccessibilityHeading = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
+        // The label above names the box, on screen and for a screen reader. A hint would repeat it.
+        input.hint = null
         val notice = TextView(activity).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         input.isSaveEnabled = false
         val panel = LinearLayout(activity).apply {

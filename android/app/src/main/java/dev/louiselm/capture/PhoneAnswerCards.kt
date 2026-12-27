@@ -111,12 +111,17 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
         if (answerMessage != null) answerStatus.setText(answerMessage)
     }
 
+    /** Keep a choice apart from its explanation. A preview can span lines, so it starts its own. */
+    private fun optionText(option: PhoneControlOption): String =
+        listOf(listOf(option.label, option.description).filter(String::isNotBlank).joinToString(" – "), option.preview)
+            .filter(String::isNotBlank).joinToString("\n")
+
     fun addInteraction(page: PhoneControlReply.SessionPage, entry: PhoneControlEntry, current: PhoneCurrentInteractions? = null, line: (String) -> Unit) {
         when (entry) {
             is PhoneControlEntry.Question -> {
                 line(activity.getString(R.string.phone_question, entry.seq, entry.question))
                 if (entry.multiSelect) line(activity.getString(R.string.phone_question_multiple))
-                for (option in entry.options) line(activity.getString(R.string.phone_option, option.label, option.description, option.preview))
+                for (option in entry.options) line(optionText(option))
             }
             is PhoneControlEntry.Plan -> {
                 line(activity.getString(R.string.phone_plan, entry.seq, entry.text))
@@ -175,7 +180,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                 val choice: CompoundButton = if (question.multiSelect) CheckBox(activity) else RadioButton(activity)
                 choice.id = View.generateViewId()
                 choice.minHeight = choice.dp(48)
-                choice.text = activity.getString(R.string.phone_option, option.label, option.description, option.preview)
+                choice.text = optionText(option)
                 choice.setOnCheckedChangeListener { _, _ -> updateAnswerControls() }
                 choices.add(choice)
                 if (group == null) panel.addView(choice) else group.addView(choice)

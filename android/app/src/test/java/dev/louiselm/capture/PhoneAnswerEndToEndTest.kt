@@ -39,6 +39,9 @@ import org.robolectric.util.ReflectionHelpers
     instrumentedPackages = ["dev.louiselm.capture"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneAnswerEndToEndTest {
+    private fun named(input: EditText, name: String) = views(input.rootView).filterIsInstance<TextView>()
+        .any { it.labelFor == input.id && it.text.toString() == name }
+
     private fun views(view: View): Sequence<View> = sequence {
         yield(view)
         if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(views(view.getChildAt(index)))
@@ -229,13 +232,13 @@ class PhoneAnswerEndToEndTest {
             assertTrue("Blue must be enabled; failures=$failures; displayed: $openDisplay", requireNotNull(blue).isEnabled)
             requireNotNull(blue).performClick()
             if (plan) views(activity.window.decorView).filterIsInstance<EditText>()
-                .single { it.isShown && it.hint?.toString() == "Your feedback" }.setText("Please revise step two")
+                .single { it.isShown && named(it, "Your feedback") }.setText("Please revise step two")
             if (questionSet) {
                 val checks = views(activity.window.decorView).filterIsInstance<CheckBox>().filter { it.isShown }.toList()
                 checks.single { it.text.toString().contains("Circle") }.performClick()
                 checks.single { it.text.toString().contains("Square") }.performClick()
                 val notes = views(activity.window.decorView).filterIsInstance<EditText>().filter {
-                    it.isShown && it.hint?.toString() == "Your notes"
+                    it.isShown && named(it, "Your notes")
                 }.toList()
                 notes[2].setText("Extra")
             }

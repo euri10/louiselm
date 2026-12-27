@@ -308,7 +308,6 @@
     <string name="phone_tool_empty">No output</string>
     <string name="phone_exchange_gap">Load older messages to see the rest of this exchange.</string>
     <string name="phone_question">Question #%1$d: %2$s</string>
-    <string name="phone_option">%1$s %2$s %3$s</string>
     <string name="phone_plan">Plan #%1$d: %2$s</string>
     <string name="phone_plan_approve">Approve</string>
     <string name="phone_plan_changes">Request changes</string>
