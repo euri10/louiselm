@@ -25,6 +25,9 @@ use std::{
 use louiselm_capture::{NetworkProfile, NetworkProfileKind, TlsIdentity};
 use rustix::net::{self, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
 
+#[path = "support/socket_fixture.rs"]
+mod socket_fixture;
+
 const SOCKET: &str = "/run/louiselm-phone-host/registration.sock";
 
 struct OwnedChild(Option<Child>);
@@ -137,7 +140,7 @@ fn pair(root: &Path, output: &Path) -> Output {
     reason = "one real CLI lifecycle covers matching, refusal and capture-only behavior"
 )]
 fn pair_and_serve_consume_registration_without_granting_authority() {
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = socket_fixture::root().unwrap();
     let root = temporary.path().join("existing");
     let capture = root.join("state/louiselm/capture");
     let identity = TlsIdentity::load_or_create(capture.join("tls")).unwrap();
