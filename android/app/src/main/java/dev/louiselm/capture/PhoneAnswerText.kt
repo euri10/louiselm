@@ -13,6 +13,9 @@ import android.text.style.TypefaceSpan
 // Limit both parser work and Android's cost of copying/layout of densely styled text.
 private const val MAX_SPANS = 128
 private const val MAX_DEPTH = 8
+private const val MAX_TABLE_CHARS = 8192
+
+private val dividerCell = Regex(":?-{3,}:?")
 
 private val heading = Regex("^#{1,6} (?=\\S)")
 private val listItem = Regex("^( {0,12})([-+*]|[0-9]{1,9}[.)]) (?=\\S)")
@@ -48,11 +51,19 @@ private class AnswerText(private val em: Int) {
             if (opening == null) {
                 val start = text.length
                 val count = spans.size
-                if (!paragraph(line)) {
-                    // A broken delimiter leaves the whole line, including its prefix, intact.
+                val first = i - 1
+                val headers = tableHeaders(line, lines.getOrNull(i))
+                val formatted = if (headers == null) paragraph(line) else {
+                    i++ // Skip the divider.
+                    val body = i
+                    while (i < lines.size && '|' in lines[i] && !fence.matches(lines[i])) i++
+                    table(headers, lines.subList(body, i))
+                }
+                if (!formatted) {
+                    // Roll back the entire paragraph or table, including any earlier cells.
                     text.setLength(start)
                     spans.subList(count, spans.size).clear()
-                    text.append(line)
+                    lines.subList(first, i).joinTo(text, "\n")
                 }
             } else {
                 val marker = opening.groupValues[1]
@@ -81,6 +92,36 @@ private class AnswerText(private val em: Int) {
         val result = SpannableString(text.toString())
         for (span in spans) result.setSpan(span.value, span.start, span.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         return result
+    }
+
+    private fun cells(line: String) = line.trim().removePrefix("|").removeSuffix("|").split('|').map { it.trim() }
+
+    private fun tableHeaders(line: String, divider: String?): List<String>? {
+        if (divider == null || '|' !in line || '|' !in divider || line.startsWith("    ") || line.startsWith('\t')) return null
+        val markers = cells(divider)
+        if (markers.size < 2 || !markers.all(dividerCell::matches)) return null
+        return cells(line).takeIf { it.size == markers.size && it.none(String::isEmpty) }
+    }
+
+    // Keep each value with its heading when the answer wraps, including in the spoken label.
+    private fun table(headers: List<String>, rows: List<String>): Boolean {
+        val start = text.length
+        for ((index, row) in rows.withIndex()) {
+            val values = cells(row)
+            if (values.size != headers.size) return false
+            if (index > 0) text.append("\n\n")
+            for (column in headers.indices) {
+                if (column > 0) text.append('\n')
+                val label = text.length
+                if (!inline(headers[column], 0)) return false
+                style(StyleSpan(Typeface.BOLD), label)
+                text.append(": ")
+                if (!inline(values[column], 0)) return false
+                // Repeated headings can expand a short source far beyond one message.
+                if (text.length - start > MAX_TABLE_CHARS || spans.size > MAX_SPANS) return false
+            }
+        }
+        return rows.isNotEmpty()
     }
 
     private fun paragraph(line: String): Boolean {

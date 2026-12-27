@@ -47,11 +47,42 @@ class PhoneAnswerTextTest {
     }
 
     @Test
+    fun tableRowsRepeatTheirHeadersAndKeepInlineFormattingInReadingOrder() {
+        val raw = "| **Name** | Value |\n|---|---|\n| *A* | B |"
+        val pair = render(raw)
+        assertEquals("Name: A\nValue: B", pair.toString())
+        assertEquals(Typeface.ITALIC, (pair as Spanned).ranges<StyleSpan>().getValue("A").style)
+        val table = "Day | Trail | Note\n:--- | :---: | ---:\nMon | `Bay` | [map](https://example.org)\n| Tue | Hill | |"
+        val text = render("## Plan\n$table\nDone") as Spanned
+        assertEquals("Plan\nDay: Mon\nTrail: Bay\nNote: map (https://example.org)\n\nDay: Tue\nTrail: Hill\nNote: \nDone",
+            text.toString())
+        for (label in listOf("Day", "Trail", "Note")) {
+            assertEquals(Typeface.BOLD, text.ranges<StyleSpan>().getValue(label).style)
+        }
+        assertEquals("monospace", text.ranges<TypefaceSpan>().getValue("Bay").family)
+        assertTrue(text.ranges<ClickableSpan>().isEmpty())
+    }
+
+    @Test
+    fun incompleteAmbiguousAndExcessiveTablesStayLiteral() {
+        val header = "| Place | Time |\n| --- | --- |"
+        val row = "\n| Lake | Noon |"
+        for (raw in listOf(
+            header, header + "\n| Lake |", header + row + "\n| Extra | Pipe | Here |",
+            header + "\n| **unfinished | Noon |", header + "\n| a\\|b | Noon |",
+            "| A | B |\n| --- |\n| Lake | Noon |", "| | B |\n| --- | --- |$row",
+            header + row.repeat(65), header.replace("Place", "p".repeat(2000)) + row.repeat(6),
+        )) assertEquals(raw, render(raw).toString())
+        val table = header + row
+        assertEquals(table, render("```\n$table\n```").toString())
+    }
+
+    @Test
     fun malformedOrUnsupportedSyntaxIsLiteral() {
         for (raw in listOf(
             "**cut *short", "a_b_c", "2 * 3 * 4", "##", "####### title", "\\*escaped\\*",
             "![alt **text**](https://example.org)", "[oops](unfinished", "<b>**tag**</b>",
-            "| **Name** | Value |\n|---|---|\n| *A* | B |", "`unfinished **code**", "~~~\n**cut**",
+            "| **Name** | Value |\n|---|oops|\n| *A* | B |", "`unfinished **code**", "~~~\n**cut**",
             "```kt\n# plain\n```oops\n", "```\n```", "    **indented code**", "x".repeat(8192),
         )) assertEquals(raw, render(raw).toString())
     }

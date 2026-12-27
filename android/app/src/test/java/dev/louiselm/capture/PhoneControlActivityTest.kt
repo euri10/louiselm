@@ -10513,8 +10513,10 @@ class PhoneControlActivityTest {
     @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h912dp-port-mdpi")
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     fun markdownLiveAndSavedKeepOneSelectableAnswerAndOnlyLiveDrawCanAcknowledge() {
-        val raw = "## Maps\n- **Download** the *north trail*\n  - Use `offline` mode\n1. Open [Guide](https://example.org)\n2. Go"
-        val rendered = "Maps\n• Download the north trail\n  • Use offline mode\n1. Open Guide (https://example.org)\n2. Go"
+        val raw = "## Maps\n- **Download** the *north trail*\n  - Use `offline` mode\n1. Open [Guide](https://example.org)\n2. Go\n" +
+            "| Day | Walk | Distance | Notes |\n| --- | --- | --- | --- |\n| Fri | Bay | 3 km | Flat |\n| Sat | Ridge | 12 km | Follow the blue markers past the old mill. |"
+        val rendered = "Maps\n• Download the north trail\n  • Use offline mode\n1. Open Guide (https://example.org)\n2. Go\n" +
+            "Day: Fri\nWalk: Bay\nDistance: 3 km\nNotes: Flat\n\nDay: Sat\nWalk: Ridge\nDistance: 12 km\nNotes: Follow the blue markers past the old mill."
         PhoneScreenFixture.latest = listOf(
             PhoneControlEntry.Message(1, "user", "How do I **start**?", false),
             PhoneControlEntry.Message(2, "assistant", raw, false),
@@ -10528,6 +10530,7 @@ class PhoneControlActivityTest {
             val message = agentMessage(rendered).single()
             assertTrue(message.isTextSelectable)
             assertTrue(message.text is android.text.Spannable)
+            assertEquals("Agent: $rendered", message.createAccessibilityNodeInfo().contentDescription.toString())
             assertTrue(message.urls.isEmpty())
             val labels = visibleLabels(activity.conversation)
             assertTrue(labels.indexOf(user.text.toString()) < labels.indexOf(rendered))
@@ -10557,6 +10560,31 @@ class PhoneControlActivityTest {
         assertNull(activity.sessionScreen.drawnAnswer())
         finishReceipts()
         assertEquals(1, PhoneScreenFixture.receipts.size)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w320dp-h640dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun markdownTableWrapsAtLargestTextWithOneRowOrderedLabel() {
+        RuntimeEnvironment.setFontScale(2f)
+        val note = "Follow the blue markers past the old mill."
+        val raw = "Day | Walk | Distance | Notes\n--- | --- | --- | ---\nFri | Bay | 3 km | Flat\nSat | Ridge | 12 km | $note"
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(1, "assistant", raw, false))
+        openRotationSession()
+        val scroll = activity.scroll
+        scroll.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY))
+        scroll.layout(0, 0, 320, 640)
+        val expected = "Day: Fri\nWalk: Bay\nDistance: 3 km\nNotes: Flat\n\nDay: Sat\nWalk: Ridge\nDistance: 12 km\nNotes: $note"
+        val answer = agentMessage(expected).single()
+        assertEquals("Agent: $expected", answer.createAccessibilityNodeInfo().contentDescription.toString())
+        assertTrue(answer.textSize > 18f)
+        assertTrue(answer.lineCount > expected.lines().size)
+        assertEquals(expected.length, answer.layout.getLineEnd(answer.lineCount - 1))
+        for (line in 0 until answer.lineCount) {
+            assertEquals(0, answer.layout.getEllipsisCount(line))
+            assertTrue(answer.layout.getLineWidth(line) <= answer.width)
+        }
     }
 
     @Test
