@@ -1,7 +1,9 @@
 package dev.louiselm.capture
 
 import android.app.KeyguardManager
+import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.os.CancellationSignal
 import android.os.Looper
 import android.os.PowerManager
@@ -351,6 +353,9 @@ class PhoneActActivityTest {
     private fun checkBar(text: String) {
         layoutHome()
         val view = requireNotNull(message(text)) { text }
+        val background = activity.sessionScreen.results.bar.background as GradientDrawable
+        assertEquals(Color.BLACK or PALE, background.color?.defaultColor)
+        assertEquals(Color.BLACK or INK, view.currentTextColor)
         if (activity.resources.configuration.fontScale == 2f) {
             assertTrue("The bar must scale with the cards", view.textSize > view.dp(24))
         }
