@@ -11,7 +11,6 @@ local nvim = vim
 ---@field is_live fun(session: louiselm.session.Session): boolean Whether this Session has a usable attached view.
 ---@field is_visible fun(session: louiselm.session.Session): boolean Whether the current host buffer belongs to this Session.
 ---@field report_error fun(session: louiselm.session.Session, message: string) Append an error to its transcript.
----@field resolved fun(session: louiselm.session.Session, request_id: unknown) Resolve its Attention item after a sent response.
 
 ---@class louiselm.ui.Decisions: louiselm.ui.DecisionsOptions
 ---@field package active? louiselm.ui.ChatDecision Currently presented request.
@@ -249,9 +248,6 @@ local function settle(self, decision, result, rpc_error)
       or (send_error ~= nil and "decision response failed" or "decision response could not be sent")
     self.report_error(decision.session, message)
     return false, message
-  end
-  if decision.interaction == nil then
-    self.resolved(decision.session, decision.data.request_id)
   end
   return true
 end
@@ -645,7 +641,6 @@ function M.new(options)
     is_live = options.is_live,
     is_visible = options.is_visible,
     report_error = options.report_error,
-    resolved = options.resolved,
     queue = {},
     disposed = false,
     presenting = false,

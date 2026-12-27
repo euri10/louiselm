@@ -453,16 +453,6 @@ function M.register()
         report_error(message)
       end
     end,
-    resolved = function(session, request_id)
-      if chat == nil then
-        return
-      end
-      local view = chat.views[session:inspect().id]
-      local session_id = session:inspect().acp_session_id
-      if view ~= nil and view.session == session and chat.attention ~= nil and session_id ~= nil then
-        chat.attention:permission_resolved(session_id, request_id)
-      end
-    end,
   })
 
   ---@param method "switch_session"|"hand_off"|"inspect_tool"|"inspect_mcp"|"close_session"|"cancel"|"stop_and_send"|"manage_queue"|"session_options"|"pick_skill"|"mention_buffer"|"mention_diagnostics"

@@ -185,7 +185,7 @@ T["recovery replays queued conditions and clears then rearms warnings"] = functi
   f:observe(attention)
   f:reject(attention)
   attention:permission_required({ acp_session_id = "waiting", current_turn = 1 }, { request_id = 7 })
-  attention:permission_resolved("waiting", 7)
+  attention:permissions_retired("waiting", { 7 })
   attention:turn_done({
     agent = "mock",
     acp_session_id = "unseen",

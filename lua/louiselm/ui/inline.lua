@@ -205,7 +205,6 @@ function M.new(api, options)
       report_error = function(_, message)
         nvim.notify("louiselm: " .. message, nvim.log.levels.ERROR)
       end,
-      resolved = function() end,
     })
   return inline, nil
 end

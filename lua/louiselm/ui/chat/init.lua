@@ -1535,10 +1535,10 @@ local function handle_event(self, view, event, completed_state)
     elseif type(data) == "table" and data.remembered_decision ~= nil then
       view.renderer:append({ "Warning: remembered decision requires a compatible once-only option" })
     end
-  elseif event.type == "permission_cancelled" then
+  elseif event.type == "permission_cancelled" or event.type == "permission_resolved" then
     local state = view.session:inspect()
     if self.attention ~= nil and state.acp_session_id ~= nil and type(event.data) == "table" then
-      self.attention:permission_cancelled(state.acp_session_id, event.data.request_ids)
+      self.attention:permissions_retired(state.acp_session_id, event.data.request_ids)
     end
   elseif event.type == "turn_done" then
     view.renderer:finish_turn()
@@ -1897,13 +1897,6 @@ function M.new(api, options)
         local _, view = decision_host(session, false)
         if view ~= nil then
           view.renderer:append({ "Error: " .. message })
-        end
-      end,
-      resolved = function(session, request_id)
-        local state = session:inspect()
-        local owner = decision_host(session, false)
-        if owner ~= nil and owner.attention ~= nil and state.acp_session_id ~= nil then
-          owner.attention:permission_resolved(state.acp_session_id, request_id)
         end
       end,
     })

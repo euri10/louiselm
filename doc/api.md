@@ -1478,17 +1478,17 @@ louiselm.session.EventType:
 
 ### louiselm.session.PermissionCancelledData
 
-- `request_ids: (string|number)[]` -- Requests whose UI authority was retired by Session cancellation, failure or Disposal; no delivery claim.
+- `request_ids: (string|number)[]` -- Exact ACP request IDs retired by the Session.
 
 ### louiselm.session.PermissionCancelledEvent
 
-- `data: louiselm.session.PermissionCancelledData`
+- `data: louiselm.session.PermissionCancelledData` -- Cancellation, failure or Disposal retired these requests without a delivery claim.
 - `session_id: string` -- Local session identifier.
 - `type: "permission_cancelled"`
 
 ### louiselm.session.PermissionResolvedEvent
 
-- `data: louiselm.session.PermissionCancelledData` -- Requests answered through their Session responder; retire other presentations.
+- `data: louiselm.session.PermissionCancelledData` -- A client answered through the Session responder. Retire these requests and their Attention items.
 - `session_id: string` -- Local session identifier.
 - `type: "permission_resolved"`
 

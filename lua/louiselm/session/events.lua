@@ -186,15 +186,15 @@
 ---@field respond fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string? Permission response callback.
 
 ---@class louiselm.session.PermissionCancelledData
----@field request_ids (string|number)[] Requests whose UI authority was retired by Session cancellation, failure or Disposal; no delivery claim.
+---@field request_ids (string|number)[] Exact ACP request IDs retired by the Session.
 
 ---@class louiselm.session.PermissionCancelledEvent: louiselm.session.EventBase
 ---@field type "permission_cancelled"
----@field data louiselm.session.PermissionCancelledData
+---@field data louiselm.session.PermissionCancelledData Cancellation, failure or Disposal retired these requests without a delivery claim.
 
 ---@class louiselm.session.PermissionResolvedEvent: louiselm.session.EventBase
 ---@field type "permission_resolved"
----@field data louiselm.session.PermissionCancelledData Requests answered through their Session responder; retire other presentations.
+---@field data louiselm.session.PermissionCancelledData A client answered through the Session responder. Retire these requests and their Attention items.
 
 ---@class louiselm.session.QuestionOption
 ---@field label string Offered answer, preserved verbatim.

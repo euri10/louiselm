@@ -49,7 +49,6 @@ local decisions = Decisions.new({
   report_error = function(message)
     error(message)
   end,
-  resolved = function() end,
 })
 local chat =
   assert(Chat.new(api, { markdown_highlighting = false, start_insert_on_switch = false, decisions = decisions }))

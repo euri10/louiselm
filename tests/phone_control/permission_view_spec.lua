@@ -9,6 +9,16 @@ local answer_gate = require("tests.fixtures.phone_answer_gate")
 local nvim = vim
 local T = MiniTest.new_set()
 
+local function observe_attention(api, session)
+  local chat = assert(require("louiselm.ui.chat").new(api, { start_insert_on_switch = false }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  local observer = require("permission_attention")(chat)
+  assert(chat:attach(session, { background = true }))
+  return observer, chat
+end
+
 T["a late phone read follows the desktop permission responder"] = function()
   local root = nvim.fn.getcwd()
   local directory = nvim.fn.tempname()
@@ -52,6 +62,7 @@ T["a late phone read follows the desktop permission responder"] = function()
   assert(nvim.wait(6000, function()
     return session:inspect().status == "ready"
   end))
+  local observer, chat = observe_attention(api, session)
   assert(session:prompt("fixture request", function() end))
   assert(nvim.wait(6000, function()
     return permission ~= nil
@@ -95,7 +106,19 @@ T["a late phone read follows the desktop permission responder"] = function()
   local encoded = nvim.json.encode(page)
   MiniTest.expect.equality(encoded:find("mock.txt", 1, true), nil)
   MiniTest.expect.equality(encoded:find("allow-once", 1, true), nil)
-  assert(permission.respond({ outcome = { outcome = "selected", optionId = "allow-once" } }))
+  local id = observer.pending()
+  -- Diff reads the file relative to the editor's current directory.
+  assert(nvim.fn.writefile({ "old" }, directory .. "/mock.txt") == 0)
+  MiniTest.finally(function()
+    nvim.fn.chdir(root)
+  end)
+  nvim.fn.chdir(directory)
+  assert(chat:switch(session:inspect().id))
+  assert(nvim.wait(6000, function()
+    return nvim.bo.filetype == "diff"
+  end))
+  nvim.api.nvim_feedkeys("a", "mx!", false)
+  observer.resolved(id)
   MiniTest.expect.equality(read(page.revision).code, "stale_subject")
   MiniTest.expect.equality(read().current_permission, nil)
   assert(nvim.wait(6000, function()
@@ -182,6 +205,8 @@ T["a phone permission answer uses the live ACP request boundary"] = function()
   assert(nvim.wait(6000, function()
     return session:inspect().status == "ready"
   end))
+  local observer, chat = observe_attention(api, session)
+  local attention = assert(chat.attention)
   assert(session:prompt("permission answer"))
   assert(nvim.wait(6000, function()
     return permission ~= nil
@@ -193,9 +218,11 @@ T["a phone permission answer uses the live ACP request boundary"] = function()
   assert(nvim.wait(6000, function()
     return page ~= nil
   end))
+  local id = observer.pending()
   local outcome, reason = session:answer_phone(page.subject, page.revision, page.revision, 1, {})
   MiniTest.expect.equality({ outcome, reason }, { "not_sent", "unavailable" })
   MiniTest.expect.equality(session:inspect().status, "waiting_permission")
+  MiniTest.expect.equality(observer.pending(), id)
   local gate, peer = answer_gate(session, page, page.revision, 1)
   local witness = ""
   peer:read_start(function(err, chunk)
@@ -214,6 +241,17 @@ T["a phone permission answer uses the live ACP request boundary"] = function()
     gate_id = string.rep("03", 16),
   })
   MiniTest.expect.equality(permission.respond({ outcome = { outcome = "cancelled" } }), false)
+  assert(nvim.wait(6000, function()
+    return session:inspect().status == "ready" and nvim.tbl_count(attention.entries) > 0
+  end))
+  observer.resolved(id)
+  local _, ready = next(attention.entries)
+  assert(ready)
+  MiniTest.expect.equality(ready.kind, "turn_ready")
+  assert(session:mark_answer_seen(ready.turn_id))
+  assert(nvim.wait(6000, function()
+    return next(attention.entries) == nil
+  end))
 end
 
 T["permission display bounds and marks missing fields"] = function()

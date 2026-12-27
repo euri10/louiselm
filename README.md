@@ -288,6 +288,8 @@ Session creation/loading options when an operation needs no supplied servers.
   per Agent.
 - **Track Attention.** Open `:LouiselmAttention` to see ready turns, permission
   requests and Session failures stored by the optional capture service.
+  Answering on your phone or desktop clears only that permission request.
+  An unread reply stays in Attention until you view it.
 - **Capture speech.** Optional desktop commands record durable local audio and
   manage transcription. `:LouiselmCaptureInbox` shows pending captures alongside
   completed transcripts in a read-only buffer. It preserves line breaks and

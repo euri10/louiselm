@@ -83,7 +83,6 @@ local function fixture(claim, change_request, plan)
         report_error = function()
           error("desktop interaction failed")
         end,
-        resolved = function() end,
       })
       local chat = assert(Chat.new(api, { markdown_highlighting = false, decisions = decisions }))
       views[#views + 1] = { chat = chat, decisions = decisions }

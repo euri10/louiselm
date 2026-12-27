@@ -84,10 +84,14 @@ local decisions = Decisions.new({
   report_error = function(message)
     error(message)
   end,
-  resolved = function() end,
 })
 local chat =
   assert(Chat.new(api, { markdown_highlighting = false, start_insert_on_switch = false, decisions = decisions }))
+local attention
+if (nvim.env.LOUISELM_TEST_INTERACTION or ""):match("^permission_") then
+  nvim.opt.runtimepath:append(root .. "/tests")
+  attention = require("permission_attention")(chat)
+end
 assert(chat:attach(session))
 assert(nvim.wait(10000, function()
   return session:inspect().status == "ready" and Louise.phone_control_subject(session) ~= nil
@@ -99,6 +103,7 @@ end))
 assert(nvim.wait(10000, function()
   return permission ~= nil or (interaction ~= nil and decisions:has_request(session, interaction.data.request_id, true))
 end))
+local permission_id = attention and attention.pending()
 io.stdout:write(nvim.json.encode(assert(Louise.phone_control_subject(session))), "\n")
 io.stdout:flush()
 local closed = false
@@ -194,6 +199,7 @@ input:read_start(function(err, data)
         "original prompt did not complete"
       )
       if permission ~= nil then
+        assert(attention).resolved(permission_id)
         assert(not permission.respond({ outcome = { outcome = "selected", optionId = "allow-test" } }))
         io.stdout:write("verified\n")
         io.stdout:flush()

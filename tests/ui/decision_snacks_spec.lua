@@ -132,7 +132,6 @@ T["upstream reason precedes Snacks choices without selecting or changing their l
       is_live = function() return true end,
       is_visible = function() return vim.api.nvim_get_current_buf() == state.buffer end,
       report_error = function(_, message) error(message) end,
-      resolved = function() end,
     })
     state.decisions:request(state.session, {
       request_id = 9,
@@ -509,7 +508,6 @@ T["the Decisions controller isolates real Snacks requests across Session switche
       is_live = function(session) return hosts[session] ~= nil end,
       is_visible = function(session) return vim.api.nvim_get_current_buf() == hosts[session] end,
       report_error = function(_, message) error(message) end,
-      resolved = function() end,
     })
     function state.switch(session)
       local suspension = owner:suspend()

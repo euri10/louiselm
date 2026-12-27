@@ -30,7 +30,7 @@ end
 
 local function harness()
   local origin, window = nvim.api.nvim_get_current_buf(), nvim.api.nvim_get_current_win()
-  local hosts, responses, errors, resolved = {}, {}, {}, {}
+  local hosts, responses, errors = {}, {}, {}
   local owner = Decisions.new({
     is_live = function(session)
       return hosts[session] ~= nil and nvim.api.nvim_buf_is_valid(hosts[session])
@@ -40,9 +40,6 @@ local function harness()
     end,
     report_error = function(_, message)
       errors[#errors + 1] = message
-    end,
-    resolved = function(_, id)
-      resolved[#resolved + 1] = id
     end,
   })
   MiniTest.finally(function()
@@ -91,7 +88,7 @@ local function harness()
       return true
     end)
   end
-  return owner, session, show, request, responses, errors, resolved, hosts, window
+  return owner, session, show, request, responses, errors, hosts, window
 end
 
 local function choose(index)
@@ -218,7 +215,7 @@ T["interaction and Diff response failures are reported once by their decision ow
 end
 
 T["background requests wait without blocking the visible Session"] = function()
-  local owner, session, show, request, responses, _, _, hosts = harness()
+  local owner, session, show, request, responses, _, hosts = harness()
   local first, second = session("session-1"), session("session-2")
   show(second)
   local windows = #nvim.api.nvim_list_wins()
@@ -247,7 +244,7 @@ T["background requests wait without blocking the visible Session"] = function()
 end
 
 T["switching hides without settling and invalidates old presentation callbacks"] = function()
-  local owner, session, show, request, responses, _, resolved = harness()
+  local owner, session, show, request, responses = harness()
   local first, second = session("session-1"), session("session-2")
   show(first)
   request(first, "pending")
@@ -271,11 +268,10 @@ T["switching hides without settling and invalidates old presentation callbacks"]
     responses,
     { { id = "pending", result = { outcome = { outcome = "selected", optionId = "allow" } } } }
   )
-  MiniTest.expect.equality(resolved, { "pending" })
 end
 
 T["ordinary window navigation suspends and restores the owning Session"] = function()
-  local owner, session, show, request, responses, _, _, hosts, window = harness()
+  local owner, session, show, request, responses, _, hosts, window = harness()
   local first, second = session("session-1"), session("session-2")
   show(first)
   request(first, "pending")
@@ -394,7 +390,7 @@ end
 
 T["fast cancellation revokes visible and queued requests before scheduled cleanup"] = function()
   for _, presented in ipairs({ true, false }) do
-    local owner, session, show, request, responses, errors, _, hosts = harness()
+    local owner, session, show, request, responses, errors, hosts = harness()
     local first = session("cancel-in-fast-event")
     show(first)
     if presented then

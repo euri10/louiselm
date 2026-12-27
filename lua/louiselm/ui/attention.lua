@@ -37,8 +37,7 @@ local PrivateFile = require("louiselm.private_file")
 ---@field seen fun(self: louiselm.ui.Attention, session_id: string, turn_id: string)
 ---@field prompt_started fun(self: louiselm.ui.Attention, session_id: string)
 ---@field permission_required fun(self: louiselm.ui.Attention, state: table, data: table, phone_control?: table)
----@field permission_resolved fun(self: louiselm.ui.Attention, session_id: string, request_id: string|number)
----@field permission_cancelled fun(self: louiselm.ui.Attention, session_id: string, request_ids: table)
+---@field permissions_retired fun(self: louiselm.ui.Attention, session_id: string, request_ids: (string|number)[])
 ---@field session_failed fun(self: louiselm.ui.Attention, state: table, phone_control?: table)
 ---@field session_resumed fun(self: louiselm.ui.Attention, session_id: string)
 ---@field session_disposed fun(self: louiselm.ui.Attention, session_id: string)
@@ -470,7 +469,7 @@ function Attention:permission_required(state, data, phone_control)
   then
     return
   end
-  local request_id = tostring(data.request_id)
+  local request_id = nvim.json.encode(data.request_id)
   local key = {
     subject_kind = "session",
     subject_id = state.acp_session_id,
@@ -496,37 +495,20 @@ function Attention:permission_required(state, data, phone_control)
   })
 end
 
----Clear one resolved ACP permission request.
+---Clear only permissions answered or cancelled by this Session.
 ---@param self louiselm.ui.Attention
 ---@param session_id string Agent-side Session identifier.
----@param request_id string|number ACP request identifier.
-function Attention:permission_resolved(session_id, request_id)
-  if self.disposed then
-    return
-  end
-  clear_entries(self, function(entry)
-    return entry.kind == "permission_required"
-      and entry.session_id == session_id
-      and tostring(entry.request_id) == tostring(request_id)
-  end)
-end
-
----Clear ACP permission requests cancelled by the Session lifecycle.
----@param self louiselm.ui.Attention
----@param session_id string Agent-side Session identifier.
----@param request_ids table ACP request identifiers.
-function Attention:permission_cancelled(session_id, request_ids)
+---@param request_ids (string|number)[] ACP request identifiers.
+function Attention:permissions_retired(session_id, request_ids)
   if self.disposed or type(request_ids) ~= "table" then
     return
   end
-  local cancelled = {}
+  local retired = {}
   for _, request_id in ipairs(request_ids) do
-    cancelled[tostring(request_id)] = true
+    retired[request_id] = true
   end
   clear_entries(self, function(entry)
-    return entry.kind == "permission_required"
-      and entry.session_id == session_id
-      and cancelled[tostring(entry.request_id)] == true
+    return entry.kind == "permission_required" and entry.session_id == session_id and retired[entry.request_id] == true
   end)
 end
 
