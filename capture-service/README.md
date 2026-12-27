@@ -44,8 +44,9 @@ remain deliberate operator actions.
 Install or update the binary manually using `scripts/install-capture-service`
 from the checkout, inspect the example environment file, then start or restart
 the service at a safe boundary. Plugin setup and health never run the installer
-or restart the service. Editor choices (`attention.enabled` and `capture.enabled`)
-enable client integrations and cannot control a shared daemon.
+or restart the service. Editor choices (`attention.enabled`, `capture.enabled`
+and `phone_control.enabled`) enable client integrations and cannot control a
+shared daemon.
 
 ## Commands
 
@@ -170,11 +171,12 @@ If `forget` reports `unavailable` because the grant write failed, pairing
 revocation is still attempted; inspect device status before retrying.
 `disable` revokes workspace access while retaining capture;
 `forget` revokes both. Re-enabling needs a new enrollment and approval. The
-Neovim controller must use the same capture state directory as the receiver
-and keep phone control enabled. After unlock, Session cards and private
-notification taps use signed reads. An old controller or Session identity
-cannot select a replacement. Only reading the exact live answer can clear
-its unread state. Pending requests remain until decided.
+Neovim controller must use the same capture state directory as the receiver.
+Keep phone control enabled on the receiver for Session reads. After unlock,
+Session cards and private notification taps use signed reads. An old
+controller or Session identity cannot select a replacement. Only reading
+the exact live answer can clear its unread state. Pending requests remain
+until decided.
 
 Phone action evidence is retained without automatic expiry in the private
 capture state directory, without prompts or result copies. A currently
@@ -208,15 +210,16 @@ deletes the native owner's journal or conversation.
 ### Send from a personal desktop
 
 `:checkhealth louiselm` checks the configured `capture.service` command with
-`phone-control verify-process --help` when phone control is enabled, independently
-of desktop recording. Its result appears as a notification. Success means only
-that this help command exited successfully; it does not establish Send readiness.
+`phone-control verify-process --help` when the editor allows phone actions,
+independently of desktop recording. Its result appears as a notification.
+Success means only that this help command exited successfully. It does
+not establish Send readiness.
 The matching helper also supports the separate `phone-control verify-clock`
 command required at registration.
 If it fails, check the configured executable and arguments: the helper may be
-older, or the command may be invalid. Set `phone_control = { enabled = false }`
-to disable actions and this check. Neovim still attaches for approved reads
-and uses the configured helper to verify requests.
+older, or the command may be invalid. Actions and this check are off by
+default. Neovim still attaches for approved reads and uses the configured
+helper to verify requests.
 
 To update the default user-owned helper from this checkout, use
 `scripts/install-capture-service`. For a custom direct executable path, build
@@ -234,9 +237,9 @@ manual update; health does not install or restart anything.
 
 Set `LOUISELM_RECEIVER_ENABLED=true` and `LOUISELM_PHONE_CONTROL_ENABLED=true`
 for the receiver. Use the same capture state directory in Neovim and the
-receiver. Each editor connects after setup. To keep an editor read-only,
-set `phone_control = { enabled = false }`. To allow actions, set it to true
-(the current default). Reconnecting preserves that choice.
+receiver. Each editor connects read-only by default. To allow actions,
+add `phone_control = { enabled = true },` to that editor's `setup`.
+Reconnecting preserves that choice.
 Pair the phone, then [enroll it for phone control](../android/README.md#phone-control-workspace).
 Approve `--group read` on the computer with the project roots and Agents
 the phone may read. For actions, also approve `--group operate_sessions`.

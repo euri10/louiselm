@@ -169,8 +169,10 @@ receiver and its local command first, then the plugin, then the phone.
 2. Select the phone by name and pairing time. Stop if uncertain. Use the
    arrow keys and Enter to review folders, Agents and permissions. Space
    toggles a choice. The starting folder is Neovim’s working directory.
-   **Read content** is required. **Operate Sessions** is separate. This
-   covers current and future Sessions in those folders for the selected Agents.
+   **Read content** is required. Approval covers current and future Sessions
+   in those folders for the selected Agents. Actions are off by default.
+   To allow them, select **Operate Sessions** and add
+   `phone_control = { enabled = true },` to the owning editor's `setup`.
    Choose **Continue** to review. Press `s` to start the two minutes. On a paired
    phone open **Settings** → **Phone access**. Tap **Continue** once.
 3. Compare all eight digits on the unlocked phone and laptop. Only for a
@@ -228,12 +230,12 @@ reviewed again; it is never silently retargeted. **Refresh** reopens read
 authority without prompting. Disabling workspace access on the computer leaves
 capture pairing and recordings intact. Forgetting the phone also revokes pairing.
 
-Neovim connects to the local service after setup. With
-`phone_control = { enabled = false }` in the owning editor, you can still
+Neovim connects to the local service after setup. By default, you can
 list and open approved Sessions on the unlocked phone. You can read a
 pending request and keep local drafts. When you see “Read only. Reply in
 Neovim.”, answer in the editor. An existing Act period cannot override
-this setting. To act from the phone, enable control in that editor, approve
+this setting. To act from the phone, add
+`phone_control = { enabled = true },` to that editor's `setup`, approve
 **Operate Sessions** on the computer and authenticate on the phone.
 Pairing alone allows capture. It grants no Session access.
 
