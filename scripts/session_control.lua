@@ -7,6 +7,7 @@ local MAX_INPUT = 1024 * 1024
 local REPORT_GRACE_MS = 5000
 local RPC_TIMEOUT_MS = 5000
 local MAX_SILENCE_MS = 10 * 60 * 1000
+local RETRY_PAUSE_MS = 20000
 local BUSY = "editor did not answer in time; its main loop is busy (an open prompt or long command blocks it)"
 local RESEND = "inspect this original ID, or resend the identical request, which never launches twice"
 local USAGE =
@@ -333,12 +334,23 @@ if not rpc_worker then
         end
       end
       pending = missing
-    until code ~= 124
-      or deadline
-      or worker_failure
-      or output_error
-      or #pending == 0
-      or now_ms() >= last_reply + MAX_SILENCE_MS
+      if code ~= 124 or deadline or worker_failure or output_error or #pending == 0 then
+        break
+      end
+      -- A blocked Neovim queues even disconnected clients. Retry once
+      -- immediately, then keep below its 33 queued connections in ten minutes.
+      local silence = now_ms() - last_reply
+      if silence >= 2 * RPC_TIMEOUT_MS and silence < MAX_SILENCE_MS then
+        local pause = math.min(RETRY_PAUSE_MS, math.ceil(MAX_SILENCE_MS - silence))
+        local _, reason = nvim.wait(pause, function()
+          return nvim.uv.fs_stat(socket) == nil
+        end, 250)
+        if reason == -2 then
+          worker_failure = "wait interrupted; child unchanged"
+          break
+        end
+      end
+    until now_ms() >= last_reply + MAX_SILENCE_MS
 
     local reason = worker_failure or "wait worker ended without a response"
     if code == 124 and not worker_failure then

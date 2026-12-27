@@ -380,9 +380,10 @@ delivery, stop reason and error. Unknown IDs report `outcome=unknown`.
 
 Each inspection has a five-second limit. A finite wait stops at the first
 stalled inspection or when its overall budget expires. With `--unlimited`,
-a busy editor triggers another read of the outstanding IDs. Already printed
-IDs stay out of subsequent requests. Any reply, even for an operation still
-running, restarts the ten-minute limit on silence.
+the first stall triggers an immediate retry for unreported IDs only. If the
+editor stays busy, the helper pauses 20 seconds between further attempts
+to avoid filling the editor's connection queue. Any reply, even for an
+operation still running, restarts the ten-minute limit on silence.
 
 After ten minutes without a reply under `--unlimited`, or immediately on
 connection failure in either mode, each outstanding ID reports

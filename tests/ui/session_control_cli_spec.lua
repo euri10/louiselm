@@ -1609,6 +1609,28 @@ T["wait accounts for every ID when the editor vanishes"] = function()
   end
 end
 
+T["unlimited wait notices a vanished socket during the retry pause"] = function()
+  local child, directory = server([[
+local M = { calls = 0 }
+function M.session_control(r)
+  assert(r.action == "inspect")
+  M.calls = M.calls + 1
+  if M.calls == 1 then
+    vim.uv.sleep(12500)
+    vim.fn.serverstop(M.socket)
+  end
+  return { id = r.id, phase = "running" }
+end
+return M
+]])
+  child.lua("require('louiselm').socket = ...", { directory .. "/editor.sock" })
+  local result = run(directory, { "wait", "a", "--unlimited" }, nil, nil, 22000)
+  MiniTest.expect.equality(result.code, 1)
+  MiniTest.expect.equality(records(result), {
+    { id = "a", outcome = "unknown", error = "could not connect to the editor in NVIM" },
+  })
+end
+
 T["watch coalesces activity alone and publishes waits and settlement at fixed revision"] = function()
   local _, directory = server([[
 local calls = 0

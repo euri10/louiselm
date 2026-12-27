@@ -250,8 +250,9 @@ to continue through the decision. Use `watch` for progress updates too.
 Allow for tool startup. The default wait budget is 60 seconds. Use
 `--unlimited` only for explicitly requested unlimited supervision. Each
 inspection has five seconds. A finite wait stops if the editor is busy.
-`--unlimited` quietly retries inspections for unreported IDs until the editor
-answers. Any reply restarts the ten-minute limit on silence. After ten minutes
+`--unlimited` quietly retries inspections for unreported IDs, first immediately
+and then with 20-second pauses while the editor stays busy.
+Any reply restarts the ten-minute limit on silence. After ten minutes
 without a reply, or immediately if the editor disappears, the remaining IDs
 report `unknown`. On `unknown`, inspect the original IDs. Wait again only for
 unresolved work within the agreed budget. Expiry leaves children unchanged.
