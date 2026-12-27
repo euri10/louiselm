@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise release synchronization against disposable local Git repositories."""
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -40,6 +41,10 @@ class ReleaseSync(unittest.TestCase):
         self.base = self.git(self.work, "rev-parse", "HEAD")
         self.git(self.work, "push", "--quiet", str(self.destination), "HEAD:refs/heads/main")
         (self.work / "release.txt").write_text("approved\n")
+        self.summary = ".github/release-summaries/plugin-v0.1.0.md"
+        (self.work / self.summary).parent.mkdir(parents=True)
+        (self.work / self.summary).write_text("Approved fixture\n")
+        self.git(self.work, "add", self.summary)
         self.commit("release")
         self.sha = self.git(self.work, "rev-parse", "HEAD")
         self.records = [
@@ -99,18 +104,43 @@ class ReleaseSync(unittest.TestCase):
         self.assertEqual(self.git(self.destination, "show", "refs/heads/main:.gitlab-ci.yml"), "existing: pipeline")
         self.git(self.destination, "merge-base", "--is-ancestor", self.base, self.sha)
 
-    def test_actual_publisher_records_drive_synchronization(self):
+    def publisher(self, sha):
         spec = importlib.util.spec_from_file_location("publication_fixture", SYNC.with_name("test-plugin-release.py"))
         publication = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(publication)
-        publication.SHA = self.sha
+        publication.SHA = sha
         fixture = publication.Publication()
         fixture.setUp()
-        records = fixture.publish()
+        return fixture
+
+    def test_absent_file_on_old_commit_and_symlink_on_new_commit(self):
+        old = self.publisher(self.base)
+        with contextlib.chdir(self.work):
+            old.publish()
+        self.assertEqual(old.writes, [("releases/7", {"draft": False, "make_latest": "false"})])
+
+        path = self.work / self.summary
+        path.unlink()
+        path.symlink_to("../../release.txt")
+        self.git(self.work, "commit", "--quiet", "-am", "link instead of summary")
+        linked = self.publisher(self.git(self.work, "rev-parse", "HEAD"))
+        with contextlib.chdir(self.work), self.assertRaisesRegex(ValueError, "must be a regular file"):
+            linked.publish()
+        self.assertFalse(linked.writes)
+
+    def test_actual_publisher_records_drive_synchronization(self):
+        fixture = self.publisher(self.sha)
+        notes = fixture.draft["body"]
+        (self.work / self.summary).write_text("Later revision\n")
+        self.git(self.work, "commit", "--quiet", "-am", "advance main")
+        with contextlib.chdir(self.work):
+            records = fixture.publish()
+        self.assertEqual(fixture.draft["body"], "Approved fixture\n\n" + notes)
         self.assertEqual(records, [self.records[0] | {"release_id": 7}])
         self.assert_success(self.sync(records))
         self.assertEqual(self.refs(self.destination)["refs/tags/plugin-v0.1.0"],
                          self.refs(self.source)["refs/tags/plugin-v0.1.0"])
+        self.assertEqual(self.git(self.destination, "show", "plugin-v0.1.0:" + self.summary), "Approved fixture")
 
     def test_repeated_and_interrupted_sync_are_idempotent(self):
         self.git(self.work, "push", "--quiet", str(self.destination),

@@ -223,6 +223,25 @@ Never break main for a test.
 For the plugin verify `tag_name=plugin-v<version>`, `target_commitish=<full SHA>`,
 release `id`, `immutable=true`, `VERSION` and the manifest's `.` entry at that SHA.
 
+### Optional release summary
+
+Before merging a release PR, commit the maintainer-approved Markdown to
+`main` as `.github/release-summaries/<tag>.md`. Use the full tag, for example
+`plugin-v0.4.0.md` or `capture-v0.2.0.md`. Use a `docs:` commit. Check the
+file and the tag again when reviewing the refreshed release PR. Release
+Please can regenerate the PR and changelog without touching this file.
+
+The publisher reads the file at the checked release commit, even if `main`
+has advanced. It sends the summary, a blank line and the generated notes
+in the same request that publishes the draft. Without the file, the draft
+body stays unchanged. Retries skip the prefix if the draft already starts
+with it and leave published releases untouched.
+
+Use a regular UTF-8 file with visible text. A blank file, an invalid file
+or a combined body over 125,000 characters stops publication before Capture
+asset preparation. Check the combined length before merging. A later commit
+cannot change the file used by a retry of the original commit.
+
 ## GitLab release synchronization
 
 Hosted acceptance is blocked on `louiselm-component-releases-oa0d.6`.
@@ -239,8 +258,9 @@ GitLab `main` against that commit before one atomic, non-forced push of only
 already descended from the release is left intact; identical tags are no-ops.
 Other branches, tags, GitLab pipelines, and any GitLab-only commits already on
 that history are preserved. The job rechecks destination refs after the push.
-GitLab must support atomic pushes. Synchronization creates no GitLab Release or
-artifact and never changes either repository's visibility.
+GitLab must support atomic pushes. The mirrored tag includes the same committed
+summary file. Synchronization creates no GitLab Release or artifact and never
+changes either repository's visibility.
 
 Activation needs a dedicated GitLab deploy key with only the writes required
 for `oss-public/louiselm`, including protected `main` and release tags. Review

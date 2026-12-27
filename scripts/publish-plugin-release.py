@@ -77,6 +77,32 @@ def cancelled_plan(get, repository, run_id, sha):
     return plan
 
 
+def summary_file(sha, path):
+    # The workflow checks out full main history, which may have advanced on retry.
+    mode = subprocess.check_output(["git", "ls-tree", "--full-tree", "--format=%(objectmode)", sha, "--", path])
+    if not mode:
+        return None
+    require(mode.strip() in (b"100644", b"100755"), f"{path} must be a regular file")
+    return subprocess.check_output(["git", "cat-file", "blob", f"{sha}:{path}"])
+
+
+def publication_request(sha, tag, notes):
+    data = {"draft": False, "make_latest": "false"}
+    path = f".github/release-summaries/{tag}.md"
+    content = summary_file(sha, path)
+    if content is None:
+        return data
+    try:
+        summary = content.decode("utf-8-sig").rstrip()
+    except UnicodeDecodeError:
+        raise ValueError(f"{path} must be UTF-8") from None
+    require(summary, f"{path} is empty")
+    prefix = summary + "\n\n"
+    body = notes if notes.startswith(prefix) else prefix + notes
+    require(len(body) <= 125_000, f"{path} and generated notes exceed GitHub's limit of 125000 characters")
+    return dict(data, body=body)
+
+
 def publish(api, repository, run_id, component="plugin", prepare_assets=None, trigger=None):
     require(component in ("plugin", "capture"), "unsupported component")
     prefix = f"repos/{repository}/"
@@ -135,7 +161,9 @@ def publish(api, repository, run_id, component="plugin", prepare_assets=None, tr
                 obj = get(f"git/tags/{obj['sha']}")["object"]
             require(obj["type"] == "commit" and obj["sha"] == sha, "existing release tag points to a different commit; never move it")
         require(pr_evidence, "draft must come from one maintainer-merged component release PR")
-        if not release["draft"]:
+        if release["draft"]:
+            request = publication_request(sha, tag, release["body"])
+        else:
             require(release["immutable"] and refs, "published release must already be immutable and tagged")
         if component == "capture":
             prepare_assets(repository, release, sha, version)
@@ -143,7 +171,7 @@ def publish(api, repository, run_id, component="plugin", prepare_assets=None, tr
         require_current(get, push)
         require_current(get, pr_evidence)
         if release["draft"]:
-            result = api(prefix + f"releases/{release['id']}", {"draft": False, "make_latest": "false"})
+            result = api(prefix + f"releases/{release['id']}", request)
             require(not result["draft"] and result["immutable"] and result["id"] == release["id"]
                     and result["tag_name"] == tag and result["target_commitish"] == sha,
                     "GitHub did not confirm immutable publication; inspect before retrying")

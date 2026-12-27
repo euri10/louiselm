@@ -35,6 +35,11 @@ HEAD = "b" * 40
 TAG = "plugin-v0.1.0"
 
 
+def setUpModule():
+    # These API fixtures use synthetic commits. The GitLab fixture reads a real Git tree.
+    unittest.enterModuleContext(patch.object(release, "summary_file", return_value=None))
+
+
 class ComponentChecks(unittest.TestCase):
     def test_only_affected_components_require_each_check(self):
         for name, affected in [
@@ -139,9 +144,9 @@ class Publication(unittest.TestCase):
         path = path.removeprefix("repos/euri10/louiselm/")
         if data is not None:
             self.writes.append((path, data))
-            assert path == "releases/7" and data == {"draft": False, "make_latest": "false"}
-            self.draft.update(draft=False, immutable=True)
-            self.refs = [{"ref": "refs/tags/" + TAG, "object": {"type": "commit", "sha": SHA}}]
+            assert path == "releases/7" and data["draft"] is False and data["make_latest"] == "false"
+            self.draft.update(draft=False, immutable=True, body=data.get("body", self.draft["body"]))
+            self.refs = [{"ref": "refs/tags/" + self.draft["tag_name"], "object": {"type": "commit", "sha": SHA}}]
             return copy.deepcopy(self.draft)
         if path == "actions/runs/10": return self.run
         if path == "actions/runs/11": return self.pr_run
@@ -479,11 +484,32 @@ class Publication(unittest.TestCase):
 
     def test_publish_then_retry_never_changes_published_bytes_or_tag(self):
         self.publish()
-        self.assertEqual(len(self.writes), 1)
+        self.assertEqual(self.writes, [("releases/7", {"draft": False, "make_latest": "false"})])
         original = copy.deepcopy(self.draft)
         self.publish()
         self.assertEqual(len(self.writes), 1)
         self.assertEqual(self.draft, original)
+
+    def test_summary_is_published_once_even_on_draft_recovery(self):
+        notes = self.draft["body"]
+        expected = "Résumé\n\n" + notes
+        for body in (notes, expected):
+            with self.subTest(body=body), patch.object(release, "summary_file", return_value="Résumé\n".encode()):
+                self.setUp()
+                self.draft["body"] = body
+                records = self.publish()
+                self.assertEqual(self.publish(), records)
+                self.assertEqual(self.writes, [("releases/7", {"draft": False, "make_latest": "false", "body": expected})])
+
+    def test_combined_body_limit_counts_characters_including_separator(self):
+        with patch.object(release, "summary_file", return_value="é".encode()):
+            self.draft["body"] = "x" * 124998
+            with self.assertRaisesRegex(ValueError, "125000 characters"):
+                self.publish()
+            self.assertFalse(self.writes)
+            self.draft["body"] = "x" * 124997
+            self.publish()
+            self.assertEqual(len(self.draft["body"]), 125000)
 
     def test_retry_rechecks_both_revisions_before_sync(self):
         self.publish()
@@ -567,6 +593,22 @@ class CapturePublication(unittest.TestCase):
 
     def prepare(self, repository, draft, sha, version):
         self.prepared.append((repository, sha, version))
+
+    def test_capture_summary_is_checked_before_asset_preparation(self):
+        for content, reason in [(b"", "empty"), (b" \n\t", "empty"), (b"\xff", "UTF-8"),
+                                (b"x" * 125000, "125000 characters")]:
+            with self.subTest(reason=reason), patch.object(release, "summary_file", return_value=content):
+                self.setUp()
+                with self.assertRaisesRegex(ValueError, "capture-v0.1.0.md.*" + reason):
+                    release.publish(self.api, "euri10/louiselm", 10, "capture", self.prepare)
+                self.assertFalse(self.prepared)
+                self.assertFalse(self.fixture.writes)
+        self.setUp()
+        notes = self.fixture.draft["body"]
+        with patch.object(release, "summary_file", return_value=b"Capture fixture") as read:
+            release.publish(self.api, "euri10/louiselm", 10, "capture", self.prepare)
+            read.assert_called_once_with(SHA, ".github/release-summaries/capture-v0.1.0.md")
+        self.assertEqual(self.fixture.draft["body"], "Capture fixture\n\n" + notes)
 
     def test_capture_is_independent_of_lua_lint_but_requires_shared_results(self):
         for run_id in (10, 11):
