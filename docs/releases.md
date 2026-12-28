@@ -173,8 +173,11 @@ revision independently on the main push and the maintainer-merged release PR
 head. Each requires one complete set of applicable successful jobs from the
 current attempt. Missing, skipped, cancelled, duplicate, unknown or stale
 required checks cannot authorize release. An aggregate failure must have an
-observed unrelated failure. Each revision must identify a single CI run for
-its event. Automatic release events also pin the triggering push attempt.
+observed unrelated failure. For each revision and event, the complete listing
+must contain exactly one CI run whose repository and head repository both
+match this project. Automatic release events also pin the triggering push
+attempt. Main-push CI and manual dispatches on `main` share the release
+queue. Skipped events use a separate concurrency group.
 
 GitHub's **Re-run failed jobs** starts a new attempt. It runs the failed jobs
 again and lists the earlier green results of the same commit with new job IDs.

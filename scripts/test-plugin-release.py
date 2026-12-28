@@ -483,6 +483,24 @@ class Publication(unittest.TestCase):
                         self.publish()
                     self.assertFalse(self.writes)
 
+    def test_publication_selects_one_run_from_this_repository(self):
+        other = {"full_name": "other/repo"}
+        self.pr_runs.insert(0, dict(self.pr_run, id=12, head_repository=other))
+        self.pr_runs.append(dict(self.pr_run, id=13, repository=other))
+        self.pr_runs.append(dict(self.pr_run, id=14, head_repository=None))
+        self.assertEqual(self.publish()[0]["tag"], TAG)
+        self.assertEqual(len(self.writes), 1)
+
+    def test_publication_requires_a_complete_run_listing(self):
+        def api(path, data=None):
+            result = self.api(path, data)
+            if "event=pull_request" in path:
+                result["total_count"] += 1
+            return result
+        with self.assertRaisesRegex(ValueError, "incomplete pull_request CI"):
+            release.publish(api, "euri10/louiselm", 10)
+        self.assertFalse(self.writes)
+
     def test_no_older_green_pr_or_wrong_authority_can_rescue_a_release(self):
         for change in [
             {"workflow_id": 55}, {"head_branch": "other"}, {"pull_requests": [{"number": 5}]},
@@ -715,6 +733,14 @@ class CapturePublication(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed"):
                 release.publish(self.api, "euri10/louiselm", 10, "capture", restart)
             self.assertFalse(self.fixture.writes)
+
+    def test_final_run_selection_uses_the_same_repository(self):
+        def new_run(*args):
+            self.fixture.pr_runs.append(dict(self.fixture.pr_run, id=101,
+                                             head_repository={"full_name": "other/repo"}))
+        result = release.publish(self.api, "euri10/louiselm", 10, "capture", new_run)
+        self.assertEqual(result[0]["component"], "capture")
+        self.assertEqual(len(self.fixture.writes), 1)
 
     def test_second_run_appearing_during_build_prevents_publication(self):
         for event in ("push", "pull_request"):

@@ -40,7 +40,7 @@ def checked_release_pr(get, repository, workflow_id, component, sha, linked):
         return None
     head = pr["head"]["sha"]
     require(re.fullmatch(r"[0-9a-f]{40}", head), "invalid release PR head")
-    run = unique_run(get, head, "pull_request")
+    run = unique_run(get, repository, head, "pull_request")
     return check_run(get, repository, workflow_id, component, run, head, "pull_request", pr["head"]["ref"], pr["number"])
 
 
@@ -71,7 +71,7 @@ def cancelled_plan(get, repository, run_id, sha):
         plan = "evaluate"
     # The release workflow serializes requests. Check the unique push and
     # attempt again after PR lookup, immediately before returning to the caller.
-    require_current(get, evidence(run))
+    require_current(get, repository, evidence(run))
     if plan == "skip":
         print(f"Skipped superseded push {sha}: no release merge", file=sys.stderr)
     return plan
@@ -117,7 +117,7 @@ def publish(api, repository, run_id, component="plugin", prepare_assets=None, tr
     linked = pages(get, f"commits/{sha}/pulls?per_page=100")
     pr_evidence = checked_release_pr(get, repository, workflow_id, component, sha, linked)
     if pr_evidence:
-        require_current(get, pr_evidence)
+        require_current(get, repository, pr_evidence)
 
     def source(path):
         content = get(f"contents/{path}?ref={sha}")
@@ -168,8 +168,8 @@ def publish(api, repository, run_id, component="plugin", prepare_assets=None, tr
         if component == "capture":
             prepare_assets(repository, release, sha, version)
         # Recheck both attempts after potentially lengthy native preparation.
-        require_current(get, push)
-        require_current(get, pr_evidence)
+        require_current(get, repository, push)
+        require_current(get, repository, pr_evidence)
         if release["draft"]:
             result = api(prefix + f"releases/{release['id']}", request)
             require(not result["draft"] and result["immutable"] and result["id"] == release["id"]

@@ -56,17 +56,23 @@ def interrupted_checks(component, jobs, checks):
     return interrupted
 
 
+def same_repository(run, repository):
+    return all((run.get(key) or {}).get("full_name") == repository
+               for key in ("repository", "head_repository"))
+
+
 def same_source(run, repository, workflow_id, event, branch):
     return (run["workflow_id"] == workflow_id and run["event"] == event
-            and run["head_branch"] == branch and run["repository"]["full_name"] == repository
-            and run["head_repository"]["full_name"] == repository)
+            and run["head_branch"] == branch and same_repository(run, repository))
 
 
-def unique_run(get, sha, event):
+def unique_run(get, repository, sha, event):
     listing = get(f"actions/workflows/ci.yml/runs?head_sha={sha}&event={event}&per_page=100")
     runs = listing["workflow_runs"]
-    require(listing["total_count"] == len(runs) == 1, f"missing or ambiguous {event} CI")
-    return runs[0]
+    require(listing["total_count"] == len(runs), f"incomplete {event} CI listing")
+    local = [run for run in runs if same_repository(run, repository)]
+    require(len(local) == 1, f"missing or ambiguous {event} CI")
+    return local[0]
 
 
 def require_supersession(get, run, jobs, pr_number):
@@ -149,12 +155,13 @@ def read_attempt(get, repository, workflow_id, run, sha, event, branch, pr_numbe
     return indexed, checks
 
 
-def require_current(get, evidence):
+def require_current(get, repository, evidence):
     run_id, attempt, conclusion, sha, event = evidence
-    listed = unique_run(get, sha, event)
+    listed = unique_run(get, repository, sha, event)
     current = get(f"actions/runs/{run_id}")
     for run in (listed, current):
-        require(run["id"] == run_id and run["run_attempt"] == attempt and run["head_sha"] == sha
+        require(same_repository(run, repository) and run["event"] == event
+                and run["id"] == run_id and run["run_attempt"] == attempt and run["head_sha"] == sha
                 and run["status"] == "completed" and run["conclusion"] == conclusion,
                 f"CI run {run_id} changed during inspection")
 
@@ -195,5 +202,5 @@ def checked_push(get, repository, run_id, component, trigger=None):
     require(trigger is None or trigger == (sha, str(run["run_attempt"])),
             "push CI no longer matches the triggering attempt")
     push = check_run(get, repository, workflow_id, component, run, sha, "push", "main")
-    require_current(get, push)
+    require_current(get, repository, push)
     return sha, workflow_id, push

@@ -193,6 +193,10 @@ test('workflow retains ordinary bot-PR CI and guards publication separately', ()
   assert.equal(ci.permissions.contents, 'read');
   assert.deepEqual(workflow.on.workflow_run.workflows, ['CI']);
   assert.equal(workflow.concurrency['cancel-in-progress'], false);
+  assert.equal(workflow.concurrency.group,
+    "${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || " +
+    "(github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)) " +
+    "&& 'plugin-releases' || 'plugin-releases-skipped' }}");
   const {plugin, capture} = workflow.jobs;
   assert.equal(plugin.env.COMPONENT, 'plugin');
   assert.equal(capture.env.COMPONENT, 'capture');
