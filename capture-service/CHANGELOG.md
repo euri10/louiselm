@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/euri10/louiselm/compare/capture-v0.2.1...capture-v0.3.0) (2026-12-28)
+
+
+### Features
+
+* **capture:** send a paired phone its Firebase app settings ([c95719a](https://github.com/euri10/louiselm/commit/c95719a528504df45aa89ec8c11d4f9fbffb0dbe))
+
 ## [0.2.1](https://github.com/euri10/louiselm/compare/capture-v0.2.0...capture-v0.2.1) (2026-12-28)
 
 
