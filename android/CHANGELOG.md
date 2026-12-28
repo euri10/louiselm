@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/euri10/louiselm/compare/android-v0.1.0...android-v0.2.0) (2026-12-28)
+
+
+### Features
+
+* **android:** get push notifications without your own build ([344b8bd](https://github.com/euri10/louiselm/commit/344b8bd5d34b33338b7a2591b77f80a2611597c6))
+
 ## 0.1.0 (2026-12-28)
 
 
