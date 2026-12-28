@@ -8,6 +8,7 @@ node showcase/neovim/tour.mjs                  # edit, Handoff and phone setup i
 node showcase/neovim/replay.mjs                # the checkout story in Neovim
 ./showcase/phone/render                        # the same story on Android
 node showcase/hero.mjs                         # both permission screens together
+node showcase/github.mjs                       # the preview for the GitHub settings
 ./showcase/film/render <your Beads Session id>  # the film
 ./showcase/publish                             # write the final files to assets/
 ```

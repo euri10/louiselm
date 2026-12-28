@@ -81,7 +81,8 @@ private class Checkout(private val grant: PhoneControlGrant) {
         return when (request.getInt("action")) {
             48 -> PhoneControlReply.ControllerList(id, listOf(controller), "", PhoneEditorState.RUNNING, controller)
             49 -> PhoneControlReply.SessionList(controller, id,
-                listOf(row(1, "Coordinator", "checkout", "prompting"), row(2, "Fix", "a", "ready"), tests)
+                listOf(row(1, "Coordinator", "checkout", "prompting"),
+                    row(2, "Fix", "a", "ready").copy(unreadTurnId = "12".repeat(16)), tests)
                     .filter { it.subjectId > request.getString("payload").take(32) },
                 "", revision, false, 0, operateSessions = true)
             1 -> PhoneControlReply.SessionPage(controller, tests.subjectId, id, revision, tests.status,
@@ -179,7 +180,7 @@ class PhoneShowcaseTest {
             assertEquals(listOf("Allow once", "Reject"), choices.map { it.text.toString() })
             val answer = button(R.string.phone_answer)
             check(!answer.isEnabled && choices.first().isEnabled)
-            check(views.showsSessionName(COMMAND))
+            check(views.filterIsInstance<TextView>().count { COMMAND in it.text } == 1)
             if (story == null) draw(root, "request", strip, 1)
             choices.first().performClick()
             check(choices.first().isChecked && answer.isEnabled && story?.answer == null)
@@ -225,7 +226,7 @@ class PhoneShowcaseTest {
             "Coordinator", "session-1 · demo/…eckout", "Your turn · checkout", "Unread answer · checkout",
             "Fix", "session-2 · demo/a",
             "session-3 (Tests)", "checkout · demo", "Check that two clicks place one order.",
-            "Permission needed", "npm test -- checkout", "Command\nnpm test -- checkout", "Allow once",
+            "Permission needed", "Command\nnpm test -- checkout", "Allow once",
             "Reject", "Stop", "Answer", "Actions unlocked · 5 min left", "1 tool",
             "✓ npm test -- checkout · Completed", "demo", "Two clicks now place one order. 12 tests passed.",
             "Your turn", "Reply", "Choose an option to answer.", "Unread answer",

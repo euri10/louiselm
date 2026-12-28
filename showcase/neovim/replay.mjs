@@ -130,7 +130,7 @@ try {
   keys('q');
   await see('Allow once', 'Reject', 'View request details', '3/3');
   if (!values.external && !values.film) await selectRow('j', 'Allow once');
-  await frame('permission', 'display=Permission needed', 'session-3] Tests · Permission', 'Allow once', 'Reject',
+  await frame('permission', 'display=Permission needed', 'session-3] Tests · Permission: npm test -- checkout', 'Allow once', 'Reject',
     'Check that two clicks place one order.');
   async function tests() {
     await frame('tests', '✓ npm test -- checkout', 'Two clicks now place one order. 12 tests passed.', 'Your turn');
