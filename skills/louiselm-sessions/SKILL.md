@@ -235,18 +235,23 @@ on each task. Save the manifest in `batch.json`.
 ```
 
 Submit once with `"$control" start request.json` or `"$control" batch batch.json`.
-For `phase=pending`, send one progress update per group. Say what is waiting
-and give the exact `review.operator_command` followed by one receipt's `id`.
-The ID selects this group even when an older request is waiting.
-For example, “Two workers are waiting. Run `:LouiselmReviewAssignments checkout-fix`
-in Neovim. **A** launches both, **R** rejects both, **q** leaves them pending.”
+For each pending group, send one update with `review.operator_command` and
+one receipt's `id` to select that group. “Two workers are waiting. Run
+`:LouiselmReviewAssignments checkout-fix` in Neovim. **A** launches both,
+**R** rejects both, **q** leaves them pending.” Only the operator decides.
 
-In the same turn run the helper with that receipt's `review.coordinator_watch`
-arguments, e.g. `"$control" watch checkout-fix`. Never operate the review or
-ask for an “approved” chat reply. A watch timeout leaves the work alone.
-Inspect the original IDs before continuing. After approval check each
-worker's dispatch separately. Stop on rejection or cancellation. Never
-resubmit an uncertain launch under a new ID.
+In this turn run `review.coordinator_watch`, e.g. `"$control" watch checkout-fix`.
+Inspect all original IDs after each watch, even on timeout. While pending,
+watch again. Stop after three 60-second watches per group. Use `--timeout-ms`
+for shorter limits. Never approve or resubmit. Report rejection or cancellation
+and stop. After approval verify each dispatch. For reports, wait once with
+`--result` as below. Combine replies and flag missing or truncated results.
+
+Approval and completion won't wake you. If time runs out or you must stop,
+say why you stopped watching and what remains. Give the operator this message
+with the real IDs to send in this Chat after the decision. “Check checkout-fix
+and checkout-tests. Combine the reports. Do not start new workers.”
+On return inspect those IDs first. Chat cannot approve a launch.
 
 ### Direct starts and batches
 
@@ -305,28 +310,24 @@ A `ready` child may still hold a claim or the test lock. Before recommending
 closure, verify the expected commit, release of the claim and lock, and cleanup.
 
 For start-only requests, verify dispatch and requested settings, then return.
-When asked to supervise, use one quiet wait for the selected operation IDs.
+To supervise, wait once for all selected operation IDs.
 
 ```sh
 "$control" wait '<operation-id>' '<another-id>' --timeout-ms 60000
 "$control" inspect '<operation-id>' --result
 ```
 
-`wait` prints one line per ID in observed order. Check the phase and delivery.
-Relay `outcome=blocked` and its blockers promptly. For a pending approval,
-inspect the ID and follow the review steps above. For a follow-up use the
-proposal ID for both `:LouiselmReviewFollowup` and `watch`. Use `watch` for
-progress updates too.
+`wait` prints one line per ID in observed order. Check phase and delivery.
+Relay `outcome=blocked` and blockers promptly. For pending review follow the
+steps above without resetting the limit. For follow-ups use the proposal ID
+for both `:LouiselmReviewFollowup` and `watch`. Use `watch` for progress too.
 
-Allow for tool startup. The default wait budget is 60 seconds. Use
-`--unlimited` only for explicitly requested unlimited supervision. Each
-inspection has five seconds. A finite wait stops if the editor is busy.
-`--unlimited` quietly retries inspections for unreported IDs, first immediately
-and then with 20-second pauses while the editor stays busy.
-Any reply restarts the ten-minute limit on silence. After ten minutes
-without a reply, or immediately if the editor disappears, the remaining IDs
-report `unknown`. On `unknown`, inspect the original IDs. Wait again only for
-unresolved work within the agreed budget. Expiry leaves children unchanged.
+Allow for startup. A finite wait (default 60 seconds) stops on a busy editor.
+Each inspection has five seconds. Only explicit unlimited supervision permits
+`--unlimited`. It retries unreported IDs immediately, then every 20 seconds
+while busy. Editor loss or ten minutes without a reply yields `unknown`.
+On `unknown`, inspect the original IDs. Wait again only for unresolved work
+within the agreed budget. Expiry leaves children unchanged.
 Use `--result` on wait or inspect only when needed for private `result.text`
 (up to the last 8192 bytes) and `result.truncated`. Cross-check progress against
 tracker evidence such as Beads comments. For authorized cancellation of owned work:
