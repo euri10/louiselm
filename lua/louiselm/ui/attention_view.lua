@@ -52,6 +52,20 @@ local function write(view, lines)
   nvim.bo[view.buffer].modifiable = false
 end
 
+local function reset_inbox(view)
+  view.epoch = view.epoch + 1
+  view.mutating = false
+  if view.cancel_history ~= nil then
+    view.cancel_history()
+    view.cancel_history = nil
+  end
+  if view.writer ~= nil then
+    view.writer:dispose()
+    view.writer = nil
+  end
+  view.mode, view.reading, view.result_lines = "inbox", false, nil
+end
+
 local function render(view, snapshot)
   local lines = { "Attention", "d: dismiss stopped    D: dismiss all stopped    R: recorded results    q: close", "" }
   local row_items = {}
@@ -471,8 +485,19 @@ function M.open(socket_path, options)
   local client, err = Client.connect(socket_path, function(snapshot)
     render(view, snapshot)
   end, {
-    on_error = function()
-      write(view, { "Attention unavailable. Reopen :LouiselmAttention to reconnect." })
+    on_error = function(message)
+      -- Keep the first protocol error even if the peer immediately hangs up.
+      view.client:dispose()
+      reset_inbox(view)
+      view.snapshot, view.row_items = nil, nil
+      write(view, {
+        "Attention unavailable",
+        message,
+        "",
+        "Check that Capture is running with LOUISELM_ATTENTION_ENABLED=true.",
+        "Check that Neovim and Capture use the same state directory (LOUISELM_CAPTURE_STATE_DIR).",
+        "Reopen :LouiselmAttention to reconnect.",
+      })
     end,
   })
   if client == nil then
@@ -485,13 +510,7 @@ function M.open(socket_path, options)
     once = true,
     callback = function()
       view.disposed = true
-      view.epoch = view.epoch + 1
-      if view.cancel_history ~= nil then
-        view.cancel_history()
-      end
-      if view.writer ~= nil then
-        view.writer:dispose()
-      end
+      reset_inbox(view)
       client:dispose()
     end,
   })
@@ -508,23 +527,14 @@ function M.open(socket_path, options)
     dismiss_stopped(view, true)
   end, { buffer = view.buffer, silent = true, desc = "Dismiss all stopped turns" })
   nvim.keymap.set("n", "i", function()
-    view.epoch = view.epoch + 1
-    view.mutating = false
-    if view.cancel_history ~= nil then
-      view.cancel_history()
-      view.cancel_history = nil
-    end
-    if view.writer ~= nil then
-      view.writer:dispose()
-      view.writer = nil
-    end
-    view.mode, view.reading = "inbox", false
+    reset_inbox(view)
     if view.snapshot ~= nil then
       render(view, view.snapshot)
     end
   end, { buffer = view.buffer, silent = true, desc = "Return to Attention inbox" })
   nvim.cmd("botright split")
   nvim.api.nvim_win_set_buf(0, view.buffer)
+  nvim.wo[0][0].wrap = true
   return view
 end
 
@@ -536,15 +546,7 @@ function View:dispose()
     return true
   end
   self.disposed = true
-  self.epoch = self.epoch + 1
-  if self.cancel_history ~= nil then
-    self.cancel_history()
-    self.cancel_history = nil
-  end
-  if self.writer ~= nil then
-    self.writer:dispose()
-    self.writer = nil
-  end
+  reset_inbox(self)
   if self.client ~= nil then
     self.client:dispose()
   end

@@ -366,10 +366,17 @@ For plugin 0.4.0, download Capture 0.2.0 in an empty directory.
 Both checksum entries should say `OK`. Check for version `0.2.0`, Attention
 interface `3` and receiver interface `2`.
 
-If `:LouiselmAttention` keeps asking you to reconnect, check `:messages`
-after using chat. An error naming `louiselm-capture 0.1.0` means the running
-service still uses Attention interface `1`. Update and restart it as described
-below, then reopen `:LouiselmAttention`.
+`:LouiselmAttention` shows connection errors in the inbox. On the published
+`plugin-v0.4.0` tag, the inbox only asks you to reconnect. Use chat once and
+check `:messages` for the version error on that tag.
+
+If the error names `louiselm-capture 0.1.0`, the running service still uses
+Attention interface `1`. Update and restart it as described below, then reopen
+`:LouiselmAttention`. If the socket is missing or replies with invalid data,
+check that Capture is running with `LOUISELM_ATTENTION_ENABLED=true` and that
+Neovim and Capture use the same state directory. Both use
+`LOUISELM_CAPTURE_STATE_DIR` when set, otherwise `XDG_STATE_HOME` or
+`~/.local/state`. Reopen the inbox to retry.
 
 Retain the previous executable and stop/restart the configured service at a safe
 boundary after pending operations finish. Install the verified download at the
