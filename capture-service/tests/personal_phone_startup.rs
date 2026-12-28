@@ -149,6 +149,68 @@ fn refuse_missing_receiver(root: &Path) {
 
 #[test]
 #[ignore = "requires private mount and network namespaces, isolated /run and loopback"]
+fn capture_only_revoke_works_while_serving_and_after_shutdown() {
+    let root = tempfile::tempdir().unwrap();
+    let service = start_capture_only(root.path());
+    let capture = root.path().join("louiselm/capture");
+    let tls = TlsIdentity::load_or_create(capture.join("tls")).unwrap();
+    let pairing = PairingRegistry::open(capture.join("pairing")).unwrap();
+    let pair = || {
+        let offer = pairing
+            .issue(
+                "https://localhost:7391",
+                tls.public_key_sha256(),
+                1_000,
+                5_000,
+            )
+            .unwrap();
+        pairing.consume(&offer.token, "test phone", 1_001).unwrap()
+    };
+    let online = pair();
+    let offline = pair();
+    let revoke = |device: &str| {
+        let output = command(root.path())
+            .args(["revoke-device", device])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), device);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Phone pairing revoked"));
+    };
+    revoke(&online.device_id);
+    let client = reqwest::blocking::Client::builder()
+        .tls_certs_only([reqwest::Certificate::from_pem(
+            &fs::read(tls.certificate_path()).unwrap(),
+        )
+        .unwrap()])
+        .build()
+        .unwrap();
+    let response = client
+        .put("https://localhost:7391/v1/captures/11111111-1111-4111-8111-111111111111")
+        .bearer_auth(&online.credential)
+        .send()
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        pairing
+            .authenticate_device(&offline.credential)
+            .unwrap()
+            .as_ref(),
+        Some(&offline.device_id)
+    );
+    drop(service);
+    revoke(&offline.device_id);
+    assert_eq!(pairing.status().unwrap().devices.len(), 0);
+    assert!(!capture.join("phone-control").exists());
+    assert!(!capture.join("tls/phone-admission-barrier.json").exists());
+}
+
+#[test]
+#[ignore = "requires private mount and network namespaces, isolated /run and loopback"]
 #[expect(
     clippy::too_many_lines,
     reason = "one lifecycle retains the approved grant and action across legacy migration and restart"

@@ -79,6 +79,7 @@ GROUPS = {
     "startup": {
         "personal_phone_startup": [
             "approved_phone_and_native_journal_survive_restart_but_missing_evidence_does_not_reset",
+            "capture_only_revoke_works_while_serving_and_after_shutdown",
             "competing_service_leaves_first_publication_to_the_admin_owner",
             "concurrent_first_services_converge_on_one_durable_generation",
             "existing_pairings_never_silently_replace_a_lost_receiver_key",
