@@ -7,25 +7,28 @@ boundary. It deliberately does not interpret or delete ideas.
 ## Set up the service
 
 You need this only for the phone, Attention or transcription. Chat in Neovim
-works without it. You need Linux with a systemd user session, Git, a C
-compiler and [Rust through rustup](https://rustup.rs). The install script
-builds the service from source.
+works without it. You need Linux with a systemd user session and Git.
 
-1. Get the source and install the service for your own user. No `sudo` is needed.
+1. Install the published program without Rust or `sudo`. The download needs
+   Linux x86-64 with glibc 2.39 or newer. You also need `curl`, `jq`, `tar`,
+   `gzip`, `sha256sum`, `cmp` and `getconf`.
 
    ```sh
    git clone https://github.com/euri10/louiselm.git
    cd louiselm
-   ./scripts/install-capture-service
+   ./scripts/install-capture-service --release 0.3.0
    ```
 
-   This writes the program to `~/.local/bin/louiselm-capture`, a systemd user
-   unit and, if you have none yet, the settings file
-   `~/.config/louiselm/capture.env`. It starts nothing. `~/.local/bin` must be
-   on your `PATH`. For the published version instead of the newest code, run
-   `git checkout TAG` before the script. The
-   [release guide](../docs/releases.md#installation-and-pinning) names the
-   current `capture-v…` tag.
+   Use the number from an exact release tag such as `capture-v0.3.0`.
+   The script checks both checksums, the version and the metadata. It puts
+   the program in `~/.local/bin/louiselm-capture`. The systemd user unit
+   and example settings come from the checkout. The script creates
+   `~/.config/louiselm/capture.env` only if missing. It starts nothing.
+   Make sure `~/.local/bin` is on your `PATH`.
+
+   To build from source, install a C compiler and
+   [Rust through rustup](https://rustup.rs). Run
+   `./scripts/install-capture-service` without any options.
 
 2. Open `~/.config/louiselm/capture.env`. Everything is off. Turn on what you
    want. The [example file](contrib/systemd/capture.env.example) lists every
@@ -107,9 +110,13 @@ audio to the OpenAI API. Push requires its own opt-in, Attention, and
 outbound delivery. Explicit one-shot CLI commands such as `transcribe-once`
 remain deliberate operator actions.
 
-To update, run `scripts/install-capture-service` from a newer checkout, then
-restart the service at a safe boundary. Plugin setup and health never run the installer
-or restart the service. Editor choices (`attention.enabled`, `capture.enabled`
+To update, check the [release guide](../docs/releases.md#installation-and-pinning).
+Run the install command again with the new version. For a source build,
+run it without options from a newer checkout. Both keep your settings.
+Wait for recordings to finish, then run
+`systemctl --user restart louiselm-capture.service`.
+Plugin setup and health never run the installer or restart the service.
+Editor choices (`attention.enabled`, `capture.enabled`
 and `phone_control.enabled`) enable client integrations and cannot control a
 shared daemon.
 
