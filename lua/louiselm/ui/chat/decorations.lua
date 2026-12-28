@@ -223,12 +223,17 @@ end
 function Decorations:answer(buf, first)
   local entry = self.views[buf]
   if entry and not entry.failed and first > 0 then
+    -- The Agent name covers the separator. Draw one empty row above it, so
+    -- tools or a prompt never touch the name. The chat text stays the same.
+    local separator = api.nvim_buf_get_lines(buf, first - 1, first, false)[1] == ""
     guard(self, buf, api.nvim_buf_set_extmark, buf, self.ns, first - 1, 0, {
       end_row = first + 1,
       end_col = 0,
       invalidate = true,
       -- Streaming replaces the first answer row, sometimes with several rows.
       end_right_gravity = true,
+      virt_lines = separator and { { { "" } } } or nil,
+      virt_lines_above = separator or nil,
     })
   end
 end

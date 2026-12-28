@@ -154,11 +154,27 @@ T["scrolling over folds and wrap keeps the same viewport and cursor"] = function
     end
     return out
   end
-  local before = scroll()
-  assert(before[2][1] > 1)
+  local first = scroll()
+  assert(first[2][1] > 1)
   view:dispose()
   view = fixture(true)
-  eq(scroll(), before)
+  local shown = scroll()
+  local gaps = {}
+  for _, mark in ipairs(api.nvim_buf_get_extmarks(view.buffer, -1, 0, -1, { details = true })) do
+    if mark[4].virt_lines then
+      eq({ #mark[4].virt_lines, mark[4].virt_lines_above }, { 1, true })
+      gaps[#gaps + 1] = mark[2]
+    end
+  end
+  eq(#gaps, 3)
+  view:dispose()
+  -- Plain chat with the same empty rows must scroll the same way.
+  view = fixture()
+  local ns = api.nvim_create_namespace("test-gaps")
+  for _, row in ipairs(gaps) do
+    api.nvim_buf_set_extmark(view.buffer, ns, row, 0, { virt_lines = { { { "" } } }, virt_lines_above = true })
+  end
+  eq(shown, scroll())
 end
 
 local function screen()
@@ -194,6 +210,61 @@ T["submitted messages stay plain alongside reply labels and closed activity"] = 
   eq(contains(shown, "▸  Thinking"), true)
   eq(contains(shown, "▸  2 tools"), true)
   eq(contains(shown, "> Save map"), true)
+end
+
+local function above_agent()
+  local rows = nvim.split(screen(), "\n", { plain = true })
+  local out = {}
+  for index, row in ipairs(rows) do
+    if row:match("^Atlas%s*$") then
+      out[#out + 1] = { nvim.trim(rows[index - 2]), nvim.trim(rows[index - 1]) }
+    end
+  end
+  return out
+end
+
+T["one empty row stands above every Agent name"] = function()
+  for _, replay in ipairs({ false, true }) do
+    local view = buffer(Decorations.new())
+    nvim.wo[0][0].foldtext = ""
+    local function event(kind, data)
+      view:render({ type = kind, session_id = "session-1", data = data }, replay)
+    end
+    view:accept_prompt("Hi", {}, "", true)
+    event("chunk", { text = "Direct\n\n" })
+    event("thought_chunk", { text = "One.\nTwo." })
+    event("chunk", { text = "After thinking" })
+    for _, id in ipairs({ "a", "b" }) do
+      event("tool_call_finished", { toolCallId = id, title = "Read tile", status = "completed" })
+    end
+    event("chunk", { text = "After tools" })
+    view:finish_turn()
+    eq(above_agent(), { { "> Hi", "" }, { "▸  Thinking", "" }, { "▸  2 tools", "" } })
+    nvim.cmd("normal! zR")
+    eq(#above_agent(), 3)
+    for _, rows in ipairs(above_agent()) do
+      eq({ rows[1] ~= "", rows[2] }, { true, "" })
+    end
+    view:dispose()
+  end
+end
+
+T["removing an answer removes its empty row and undo restores both"] = function()
+  local view = buffer(Decorations.new())
+  view:accept_prompt("Hi", {}, "", true)
+  view:render({ type = "chunk", session_id = "session-1", data = { text = "Answer" } })
+  view:finish_turn()
+  nvim.cmd("let &undolevels = &undolevels")
+  eq(above_agent(), { { "> Hi", "" } })
+  local row = nvim.fn.search("^Answer$", "cw")
+  api.nvim_win_set_cursor(0, { row - 1, 0 })
+  nvim.cmd("normal! 2dd")
+  eq(above_agent(), {})
+  for _, mark in ipairs(api.nvim_buf_get_extmarks(view.buffer, -1, 0, -1, { details = true })) do
+    eq(mark[4].virt_lines ~= nil and not mark[4].invalid, false)
+  end
+  nvim.cmd("undo")
+  eq(above_agent(), { { "> Hi", "" } })
 end
 
 T["Visual selection keeps plain prompts and reveals native folds"] = function()
