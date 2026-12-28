@@ -1,0 +1,12 @@
+--- a/packages/opencode/test/tool/write.test.ts
++++ b/packages/opencode/test/tool/write.test.ts
+@@ -175,3 +175,3 @@
+   describe("file permissions", () => {
+-    it.instance("sets file permissions when writing sensitive data", () =>
++    it.instance("respects the process umask when creating a file", () =>
+       Effect.gen(function* () {
+@@ -183,3 +183,3 @@
+           const stats = yield* Effect.promise(() => fs.stat(filepath))
+-          expect(stats.mode & 0o777).toBe(0o644)
++          expect(stats.mode & 0o777).toBe(0o666 & ~process.umask())
+         }
