@@ -1,9 +1,12 @@
+local Gates = require("louiselm.permission.gates")
+
 ---@alias louiselm.permission.Decision "allow"|"deny"|"ask"
 
 ---@class louiselm.permission.Request
 ---@field kind "file_edit"|"command"|"unknown" Operation being requested.
 ---@field path? string File being edited.
 ---@field command? string[] Command argv.
+---@field shell? boolean True for one complete shell string in command[1].
 ---@field diff? string Proposed file diff.
 
 ---@class louiselm.permission.Policy
@@ -62,6 +65,9 @@ local function copy_command_scopes(value)
     local command, err = copy_string_array(value[index], "permission command scope")
     if command == nil then
       return nil, err
+    end
+    if not Gates.valid_command(command) then
+      return nil, "permission command scope must contain a program"
     end
     scopes[index] = command
   end

@@ -434,16 +434,23 @@ Permissions                                             *louiselm-permissions*
   approvals, are forwarded to the Agent without creating a local rule; the
   Agent owns their lifetime and persistence.
 
-  A shell command sent as one text matches a saved or configured rule only
-  when the whole text is the same. LouiseLM does not split it, so a longer
-  command containing an allowed one is still asked. A command for another
-  directory, or a request with extra settings such as a sandbox override, is
-  also asked.
+  A shell command sent as one string must match the whole text. A saved rule
+  for that string covers only the same shell text. For an argument list, saved
+  rules and auto-approve-scoped use an exact prefix of whole arguments. For
+  example, ["git", "status"] also matches ["git", "status", "--short"]. A
+  one-item argument list covers all arguments for that program. These rules
+  apply to both allow and deny choices.
 
-  An Agent-supplied permission reason is shown before the approval choices,
-  alongside the Agent-reported mode when available. q/Esc continues to the
-  choices without answering; View request details retains the explanation.
-  Bypass Permissions mode may still require an upstream safety check.
+  A command for another directory or with extra settings, such as a separate
+  argument field or sandbox override, has no local command scope. The default
+  policy asks for a decision. The scoped policy denies requests outside its
+  scopes.
+
+  Review long commands in a scrollable window before choosing. With Snacks,
+  every command uses that window. LouiseLM also shows the Agent's reason and
+  reported mode when available. Press q or Esc to see the choices without
+  answering. View request details opens the review again. Bypass Permissions
+  mode may still require an upstream safety check.
 
   Use |:LouiselmPermissions| to inspect and revoke locally remembered
   decisions.

@@ -1642,6 +1642,7 @@ louiselm.permission.Decision:
 - `diff: string?` -- Proposed file diff.
 - `kind: "command"|"file_edit"|"unknown"` -- Operation being requested.
 - `path: string?` -- File being edited.
+- `shell: boolean?` -- True for one complete shell string in command[1].
 
 ### louiselm.permission.Policy
 
@@ -1672,13 +1673,14 @@ louiselm.permission.Lifetime:
 
 - `adapter: louiselm.permission.Adapter`
 - `agent: string`
-- `command: string[]?` -- Exact argv prefix.
+- `command: string[]?` -- Whole shell text or argv prefix.
 - `decision: "allow"|"deny"`
 - `id: string` -- Stable scope identifier.
 - `kind: "command"|"file_edit"`
 - `lifetime: "always"|"session"`
 - `path: string?` -- Exact normalized file path.
 - `session_id: string?` -- Present only for in-memory session rules.
+- `single_argv: true?` -- A one-item argv prefix, distinct from a whole shell string.
 - `workspace: string`
 
 ### louiselm.permission.Store

@@ -1667,8 +1667,9 @@ end
 ---@return string
 local function permission_rule_label(rule)
   local scope
-  if rule.kind == "command" then
-    scope = "command " .. nvim.json.encode(rule.command)
+  if rule.kind == "command" and rule.command then
+    local prefix = #rule.command > 1 or rule.single_argv
+    scope = (prefix and "argument prefix " or "exact shell text ") .. nvim.json.encode(rule.command)
   else
     scope = "file " .. tostring(rule.path)
   end

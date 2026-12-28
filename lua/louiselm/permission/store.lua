@@ -1,4 +1,5 @@
 local PrivateFile = require("louiselm.private_file")
+local Gates = require("louiselm.permission.gates")
 
 ---@alias louiselm.permission.Lifetime "session"|"always"
 
@@ -22,7 +23,8 @@ local PrivateFile = require("louiselm.private_file")
 ---@field workspace string
 ---@field kind "file_edit"|"command"
 ---@field path? string Exact normalized file path.
----@field command? string[] Exact argv prefix.
+---@field command? string[] Whole shell text or argv prefix.
+---@field single_argv? true A one-item argv prefix, distinct from a whole shell string.
 
 ---@class louiselm.permission.Store
 ---@field path string Persistent JSON file.
@@ -44,21 +46,13 @@ local function nvim()
 end
 
 ---@param value unknown
----@param allow_empty? boolean
 ---@return boolean
-local function is_dense_string_array(value, allow_empty)
-  if type(value) ~= "table" then
+local function adapter_args(value)
+  if type(value) ~= "table" or not nvim().islist(value) then
     return false
   end
-  local length = 0
-  while value[length + 1] ~= nil do
-    if type(value[length + 1]) ~= "string" or (not allow_empty and value[length + 1] == "") then
-      return false
-    end
-    length = length + 1
-  end
-  for key in pairs(value) do
-    if type(key) ~= "number" or key < 1 or key % 1 ~= 0 or key > length then
+  for _, argument in ipairs(value) do
+    if type(argument) ~= "string" then
       return false
     end
   end
@@ -89,6 +83,7 @@ local function copy_rule(value)
     kind = value.kind,
     path = value.path,
     command = value.command and copy_strings(value.command) or nil,
+    single_argv = value.single_argv,
   }
 end
 
@@ -135,7 +130,7 @@ local function normalize_context(context)
     type(context.adapter) ~= "table"
     or type(context.adapter.command) ~= "string"
     or context.adapter.command == ""
-    or not is_dense_string_array(context.adapter.args, true)
+    or not adapter_args(context.adapter.args)
   then
     return nil, "permission context adapter must contain a command and dense args"
   end
@@ -167,7 +162,7 @@ local function rule_id(rule)
     add_identity_part(parts, argument)
   end
   add_identity_part(parts, rule.workspace)
-  add_identity_part(parts, rule.kind)
+  add_identity_part(parts, rule.single_argv and "argv" or rule.kind)
   if rule.path ~= nil then
     add_identity_part(parts, rule.path)
   else
@@ -207,6 +202,7 @@ local function validate_persistent_rule(value)
       kind = true,
       path = true,
       command = true,
+      single_argv = true,
     })
   then
     return nil
@@ -223,7 +219,7 @@ local function validate_persistent_rule(value)
     or not has_only_keys(value.adapter, { command = true, args = true })
     or type(value.adapter.command) ~= "string"
     or value.adapter.command == ""
-    or not is_dense_string_array(value.adapter.args, true)
+    or not adapter_args(value.adapter.args)
   then
     return nil
   end
@@ -236,14 +232,18 @@ local function validate_persistent_rule(value)
     workspace = value.workspace,
     kind = value.kind,
     path = value.path,
-    command = value.command and copy_strings(value.command) or nil,
+    command = value.command,
+    single_argv = value.single_argv,
   }
   if rule.kind == "file_edit" then
-    if type(rule.path) ~= "string" or rule.path == "" or rule.command ~= nil then
+    if type(rule.path) ~= "string" or rule.path == "" or rule.command ~= nil or rule.single_argv ~= nil then
       return nil
     end
   elseif rule.kind == "command" then
-    if rule.path ~= nil or not is_dense_string_array(rule.command) then
+    if rule.path ~= nil or not Gates.valid_command(rule.command) then
+      return nil
+    end
+    if rule.single_argv ~= nil and (rule.single_argv ~= true or #rule.command ~= 1) then
       return nil
     end
   else
@@ -374,7 +374,13 @@ local function matches(rule, context, request)
   if rule.kind == "file_edit" then
     return type(request.path) == "string" and operation_path(request.path, context.workspace) == rule.path
   end
-  return is_dense_string_array(request.command) and command_has_prefix(request.command, rule.command)
+  if not Gates.valid_command(request.command) then
+    return false
+  end
+  if #rule.command == 1 and not rule.single_argv then
+    return request.shell == true and #request.command == 1 and request.command[1] == rule.command[1]
+  end
+  return not request.shell and command_has_prefix(request.command, rule.command)
 end
 
 ---@param context louiselm.permission.Context
@@ -396,8 +402,11 @@ local function make_rule(context, request, decision, lifetime)
   }
   if request.kind == "file_edit" and type(request.path) == "string" and request.path ~= "" then
     rule.path = operation_path(request.path, context.workspace)
-  elseif request.kind == "command" and is_dense_string_array(request.command) then
+  elseif request.kind == "command" and Gates.valid_command(request.command) then
     rule.command = copy_strings(request.command)
+    if #rule.command == 1 and not request.shell then
+      rule.single_argv = true
+    end
   else
     return nil, "only valid file_edit and command requests can be remembered"
   end

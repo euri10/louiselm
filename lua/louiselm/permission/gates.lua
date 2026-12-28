@@ -2,23 +2,19 @@
 local nvim = vim
 local M = {}
 
-local function is_dense_string_array(value)
-  if type(value) ~= "table" then
+---Check the complete argument list shared by permission review and matching.
+---@param value unknown Candidate arguments.
+---@return boolean valid False for an absent program or invalid argument.
+function M.valid_command(value)
+  if type(value) ~= "table" or not nvim.islist(value) or #value == 0 then
     return false
   end
-  local length = 0
-  while value[length + 1] ~= nil do
-    if type(value[length + 1]) ~= "string" or value[length + 1] == "" then
-      return false
-    end
-    length = length + 1
-  end
-  for key in pairs(value) do
-    if type(key) ~= "number" or key < 1 or key % 1 ~= 0 or key > length then
+  for _, arg in ipairs(value) do
+    if type(arg) ~= "string" or arg == "" or arg:find("\0", 1, true) then
       return false
     end
   end
-  return true
+  return value[1]:find("%S") ~= nil
 end
 
 local function validate_policy(policy)
@@ -214,37 +210,66 @@ function M.command_input(tool_call)
   return raw_input.CommandLine
 end
 
--- Fields that Claude and Codex send beside a shell string without a tool kind
--- (December 2026). Any other field, such as a sandbox override, can change what
--- the same text does, so the request stays askable.
-local UNTYPED_COMMAND_FIELDS = { command = true, cwd = true, description = true, timeout = true }
+-- Only one command representation and its known metadata define a reusable scope.
+local COMMAND_FIELDS = { command = true, argv = true, CommandLine = true }
+local COMMAND_METADATA = { cwd = true, description = true, timeout = true }
 
----Read a whole shell string from a request that names no tool kind.
----@param tool_call table ACP tool descriptor.
----@param workspace? string Session directory that saved command rules belong to.
----@return string? command Absent when the request may mean something else.
-local function untyped_command(tool_call, workspace)
+local function command_scope(tool_call, workspace)
+  local typed = M.is_command(tool_call)
   local raw = tool_call.rawInput or tool_call.raw_input
-  if tool_call.kind ~= nil or type(raw) ~= "table" then
+  if not typed and (tool_call.kind ~= nil or type(raw) ~= "table") then
     return nil
   end
+  if tool_call.rawInput ~= nil and tool_call.raw_input ~= nil then
+    return nil
+  end
+  if raw == nil then
+    raw = tool_call
+  elseif type(raw) ~= "table" then
+    return nil
+  end
+  local command = M.command_input(tool_call)
+  if not typed and (type(raw.command) ~= "string" or not raw.command:find("%S")) then
+    return nil
+  end
+  if command == nil then
+    return nil
+  end
+  -- Keep supplied malformed commands visible to check() for protocol validation.
+  if type(command) ~= "string" and not M.valid_command(command) then
+    return { kind = "command", command = command }
+  end
+  local fields = 0
   for key in pairs(raw) do
-    if not UNTYPED_COMMAND_FIELDS[key] then
+    if COMMAND_FIELDS[key] then
+      fields = fields + 1
+    elseif
+      not COMMAND_METADATA[key]
+      and not (raw.CommandLine ~= nil and (key == "Cwd" or key == "WaitMsBeforeAsync"))
+      and not (raw == tool_call and key == "kind")
+    then
       return nil
     end
   end
-  if type(raw.command) ~= "string" or not raw.command:find("%S") then
+  if fields ~= 1 or (raw.cwd ~= nil and raw.Cwd ~= nil) then
     return nil
   end
-  if raw.cwd ~= nil then
-    if type(raw.cwd) ~= "string" or workspace == nil then
+  local cwd = raw.cwd
+  if cwd == nil then
+    cwd = raw.Cwd
+  end
+  if cwd ~= nil then
+    if type(cwd) ~= "string" or not workspace or cwd == "" then
       return nil
     end
-    if nvim.fs.normalize(raw.cwd) ~= nvim.fs.normalize(workspace) then
+    if nvim.fs.normalize(cwd, { plain = true }) ~= nvim.fs.normalize(workspace, { plain = true }) then
       return nil
     end
   end
-  return raw.command
+  if type(command) == "string" then
+    return { kind = "command", command = { command }, shell = true }
+  end
+  return { kind = "command", command = command }
 end
 
 ---Extract a gate operation from an ACP permission payload.
@@ -269,23 +294,7 @@ function M.from_acp(data, workspace)
       diff = raw_input.diff,
     }
   end
-  if M.is_command(tool_call) then
-    local command = M.command_input(tool_call)
-    -- ACP execute also covers MCP calls without shell argv. Keep them askable,
-    -- but leave explicitly malformed commands for check() to reject.
-    if command == nil then
-      return { kind = "unknown" }
-    end
-    if type(command) == "string" then
-      command = { command }
-    end
-    return { kind = "command", command = command }
-  end
-  local untyped = untyped_command(tool_call, workspace)
-  if untyped ~= nil then
-    return { kind = "command", command = { untyped } }
-  end
-  return { kind = "unknown" }
+  return command_scope(tool_call, workspace) or { kind = "unknown" }
 end
 
 ---An automatic decision covers only this operation. Without a matching once-only
@@ -316,7 +325,7 @@ function M.check(policy, request)
   if request.kind == "file_edit" and (type(request.path) ~= "string" or request.path == "") then
     return nil, "permission file edit must have a non-empty path"
   end
-  if request.kind == "command" and not is_dense_string_array(request.command) then
+  if request.kind == "command" and not M.valid_command(request.command) then
     return nil, "permission command must be a dense array of strings"
   end
   return evaluate(policy, request)

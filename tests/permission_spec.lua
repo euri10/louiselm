@@ -95,14 +95,18 @@ T["policy"]["accepts Antigravity CommandLine without splitting shell text"] = fu
       rawInput = { CommandLine = "pwd", Cwd = "/tmp/louiselm-antigravity.KEcmf0", WaitMsBeforeAsync = 5000 },
     },
   }
-  local request = Permission.gates.from_acp(data)
-  MiniTest.expect.equality(request, { kind = "command", command = { "pwd" } })
+  local workspace = data.toolCall.rawInput.Cwd
+  local request = Permission.gates.from_acp(data, workspace)
+  MiniTest.expect.equality(request.command, { "pwd" })
   MiniTest.expect.equality(Permission.gates.check(Permission.ask_human(), request), "ask")
   MiniTest.expect.equality(data.toolCall.rawInput.CommandLine, "pwd")
 
   local scoped = assert(Permission.auto_approve_scoped({ commands = { { "pwd" } } }))
+  MiniTest.expect.equality(Permission.gates.check(scoped, request), "allow")
+  MiniTest.expect.equality(Permission.gates.from_acp(data, "/work/other").kind, "unknown")
+  MiniTest.expect.equality(Permission.gates.from_acp(data).kind, "unknown")
   data.toolCall.rawInput.CommandLine = "pwd && echo unapproved"
-  request = Permission.gates.from_acp(data)
+  request = Permission.gates.from_acp(data, workspace)
   MiniTest.expect.equality(request.command, { "pwd && echo unapproved" })
   MiniTest.expect.equality(Permission.gates.check(scoped, request), "deny")
 end
@@ -154,6 +158,85 @@ local function permission_context(workspace)
     adapter = { command = "codex-acp", args = { "serve" } },
     workspace = workspace,
   }
+end
+
+T["remembered"]["applies workspace and field checks to every command kind"] = function()
+  local root = nvim.fn.tempname()
+  MiniTest.finally(function()
+    nvim.fn.delete(root, "rf")
+  end)
+  local context = permission_context(root)
+  local store = assert(Permission.store(root .. "/permissions.json"))
+  local scoped = assert(Permission.auto_approve_scoped({ commands = { { "example" } } }))
+  local function operation(kind, raw)
+    return Permission.gates.from_acp({ toolCall = { kind = kind, rawInput = raw } }, root)
+  end
+  assert(store:remember(context, operation("execute", { command = "example" }), "allow", "always"))
+  for _, kind in ipairs({ "execute", "command", "shell" }) do
+    local same = operation(kind, { command = "example", cwd = root .. "/", timeout = 1000, description = "Example" })
+    MiniTest.expect.equality(store:evaluate(context, same), "allow")
+    MiniTest.expect.equality(Permission.gates.check(scoped, same), "allow")
+    for _, extra in ipairs({
+      { cwd = root .. "/other" },
+      { cwd = false },
+      { env = { FORMAT = "short" } },
+      { dangerouslyDisableSandbox = true },
+      { args = { "extra" } },
+      { argv = { "example", "extra" } },
+      { CommandLine = "another" },
+    }) do
+      local request = operation(kind, nvim.tbl_extend("force", { command = "example" }, extra))
+      MiniTest.expect.equality(store:evaluate(context, request), "ask")
+      MiniTest.expect.equality(Permission.gates.check(scoped, request), "deny")
+      MiniTest.expect.equality(request.kind, "unknown")
+      MiniTest.expect.equality(store:remember(context, request, "allow", "session"), nil)
+    end
+    local list = operation(kind, { argv = { "example", "one" }, cwd = root })
+    MiniTest.expect.equality(Permission.gates.check(scoped, list), "allow")
+    MiniTest.expect.equality(operation(kind, { argv = list.command, args = { "two" } }).kind, "unknown")
+  end
+end
+
+T["remembered"]["keeps whole shell strings distinct from argument list prefixes after reload"] = function()
+  local root = nvim.fn.tempname()
+  MiniTest.finally(function()
+    nvim.fn.delete(root, "rf")
+  end)
+  local context = permission_context(root)
+  local path = root .. "/permissions.json"
+  local store = assert(Permission.store(path))
+  local function request(command)
+    return Permission.gates.from_acp({ toolCall = { kind = "execute", rawInput = { command = command } } })
+  end
+  local text = request("example")
+  local list = request({ "example" })
+  local longer = request({ "example", "more" })
+  assert(store:remember(context, text, "allow", "always"))
+  MiniTest.expect.equality(store:evaluate(context, longer), "ask")
+  MiniTest.expect.equality(store:evaluate(context, list), "ask")
+  assert(store:remember(context, list, "deny", "always"))
+  local reloaded = assert(Permission.store(path))
+  MiniTest.expect.equality(reloaded:evaluate(context, text), "allow")
+  MiniTest.expect.equality(reloaded:evaluate(context, request("example more")), "ask")
+  MiniTest.expect.equality(reloaded:evaluate(context, longer), "deny")
+  MiniTest.expect.equality(reloaded:evaluate(context, list), "deny")
+end
+
+T["remembered"]["requires a displayable command before matching or saving"] = function()
+  local store = assert(Permission.store(nvim.fn.tempname()))
+  local context = permission_context("/work")
+  for _, argv in ipairs({ {}, { "  " }, { "example", "a\0b" } }) do
+    local request = { kind = "command", command = argv }
+    local decision, err = Permission.gates.check(Permission.ask_human(), request)
+    MiniTest.expect.equality(decision, nil)
+    MiniTest.expect.equality(err, "permission command must be a dense array of strings")
+    local rule, rule_error = store:remember(context, request, "allow", "session")
+    MiniTest.expect.equality(rule, nil)
+    MiniTest.expect.equality(rule_error, "only valid file_edit and command requests can be remembered")
+  end
+  local policy, err = Permission.auto_approve_scoped({ commands = { {} } })
+  MiniTest.expect.equality(policy, nil)
+  MiniTest.expect.equality(err, "permission command scope must contain a program")
 end
 
 T["remembered"]["persists exact adapter and workspace command prefixes"] = function()

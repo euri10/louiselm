@@ -1320,7 +1320,13 @@ T["chat"]["lists and confirms revocation of remembered permission rules"] = func
   end)
   nvim.ui.select = function(items, options, callback)
     prompts[#prompts + 1] = options.prompt
-    labels[#labels + 1] = options.format_item and options.format_item(items[1]) or items[1]
+    if options.format_item then
+      labels[1] = options.format_item(items[1])
+      local single = nvim.tbl_extend("force", items[1], { command = { "example" } })
+      labels[2] = options.format_item(single)
+      single.single_argv = true
+      labels[3] = options.format_item(single)
+    end
     callback(#prompts == 1 and items[1] or "Revoke")
   end
 
@@ -1329,7 +1335,11 @@ T["chat"]["lists and confirms revocation of remembered permission rules"] = func
   nvim.ui.select = original_select
   rawset(nvim, "notify", original_notify)
   MiniTest.expect.equality(prompts, { "louiselm remembered permissions: ", "revoke rule-1? " })
-  MiniTest.expect.equality(labels[1], 'allow always · codex · /workspace · command ["git","status"]')
+  MiniTest.expect.equality(labels, {
+    'allow always · codex · /workspace · argument prefix ["git","status"]',
+    'allow always · codex · /workspace · exact shell text ["example"]',
+    'allow always · codex · /workspace · argument prefix ["example"]',
+  })
   MiniTest.expect.equality(revoked, "rule-1")
   MiniTest.expect.equality(
     notification,

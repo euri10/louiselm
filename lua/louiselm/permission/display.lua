@@ -22,15 +22,7 @@ end
 ---@return string? text Absent for missing or invalid arguments.
 function M.command(data)
   local argv = M.argv(data)
-  if type(argv) ~= "table" or not nvim.islist(argv) or #argv == 0 then
-    return nil
-  end
-  for _, arg in ipairs(argv) do
-    if type(arg) ~= "string" or arg == "" or arg:find("\0", 1, true) then
-      return nil
-    end
-  end
-  if not argv[1]:find("%S") then
+  if not Gates.valid_command(argv) then
     return nil
   end
   return nvim.json.encode(argv)
