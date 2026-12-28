@@ -45,6 +45,24 @@ local unsubscribe = session:on(function(event)
       session_id = event.session_id,
       data = { content = { type = "text", text = "Compare trail reports" } },
     })
+    -- Both owners send labels. Only the first has a long result.
+    ---@type louiselm.session.GenericEvent
+    local tool = {
+      type = "tool_call_finished",
+      session_id = event.session_id,
+      data = {
+        toolCallId = "trail",
+        title = "Read map",
+        status = "completed",
+        kind = "execute",
+        name = "lookup",
+        locations = { { path = "map" } },
+        _meta = { label = "local" },
+        rawInput = { command = "lookup", description = "Read map" },
+        rawOutput = nvim.env.LOUISELM_TEST_PHONE_ACTIONS == "1" and string.rep("trail ", 1500) or "open",
+      },
+    }
+    session.emitter:emit(tool)
   end
 end)
 local finished = false

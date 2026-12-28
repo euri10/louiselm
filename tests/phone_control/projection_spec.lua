@@ -364,6 +364,25 @@ T["only a shared refusal changes a failed tool and a later status clears it"] = 
   end
 end
 
+T["command labels and execution settings stay private without hiding results"] = function()
+  local projection = Projection.new(function()
+    return "ready"
+  end)
+  projection:record({
+    type = "tool_call_finished",
+    data = {
+      toolCallId = "tool",
+      title = "Search",
+      status = "completed",
+      rawInput = { command = "ls", description = "private label", timeout = 1000, run_in_background = true },
+      rawOutput = { stdout = "found" },
+    },
+  })
+  local page = assert(projection:page(0, 50, 0))
+  MiniTest.expect.equality(page.entries[1].content, "Input: command: ls\nOutput: stdout: found")
+  MiniTest.expect.equality(page.complete, true)
+end
+
 T["projects supported tool input and output without dumping raw objects"] = function()
   local projection = Projection.new(function()
     return "ready"

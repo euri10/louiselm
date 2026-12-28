@@ -331,11 +331,17 @@ local function entry_for(item, sequence, phone)
         content = raw.content,
       },
     }
-    local allowed = {
+    -- Count known labels as accounted for without sending them to the phone.
+    -- An unknown field could carry content, so still report its exclusion.
+    local accounted = {
       toolCallId = true,
       tool_call_id = true,
       title = true,
       status = true,
+      kind = true,
+      name = true,
+      locations = true,
+      _meta = true,
       rawInput = true,
       raw_input = true,
       rawOutput = true,
@@ -343,7 +349,7 @@ local function entry_for(item, sequence, phone)
       content = true,
     }
     for key in pairs(raw) do
-      if not allowed[key] then
+      if not accounted[key] then
         redacted = true
         break
       end

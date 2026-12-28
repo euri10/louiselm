@@ -364,7 +364,10 @@ local function message(self, role, text, merge)
   end
 end
 
-local function tool_fields(self, value, names)
+-- These describe a command. They are neither its text nor its output.
+local COMMAND_METADATA = { description = true, timeout = true, timeout_ms = true, run_in_background = true }
+
+local function tool_fields(self, value, names, metadata)
   if type(value) == "string" then
     return bounded(value)
   end
@@ -386,7 +389,7 @@ local function tool_fields(self, value, names)
     end
   end
   for name in pairs(value) do
-    if not allowed[name] then
+    if not allowed[name] and not (metadata and metadata[name]) then
       self.omitted = true
       break
     end
@@ -437,8 +440,9 @@ local function tool(self, data, result)
   local raw_input = data.rawInput or data.raw_input
   if raw_input ~= nil then
     local truncated
+    local metadata = type(raw_input) == "table" and type(raw_input.command) == "string" and COMMAND_METADATA
     entry._input, truncated =
-      tool_fields(self, raw_input, { "command", "path", "filePath", "file_path", "query", "content" })
+      tool_fields(self, raw_input, { "command", "path", "filePath", "file_path", "query", "content" }, metadata)
     entry.truncated = entry.truncated or truncated
   end
   local raw_output = data.rawOutput or data.raw_output

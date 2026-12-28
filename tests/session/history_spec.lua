@@ -133,7 +133,7 @@ T["pages the exact Session transcript beyond the phone cache"] = function()
   MiniTest.expect.equality(replacement_error, "stale_subject")
 end
 
-T["reports withheld, missing and oversized content without copying raw tool data"] = function()
+local function new_session()
   local directory = nvim.fn.tempname()
   local api = assert(Session.new({
     mock = {
@@ -164,6 +164,104 @@ T["reports withheld, missing and oversized content without copying raw tool data
   assert(nvim.wait(6000, function()
     return session:inspect().status == "ready"
   end))
+  return session
+end
+
+local function phone_page(session, previous, limit)
+  local page
+  session.history:read({
+    before = previous and previous.next_before or 0,
+    subject = previous and previous.subject,
+    revision = previous and previous.revision or 0,
+    limit = limit or 1,
+  }, function(result, err)
+    assert(err == nil, err)
+    page = result
+  end, true)
+  assert(nvim.wait(6000, function()
+    return page ~= nil
+  end))
+  return page
+end
+
+-- Merged field shapes from claude/767a7c0f-ceff-499e-9c3e-6c6e24ac24c0
+-- (louiselm-jka7e). Synthetic values and update order.
+T["phone pages distinguish tool labels from shortened output across updates"] = function()
+  local session = new_session()
+  local function emit(kind, data)
+    session.emitter:emit({ type = kind, session_id = session:inspect().id, data = data })
+  end
+  emit("tool_call_started", {
+    toolCallId = "one",
+    title = "Search",
+    status = "in_progress",
+    kind = "execute",
+    name = "PRIVATE name",
+    _meta = { note = "PRIVATE metadata" },
+  })
+  MiniTest.expect.equality(phone_page(session).complete, true)
+  emit("tool_call_finished", {
+    toolCallId = "one",
+    status = "completed",
+    locations = { { path = "PRIVATE location" } },
+    rawInput = { command = "ls", description = "PRIVATE description", timeout = 1000, run_in_background = false },
+    content = { { type = "content", content = { type = "text", text = "found" } } },
+  })
+  emit("tool_call_finished", {
+    toolCallId = "two",
+    title = "List",
+    status = "completed",
+    raw_input = { command = "ls", timeout_ms = 1000 },
+    raw_output = string.rep("x", 9000),
+  })
+  local newest = phone_page(session)
+  MiniTest.expect.equality(newest.entries[1].truncated, true)
+  MiniTest.expect.equality(newest.source.truncated, true)
+  MiniTest.expect.equality(newest.source.redaction, "unknown")
+  MiniTest.expect.equality(newest.source.missing, false)
+  MiniTest.expect.equality(newest.complete, false)
+  local older = phone_page(session, newest)
+  MiniTest.expect.equality(older.source.redaction, "unknown")
+  MiniTest.expect.equality(older.complete, true)
+  MiniTest.expect.equality(older.entries[1].content, "Input: command: ls\nfound")
+  MiniTest.expect.equality(nvim.json.encode(older):find("PRIVATE", 1, true), nil)
+end
+
+T["phone pages still flag unshown tool fields, attachments and compaction"] = function()
+  local session = new_session()
+  local function withheld(kind, data)
+    session.emitter:emit({ type = kind, session_id = session:inspect().id, data = data })
+    local page = phone_page(session)
+    MiniTest.expect.equality(page.source.redaction, "present")
+    MiniTest.expect.equality(page.complete, false)
+    MiniTest.expect.equality(nvim.json.encode(page):find("PRIVATE", 1, true), nil)
+  end
+  for index, fields in ipairs({
+    { futureField = "PRIVATE extension" },
+    { rawInput = { command = "ls", extra = "PRIVATE input" } },
+    { rawInput = { description = "PRIVATE input without a command" } },
+    { rawOutput = { stdout = "ok", description = "PRIVATE output" } },
+    { content = { { type = "content", content = { type = "image", data = "PRIVATE image" } } } },
+  }) do
+    fields.toolCallId, fields.title, fields.status, fields.kind = tostring(index), "Read", "completed", "read"
+    fields.rawOutput = fields.rawOutput or "ok"
+    withheld("tool_call_finished", fields)
+  end
+  withheld("prompt_dispatched", {
+    turn_id = "attached",
+    prompt = { { type = "resource", resource = { uri = "file:///private", text = "PRIVATE attachment" } } },
+  })
+  session.emitter:emit({ type = "chunk", session_id = session:inspect().id, data = { text = "answer" } })
+  MiniTest.expect.equality(phone_page(session).complete, true)
+  withheld("compaction_updated", {
+    id = "compact",
+    status = "completed",
+    summary = { { type = "text", text = "PRIVATE summary" } },
+  })
+end
+
+T["reports withheld, missing and oversized content without copying raw tool data"] = function()
+  local session = new_session()
   local done = false
   assert(session:prompt({
     { type = "text", text = "VISIBLE" },
@@ -265,14 +363,7 @@ T["reports withheld, missing and oversized content without copying raw tool data
     tool_result = { outcome = "denied", reason = "permission_rule", executed = false },
   })
   for _ = 1, 2 do
-    local phone
-    session.history:read({ before = 0, limit = 50, revision = 0 }, function(result, err)
-      assert(err == nil, err)
-      phone = result
-    end, true)
-    assert(nvim.wait(6000, function()
-      return phone ~= nil
-    end))
+    local phone = phone_page(session, nil, 50)
     local entry = phone.entries[#phone.entries]
     denied.seq = entry.seq
     MiniTest.expect.equality(entry, denied)
