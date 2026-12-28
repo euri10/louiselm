@@ -4394,7 +4394,8 @@ T["chat"]["splits multiline error messages before inserting them"] = function()
   chat:dispose()
 end
 
-T["chat"]["schedules session events before touching buffers"] = function()
+-- louiselm-8qk and louiselm-odo
+T["chat"]["schedules one assistant event before touching buffers and keeps the blank boundary"] = function()
   local first = fake_session("session-1", "claude")
   local chat = assert(Chat.new(fake_api()))
   assert(chat:attach(first))
@@ -5570,44 +5571,6 @@ T["chat"]["reports a selected load failure without creating a replacement"] = fu
   MiniTest.expect.equality(notifications, { "louiselm: ACP session/load failed: unknown session" })
   MiniTest.expect.equality(created, 0)
   MiniTest.expect.equality(chat:buffer(), nil)
-  chat:dispose()
-end
-
-T["chat"]["keeps a blank boundary before the first scheduled assistant event"] = function()
-  local first = fake_session("session-1", "claude")
-  local chat = assert(Chat.new(fake_api()))
-  assert(chat:attach(first))
-  assert(submit(chat, "hello"))
-  local original_schedule = nvim.schedule
-  local scheduled = {}
-  rawset(nvim, "schedule", function(callback)
-    scheduled[#scheduled + 1] = callback
-  end)
-
-  first:emit({
-    type = "chunk",
-    session_id = "session-1",
-    data = { content = { type = "text", text = "scheduled" } },
-  })
-
-  MiniTest.expect.equality(
-    buffer_lines(chat:buffer()),
-    chat_lines("claude · session-1", "status=ready · display=Your turn", { "", "> hello", "", "> " })
-  )
-  scheduled[1]()
-  rawset(nvim, "schedule", original_schedule)
-
-  MiniTest.expect.equality(
-    buffer_lines(chat:buffer()),
-    chat_lines("claude · session-1", "status=ready · display=Your turn", {
-      "",
-      "> hello",
-      "",
-      "scheduled",
-      "",
-      "> ",
-    })
-  )
   chat:dispose()
 end
 
