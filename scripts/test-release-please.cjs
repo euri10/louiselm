@@ -427,12 +427,29 @@ test('CI classifies every displayed check and separates shared interfaces from c
   })) for (const name of displayed(jobs[id])) assert.deepEqual(owners[name], components, name);
 });
 
+test('only main seeds Gradle tools and fork builds never restore them', () => {
+  const {jobs} = require('js-yaml').load(readFileSync('.github/workflows/ci.yml', 'utf8'));
+  const reader = jobs['phone-integration'].steps.find(step => step.id === 'gradle-tools');
+  const writer = jobs.android.steps.find(step => step.with?.key === reader.with.key);
+  assert.equal(writer.if, "matrix.part == 'Gradle isolation' && github.event_name == 'push' && github.ref == 'refs/heads/main'");
+  assert.equal(reader.if, "matrix.part != 'Gradle isolation' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)");
+  assert.match(writer.uses, /^actions\/cache@[a-f0-9]{40}$/);
+  assert.match(reader.uses, /^actions\/cache\/restore@[a-f0-9]{40}$/);
+  assert.deepEqual(jobs.android.steps.find(step => step.id === reader.id), reader);
+  assert.deepEqual(reader.with, writer.with);
+  assert.equal(writer.with['lookup-only'], "${{ matrix.part == 'Gradle isolation' }}");
+  assert.deepEqual(writer.with.path.trim().split('\n'), [
+    '~/.gradle/caches/*/kotlin-dsl', '~/.gradle/caches/*/transforms', '!~/.gradle/caches/**/*.lock',
+  ]);
+});
+
 test('phone jobs restore one SDK, fall back on a miss and reject a corrupt hit', () => {
   const {jobs} = require('js-yaml').load(readFileSync('.github/workflows/ci.yml', 'utf8'));
   const steps = jobs['phone-integration'].steps;
   const sdk = steps.find(step => step.id === 'phone-sdk');
-  assert.ok(sdk?.uses.startsWith('actions/cache/restore@'));
+  assert.match(sdk.uses, /^actions\/cache\/restore@[a-f0-9]{40}$/);
   const writer = jobs.android.steps.find(step => step.with?.key === sdk.with.key);
+  assert.match(writer.uses, /^actions\/cache@[a-f0-9]{40}$/);
   assert.deepEqual(writer.with, sdk.with);
   assert.match(writer.if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
   assert.equal(sdk.with['lookup-only'], "${{ github.job == 'android' }}");

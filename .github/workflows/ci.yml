@@ -287,6 +287,27 @@ jobs:
         if: matrix.part != 'lint and build'
         uses: actions/cache/restore@v6
         with: *android-dependencies
+
+      # Isolation runs cold and seeds only Gradle's compiled build scripts
+      # and dependency transforms. Never share project outputs or test results.
+      - name: Cache Gradle scripts and dependency transforms
+        if: matrix.part == 'Gradle isolation' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &gradle-tools
+          path: |
+            ~/.gradle/caches/*/kotlin-dsl
+            ~/.gradle/caches/*/transforms
+            !~/.gradle/caches/**/*.lock
+          key: android-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/**/*.gradle.kts', 'android/gradle.properties') }}
+          lookup-only: ${{ matrix.part == 'Gradle isolation' }}
+
+      - &restore-gradle-tools
+        name: Restore Gradle scripts and dependency transforms
+        id: gradle-tools
+        if: matrix.part != 'Gradle isolation' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *gradle-tools
+
       - name: Cache Robolectric SDKs
         if: matrix.part == 'lint and build'
         uses: actions/cache@v6
@@ -418,6 +439,7 @@ jobs:
         id: android-deps
         uses: actions/cache/restore@v6
         with: *android-dependencies
+      - *restore-gradle-tools
       - name: Restore the phone SDK
         id: phone-sdk
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -431,14 +453,23 @@ jobs:
       - name: Isolate Gradle for the phone cases
         env:
           RESTORED_GRADLE_KEY: ${{ steps.android-deps.outputs.cache-matched-key }}
+          RESTORED_TOOLS_KEY: ${{ steps.gradle-tools.outputs.cache-matched-key }}
         run: |
-          # Move only downloads into this runner's private Gradle home.
+          # Move only the selected caches into this runner's private Gradle home.
           home="$RUNNER_TEMP/phone-gradle"
           echo "GRADLE_USER_HOME=$home" >> "$GITHUB_ENV"
           mkdir -p "$home"/{caches,wrapper,init.d}
           if [ -n "$RESTORED_GRADLE_KEY" ]; then
             mv "$HOME/.gradle/caches/modules-2" "$home/caches/"
             mv "$HOME/.gradle/wrapper/dists" "$home/wrapper/"
+          fi
+          if [ -n "$RESTORED_TOOLS_KEY" ]; then
+            for dir in "$HOME"/.gradle/caches/*/{kotlin-dsl,transforms}; do
+              [ -d "$dir" ] || continue
+              version="$(basename "$(dirname "$dir")")"
+              mkdir -p "$home/caches/$version"
+              mv "$dir" "$home/caches/$version/"
+            done
           fi
       - uses: rhysd/action-setup-vim@v1
         with:
