@@ -7,22 +7,28 @@ Capture and Android are optional. For a stalled release, inspect
 [GitLab synchronization](#gitlab-release-synchronization) runs after publication.
 
 [GitHub](https://github.com/euri10/louiselm/releases) is authoritative.
-The source here declares plugin **0.3.0** and Capture **0.1.0**. Those
-numbers do not tell you whether downloads are available. Check the exact tag and commit.
-Never select the repository-wide “latest” release or publish a global
-`v0.1.0` tag.
+Check the exact tag and commit there.
+`VERSION` and `capture-service/Cargo.toml` give the plugin and Capture versions
+in a checkout. A checkout can include unpublished changes. Never select the
+repository-wide “latest” release or publish a global `v0.1.0` tag.
 
 ## Installation and pinning
 
+For Attention or phone access, pair
+[`plugin-v0.4.0`](https://github.com/euri10/louiselm/releases/tag/plugin-v0.4.0)
+with [`capture-v0.2.0`](https://github.com/euri10/louiselm/releases/tag/capture-v0.2.0).
+If you use the phone, update the Android app at the same time. Build it from
+the plugin tag. The generated notes describe individual changes. Follow the
+summary at the top of each release for the combined upgrade.
+
 Use an exact published component tag. A wildcard SemVer selector may miss
-the prefix. This lazy.nvim example pins the historical first alpha
-[`plugin-v0.1.0`](https://github.com/euri10/louiselm/releases/tag/plugin-v0.1.0)
-at `096c25d2f7cb845e4af73d997f91ae81871d1b59`.
+the prefix. This lazy.nvim example pins the plugin at
+`166fe29dfee526afc3570d4fbba735c294016b69`.
 
 ```lua
 {
   url = "https://github.com/euri10/louiselm.git",
-  tag = "plugin-v0.1.0",
+  tag = "plugin-v0.4.0",
   config = function()
     require("louiselm").setup({
       agents = { codex = { command = "codex-acp", provider = "OpenAI" } },
@@ -33,8 +39,9 @@ at `096c25d2f7cb845e4af73d997f91ae81871d1b59`.
 
 For development, **replace** `tag` with `commit = "<reviewed full SHA>"`.
 Public source needs no access grant. Never put a personal token in a URL
-or plugin configuration. With an authenticated GitHub CLI you can also run
-`gh release download plugin-v0.1.0 --repo euri10/louiselm --archive tar.gz`.
+or plugin configuration. For the README quickstart you can also download the
+[tagged source archive](https://github.com/euri10/louiselm/archive/refs/tags/plugin-v0.4.0.tar.gz)
+and use the extracted directory as the plugin path.
 Core chat needs Neovim, SQLite and a configured ACP Agent.
 
 ## Status and first release
@@ -338,16 +345,31 @@ missing assets, but retries never replace assets or move tags. A mismatching
 draft stays unpublished for inspection. Published releases are immutable.
 
 Verify hosted CI, publication and the exact tag after the maintainer merges.
-For example, if `capture-v0.1.0` is published, run in an empty download directory.
+For plugin 0.4.0, download Capture 0.2.0 in an empty directory.
 
 ```sh
-gh release download capture-v0.1.0 --repo euri10/louiselm \
-  --pattern 'louiselm-capture-0.1.0-x86_64-unknown-linux-gnu.*'
-sha256sum --check louiselm-capture-0.1.0-x86_64-unknown-linux-gnu.sha256
-tar -xzf louiselm-capture-0.1.0-x86_64-unknown-linux-gnu.tar.gz
-./louiselm-capture --version
-./louiselm-capture metadata
+(
+  set -e
+  url=https://github.com/euri10/louiselm/releases/download/capture-v0.2.0
+  name=louiselm-capture-0.2.0-x86_64-unknown-linux-gnu
+  for ext in tar.gz json sha256; do
+    curl -fLO "$url/$name.$ext"
+  done
+  sha256sum --check "$name.sha256"
+  tar -xzf "$name.tar.gz"
+  cmp "$name.json" metadata.json
+  ./louiselm-capture --version
+  ./louiselm-capture metadata
+)
 ```
+
+Both checksum entries should say `OK`. Check for version `0.2.0`, Attention
+interface `3` and receiver interface `2`.
+
+If `:LouiselmAttention` keeps asking you to reconnect, check `:messages`
+after using chat. An error naming `louiselm-capture 0.1.0` means the running
+service still uses Attention interface `1`. Update and restart it as described
+below, then reopen `:LouiselmAttention`.
 
 Retain the previous executable and stop/restart the configured service at a safe
 boundary after pending operations finish. Install the verified download at the
