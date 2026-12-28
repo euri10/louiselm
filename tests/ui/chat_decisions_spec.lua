@@ -56,10 +56,10 @@ local function harness()
       end
     end
   end)
-  local function session(id, name)
+  local function session(id, name, workspace)
     local value = {
       inspect = function()
-        return { id = id, name = name or id, agent = "codex" }
+        return { id = id, name = name or id, agent = "codex", working_dir = workspace }
       end,
     }
     hosts[value] = nvim.api.nvim_create_buf(false, true)
@@ -177,6 +177,37 @@ T["a reason without usable permission choices is cancelled without requiring att
   MiniTest.expect.equality(responses, { { id = "invalid", result = { outcome = { outcome = "cancelled" } } } })
 end
 
+T["one Session file named by both relative and absolute paths can be reviewed"] = function()
+  local _, session, show, request, responses, errors = harness()
+  local root = nvim.fn.tempname()
+  assert(nvim.fn.mkdir(root) == 1)
+  MiniTest.finally(function()
+    nvim.fn.delete(root, "rf")
+  end)
+  local path = root .. "/note"
+  assert(nvim.fn.writefile({ "before" }, path) == 0)
+  local first = session("review", nil, root)
+  show(first)
+  local data = {
+    toolCall = {
+      kind = "edit",
+      rawInput = { path = "note" },
+      locations = { { path = "./note" }, { path = path } },
+      content = { { type = "diff", path = path, oldText = "before", newText = "after" } },
+    },
+  }
+  data.operation = require("louiselm.permission.gates").from_acp(data, root)
+  request(first, "single", nil, data)
+  MiniTest.expect.equality(errors, {})
+  local lines = nvim.api.nvim_buf_get_lines(0, 0, -1, false)
+  MiniTest.expect.equality(
+    { lines[1], lines[#lines - 1], lines[#lines] },
+    { "louiselm diff: " .. path, "-before", "+after" }
+  )
+  nvim.api.nvim_feedkeys("a", "mx!", false)
+  MiniTest.expect.equality(responses[1].result.outcome.optionId, "allow")
+end
+
 T["multiple file edits use the unavailable preview and wait for rejection"] = function()
   local _, session, show, request, responses, errors = harness()
   local first = session("review")
@@ -191,6 +222,7 @@ T["multiple file edits use the unavailable preview and wait for rejection"] = fu
     { kind = "edit", rawInput = { path = a }, content = entries },
     { kind = "write", rawInput = { path = a, content = "first text" }, content = entries },
     { kind = "file_edit", content = entries },
+    { kind = "edit", locations = { { path = a }, { path = b } }, content = { entries[1] } },
     { kind = "edit", rawInput = { path = a }, content = { entries[3] } },
     { kind = "edit", rawInput = { path = a, file_path = b, content = "first text" } },
     { kind = "edit", rawInput = { path = a, content = "first text" }, locations = { { path = a }, { path = b } } },

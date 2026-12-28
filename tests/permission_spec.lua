@@ -406,6 +406,25 @@ T["policy"]["compares the command directory after following links"] = function()
   MiniTest.expect.equality(command("alias/..").kind, "command")
 end
 
+T["policy"]["compares edit targets in the Session workspace"] = function()
+  local root = linked_workspace()
+  local name = "src/$HOME"
+  local path = root .. "/" .. name
+  local kinds = {}
+  for _, tool in ipairs({
+    { rawInput = { path = name }, locations = { { path = path } } },
+    { rawInput = { path = name }, content = { { type = "diff", path = path, newText = "text" } } },
+    { rawInput = { path = "./" .. name }, locations = { { path = name } } },
+    { rawInput = { path = path, file_path = name, filePath = "alias/$HOME" } },
+    { rawInput = { path = name }, locations = { { path = root .. "/other" } } },
+    { rawInput = { path = name }, content = { { type = "diff", path = "notes/$HOME", newText = "text" } } },
+  }) do
+    tool.kind = "edit"
+    kinds[#kinds + 1] = Permission.gates.from_acp({ toolCall = tool }, root).kind
+  end
+  MiniTest.expect.equality(kinds, { "file_edit", "file_edit", "file_edit", "file_edit", "unknown", "unknown" })
+end
+
 T["remembered"]["a multi-file request has no single-file scope"] = function()
   local root = nvim.fn.tempname()
   local context = permission_context(root)

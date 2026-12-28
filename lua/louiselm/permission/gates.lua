@@ -201,20 +201,35 @@ end
 
 ---Find the single ACP diff, checking all declared edit targets first.
 ---@param tool_call unknown ACP tool descriptor.
+---@param workspace? string Session directory for relative paths.
 ---@return table? entry Single diff content block, if present.
 ---@return boolean multiple True when one preview cannot cover the request.
-function M.edit_content(tool_call)
+function M.edit_content(tool_call, workspace)
   if type(tool_call) ~= "table" or (tool_call.kind ~= nil and not is_edit(tool_call)) then
     return nil, false
   end
+  local path
+  local function same_target(candidate)
+    if candidate == nil then
+      return true
+    end
+    if type(candidate) ~= "string" then
+      return false
+    end
+    path = path or candidate
+    if candidate == path then
+      return true
+    end
+    local resolved = Path.resolve(path, workspace)
+    return resolved ~= nil and resolved == Path.resolve(candidate, workspace)
+  end
   local raw = input(tool_call)
-  local path = raw.path or raw.filePath or raw.file_path
-  if (raw.filePath and raw.filePath ~= path) or (raw.file_path and raw.file_path ~= path) then
+  if not same_target(raw.path) or not same_target(raw.filePath) or not same_target(raw.file_path) then
     return nil, true
   end
-  if path and type(tool_call.locations) == "table" then
+  if type(tool_call.locations) == "table" then
     for _, location in ipairs(tool_call.locations) do
-      if type(location) == "table" and location.path and location.path ~= path then
+      if type(location) == "table" and not same_target(location.path) then
         return nil, true
       end
     end
@@ -223,7 +238,7 @@ function M.edit_content(tool_call)
   if type(tool_call.content) == "table" then
     for _, block in ipairs(tool_call.content) do
       if type(block) == "table" and block.type == "diff" then
-        if entry or (path and block.path and path ~= block.path) then
+        if entry or not same_target(block.path) then
           return nil, true
         end
         entry = block
@@ -332,7 +347,7 @@ function M.from_acp(data, workspace)
     return { kind = "unknown" }
   end
   if is_edit(tool_call) then
-    local _, multiple = M.edit_content(tool_call)
+    local _, multiple = M.edit_content(tool_call, workspace)
     if multiple then
       return { kind = "unknown" }
     end

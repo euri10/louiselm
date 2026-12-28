@@ -353,16 +353,17 @@ end
 ---@param self louiselm.ui.Decisions
 ---@param decision louiselm.ui.ChatDecision
 ---@param respond fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string?
+---@param workspace? string Session directory for relative paths.
 ---@return boolean opened
 ---@return string? error_message
-local function open_edit(self, decision, respond)
+local function open_edit(self, decision, respond, workspace)
   local function can_show()
     return is_visible(self, decision)
   end
   local label = session_label(decision.session)
   local diff = Diff.new(can_show)
   decision.ui = diff
-  local opened, err, conflict = diff:open(decision.data, respond, label)
+  local opened, err, conflict = diff:open(decision.data, respond, label, workspace)
   if conflict == nil then
     return opened, err
   end
@@ -436,9 +437,10 @@ local function open_decision(self, decision)
     )
   end
   if decision.interaction == nil then
-    local _, multiple = Gates.edit_content(data.toolCall or data.tool_call)
+    local workspace = decision.session:inspect().working_dir
+    local _, multiple = Gates.edit_content(data.toolCall or data.tool_call, workspace)
     if multiple or (type(data.operation) == "table" and data.operation.kind == "file_edit") then
-      return open_edit(self, decision, respond)
+      return open_edit(self, decision, respond, workspace)
     end
   end
   local prompt = DecisionPrompt.new(function()

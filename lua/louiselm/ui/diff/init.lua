@@ -15,7 +15,7 @@ local DecisionPrompt = require("louiselm.ui.decision_prompt")
 ---@field package can_show? fun(): boolean Whether the requesting Session currently owns the host.
 ---@field disposed boolean Whether this controller has been disposed.
 ---@field session_label? string Single-line requesting Session identity, when hosted by Chat.
----@field open fun(self: louiselm.ui.Diff, request: table, respond: (fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string?), session_label?: string): boolean, string?, louiselm.ui.DiffConflict? Open a permission request.
+---@field open fun(self: louiselm.ui.Diff, request: table, respond: (fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string?), session_label?: string, workspace?: string): boolean, string?, louiselm.ui.DiffConflict? Open a permission request.
 ---@field accept fun(self: louiselm.ui.Diff): boolean, string? Allow the displayed edit.
 ---@field reject fun(self: louiselm.ui.Diff): boolean, string? Reject the displayed edit.
 ---@field close fun(self: louiselm.ui.Diff): boolean Close the displayed diff.
@@ -32,15 +32,16 @@ Diff.__index = Diff
 local nvim = vim
 
 ---@param request table ACP permission request data.
+---@param workspace? string Session directory for relative paths.
 ---@return louiselm.ui.DiffEdit? edit
 ---@return string? error_message
 ---@return louiselm.ui.DiffConflict? conflict
-local function request_edit(request)
+local function request_edit(request, workspace)
   if type(request) ~= "table" then
     return nil, "diff permission request must be a table"
   end
   local tool_call = request.toolCall or request.tool_call
-  local entry, multiple = Gates.edit_content(tool_call)
+  local entry, multiple = Gates.edit_content(tool_call, workspace)
   if multiple then
     return nil, "cannot preview multiple edits", "multiple"
   end
@@ -299,10 +300,11 @@ end
 ---@param request table ACP permission request data containing `operation`, `toolCall`, and `options`.
 ---@param response fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string? Callback for the ACP response.
 ---@param session_label? string Single-line requesting Session identity, when hosted by Chat.
+---@param workspace? string Session directory for relative paths.
 ---@return boolean opened
 ---@return string? error_message Validation or filesystem error.
 ---@return louiselm.ui.DiffConflict? conflict Why the original text could not match.
-function Diff:open(request, response, session_label)
+function Diff:open(request, response, session_label, workspace)
   if self.disposed then
     return false, "diff UI is disposed"
   end
@@ -312,7 +314,7 @@ function Diff:open(request, response, session_label)
   if type(response) ~= "function" then
     return false, "diff permission response must be a function"
   end
-  local edit, edit_error, edit_conflict = request_edit(request)
+  local edit, edit_error, edit_conflict = request_edit(request, workspace)
   if edit == nil then
     return false, edit_error, edit_conflict
   end
