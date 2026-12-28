@@ -11,12 +11,14 @@ local RETRY_PAUSE_MS = 20000
 local BUSY = "editor did not answer in time; its main loop is busy (an open prompt or long command blocks it)"
 local RESEND = "inspect this original ID, or resend the identical request, which never launches twice"
 local USAGE =
-  "usage: session-control comparison | grade ID pass|fail | start FILE|- | followup FILE|- | withdraw ID ACP_SESSION_ID | resume FILE|- | batch|resume-batch FILE|- [--timeout-ms N] | discover [AGENT [SESSION [OPTION]]] | inspect ID [--result] | cancel ID | watch ID [--timeout-ms N] | wait ID [ID...] [--timeout-ms N | --unlimited] [--result]"
+  "usage: session-control comparison | grade ID pass|fail | start FILE|- | followup FILE|- | withdraw ID ACP_SESSION_ID | resume FILE|- | batch|resume-batch FILE|- [--timeout-ms N] | discover [AGENT [SESSION [OPTION]]] | inspect ID [--result] | cancel ID | watch ID [--timeout-ms N] | wait ID [ID...] [--timeout-ms N | --unlimited] [--follow] [--result]"
 
----@param value table
+---@param value table? Nil sends only a heartbeat to the supervisor.
 local function emit(value)
-  io.stdout:write(nvim.json.encode(value), "\n")
-  io.stdout:flush()
+  -- A closed supervisor pipe also ends an unlimited wait.
+  if not io.stdout:write(value and nvim.json.encode(value) or "", "\n") or not io.stdout:flush() then
+    os.exit(1)
+  end
 end
 
 ---@param message string
@@ -115,6 +117,7 @@ end
 local request
 local watch_timeout = 60000
 local wait_ids ---@type string[]?
+local wait_follow = false
 local wait_result ---@type boolean?
 local wait_timeout ---@type integer?
 local batch_requests
@@ -172,6 +175,8 @@ elseif action == "wait" then
     local value = arguments[index]
     if value == "--result" and not wait_result then
       wait_result = true
+    elseif value == "--follow" and not wait_follow then
+      wait_follow = true
     elseif value == "--unlimited" and not unlimited and not wait_timeout then
       unlimited = true
     elseif value == "--timeout-ms" and not unlimited and not wait_timeout then
@@ -219,6 +224,11 @@ local function wait_failed(row)
   return row.error ~= nil or row.phase == "failed" or row.phase == "timed_out"
 end
 
+local terminal = { completed = true, failed = true, cancelled = true, timed_out = true }
+local function following(row)
+  return wait_follow and row.phase ~= nil and not terminal[row.phase]
+end
+
 if socket == nil or socket == "" then
   fail("NVIM must name the hosting editor's RPC socket")
 end
@@ -242,6 +252,7 @@ if not rpc_worker then
   local partial, output_error, emitted = "", nil, false
   local worker_failure ---@type string?
   local received_ids = {}
+  local last_blockers = {}
   local last_reply = now_ms()
   local deadline = wait_timeout and last_reply + wait_timeout
   local failed = false
@@ -268,9 +279,15 @@ if not rpc_worker then
           elseif is_batch or wait_ids then
             local decoded, record = pcall(nvim.json.decode, line)
             if decoded and type(record) == "table" and type(record.id) == "string" then
-              received_ids[record.id] = true
               last_reply = now_ms()
-              failed = failed or wait_failed(record)
+              if following(record) then
+                -- Keep decisions distinct from final replies, even across a busy-editor retry.
+                forward = record.blockers ~= nil and not nvim.deep_equal(last_blockers[record.id], record.blockers)
+                last_blockers[record.id] = record.blockers
+              else
+                received_ids[record.id] = true
+                failed = failed or wait_failed(record)
+              end
             elseif decoded and type(record) == "table" and type(record.error) == "string" then
               -- Every editor reply carries an ID, so an ID-less error precedes contact.
               worker_failure = record.error
@@ -296,6 +313,9 @@ if not rpc_worker then
       local cmd = nvim.list_slice(command)
       cmd[#cmd + 1] = "wait"
       nvim.list_extend(cmd, ids)
+      if wait_follow then
+        cmd[#cmd + 1] = "--follow"
+      end
       if wait_result then
         cmd[#cmd + 1] = "--result"
       end
@@ -473,11 +493,10 @@ local function inspect_or_apply(input)
   return reply.snapshot
 end
 
-local terminal = { completed = true, failed = true, cancelled = true, timed_out = true }
 -- Settlement belongs to the original operation. A later turn can already
 -- be blocked on the same Session when we first observe this receipt.
 ---@param id string
----@return table? row Nil while the operation can still progress.
+---@return table? row Nil for a quiet inspection in plain wait mode.
 local function wait_row(id)
   local state = inspect_or_apply({ action = "inspect", id = id, result = wait_result })
   if state.id ~= id or type(state.phase) ~= "string" then
@@ -492,6 +511,9 @@ local function wait_row(id)
       blockers = state.live.blockers
     elseif state.status == "waiting_permission" then
       blockers = { permission = true }
+    elseif wait_follow then
+      -- Identify quiet replies so the supervisor can notice a decision clearing.
+      return { id = id, phase = state.phase }
     else
       return nil
     end
@@ -509,7 +531,7 @@ local function wait_row(id)
     stop_reason = state.stop_reason,
     outcome = blockers and "blocked" or nil,
     error = state.error,
-    result = wait_result and state.result or nil,
+    result = wait_result and (not wait_follow or terminal[state.phase]) and state.result or nil,
   }
 end
 
@@ -519,15 +541,11 @@ if wait_ids then
     local active = {}
     for _, id in ipairs(pending) do
       local row = wait_row(id)
-      if row then
-        emit(row)
-        failed = failed or wait_failed(row)
-      else
+      emit(row)
+      if not row or following(row) then
         active[#active + 1] = id
-        -- A closed supervisor pipe also ends an unlimited wait.
-        if not io.stdout:write("\n") or not io.stdout:flush() then
-          os.exit(1)
-        end
+      else
+        failed = failed or wait_failed(row)
       end
     end
     pending = active

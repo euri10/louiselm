@@ -117,7 +117,9 @@ for line in sys.stdin:
             wait_for("finish")
         elif task == "cancel":
             continue
-        elif task == "permission":
+        elif task in ("permission", "permission report"):
+            if task == "permission report":
+                update("agent_message_chunk", content={"type": "text", "text": "checking "})
             send(id=99, method="session/request_permission", params={
                 "sessionId": session, "toolCall": {"kind": "execute", "title": "PRIVATE",
                                                      "rawInput": {"command": ["synthetic"]}},
@@ -140,6 +142,9 @@ for line in sys.stdin:
         send(id=pending, result={"stopReason": "end_turn"})
         pending = None
     elif method is None and msg["id"] == 99:
+        if task == "permission report":
+            assert msg["result"]["outcome"] == {"outcome": "selected", "optionId": "allow"}
+            update("agent_message_chunk", content={"type": "text", "text": "done"})
         send(id=pending, result={"stopReason": "end_turn"})
         pending = None
     elif method == "session/cancel" and pending is not None:

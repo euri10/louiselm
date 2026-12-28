@@ -681,15 +681,25 @@ local function start_watch(directory, arguments, timeout)
       lines = lines .. (bytes or "")
     end,
   })
-  assert(nvim.wait(timeout, function()
-    return lines:find("\n") ~= nil
-  end))
-  return nvim.json.decode(lines:match("^[^\n]+")),
-    function()
-      local result = watcher:wait(timeout + 2500)
-      result.stdout = lines
-      return result
-    end
+  local offset = 1
+  local function next_row()
+    assert(
+      nvim.wait(timeout, function()
+        return lines:find("\n", offset, true) ~= nil
+      end),
+      lines
+    )
+    local last = assert(lines:find("\n", offset, true))
+    local row = nvim.json.decode(lines:sub(offset, last - 1))
+    offset = last + 1
+    return row
+  end
+  local function finish()
+    local result = watcher:wait(timeout + 2500)
+    result.stdout = lines
+    return result
+  end
+  return next_row(), finish, next_row
 end
 
 -- louiselm-i4zi4. Watch before the operator decides, without a Chat relay.
@@ -996,6 +1006,56 @@ local function assignments(directory, parent)
       { id = "tests", issue = "demo-2", scope = "Check tests", prompt = "Report tests" },
     },
   }
+end
+
+-- louiselm-697tj, Session 14 (10872–74). One worker blocked, its sibling
+-- finished, then the operator answered. Only the event order is real.
+T["wait --follow collects both reviewed reports across a worker permission"] = function()
+  local child, directory, inspect = progress_server()
+  local eq = MiniTest.expect.equality
+  local parent = start_parent(directory, "mock")
+  local input = assignments(directory, parent)
+  input.tasks[1].prompt = "permission report"
+  input.tasks[2].prompt = "quiet"
+  local batch = run(directory, { "batch", "-" }, nvim.json.encode(input))
+  assert(batch.code == 0, batch.stdout)
+  local first, finish, next_row = start_watch(directory, { "wait", "docs", "tests", "--follow", "--result" }, 10000)
+  eq(first.error, nil)
+  for _, row in ipairs({ first, next_row() }) do
+    eq({ row.phase, row.outcome, row.blockers }, { "pending", "blocked", { approval = true } })
+    eq(row.session_id, nil)
+    eq(row.result, nil)
+  end
+  eq(child.lua_get("#require('louiselm.session').exit_verdict()"), 1)
+  open_review(child)
+  decide(child, "A")
+  local paused = next_row()
+  eq({ paused.id, paused.outcome, paused.blockers }, { "docs", "blocked", { permission = true } })
+  eq(paused.result, nil)
+  assert(nvim.fn.writefile({}, directory .. "/finish") == 0)
+  local peer = next_row()
+  eq({ peer.id, peer.phase, peer.result.text }, { "tests", "completed", "quiet answer" })
+  eq(inspect("docs").live.state, "waiting")
+  child.lua(
+    [[
+    local _, err, session = require("louiselm.session").identity(...)
+    assert(session, err)
+    assert(session.permission_event.respond({ outcome = { outcome = "selected", optionId = "allow" } }))
+  ]],
+    { paused.acp_session_id }
+  )
+  local result = finish()
+  eq(result.code, 0)
+  local rows = records(result)
+  eq(#rows, 5)
+  local last = rows[5]
+  eq({ last.id, last.phase, last.turn_id }, { "docs", "completed", paused.turn_id })
+  eq(last.result, { text = "checking done", truncated = false })
+  for _, row in ipairs({ peer, last }) do
+    eq(row.result, inspect(row.id, true).result)
+    eq(#nvim.fn.readfile(directory .. "/" .. row.acp_session_id), 1)
+  end
+  eq(#nvim.fn.readfile(directory .. "/" .. parent), 1)
 end
 
 T["coordinated batches validate all rows locally and preserve ordinary labels"] = function()
@@ -1486,6 +1546,48 @@ return M
   )
 end
 
+T["wait --follow reports changes and recurring decisions without leaking text"] = function()
+  local _, directory = server([[
+local states = { "permission", "permission", "question", false, "question", "permission" }
+local i = 0
+return { session_control = function(r)
+  assert(r.action == "inspect" and not r.result)
+  i = i + 1
+  local blocker = states[i]
+  return { id = r.id, phase = i == #states and "completed" or "running", turn_id = "original",
+    live = blocker and { state = "waiting", blockers = { [blocker] = true } } or { state = "active" },
+    result = { text = "PRIVATE", truncated = false } }
+end }
+]])
+  local result = run(directory, { "wait", "task", "--follow" })
+  MiniTest.expect.equality(result.code, 0)
+  local notices = {}
+  for _, row in ipairs(records(result)) do
+    notices[#notices + 1] = row.blockers or row.phase
+  end
+  MiniTest.expect.equality(notices, { { permission = true }, { question = true }, { question = true }, "completed" })
+  assert(not result.stdout:find("PRIVATE", 1, true))
+end
+
+T["wait --follow preserves settled IDs and accounts for blocked IDs at expiry"] = function()
+  local _, directory = server([[
+return { session_control = function(r)
+  assert(r.action == "inspect" and r.result)
+  if r.id == "pending" then return { id = r.id, phase = "pending", result = { text = "PRIVATE" } } end
+  return { id = r.id, phase = "cancelled", delivery = "rejected" }
+end }
+]])
+  local result = run(directory, { "wait", "pending", "rejected", "--follow", "--result", "--timeout-ms", "1200" })
+  MiniTest.expect.equality(result.code, 1)
+  local rows = records(result)
+  MiniTest.expect.equality(#rows, 3)
+  MiniTest.expect.equality(rows[1].blockers, { approval = true })
+  MiniTest.expect.equality(rows[2], { id = "rejected", phase = "cancelled", delivery = "rejected" })
+  MiniTest.expect.equality({ rows[3].id, rows[3].outcome }, { "pending", "unknown" })
+  assert(rows[3].error:find("deadline", 1, true))
+  assert(not result.stdout:find("PRIVATE", 1, true))
+end
+
 T["wait preserves early results and reports every pending ID on expiry without acting"] = function()
   local child, directory = server([[
 local M = { requests = {} }
@@ -1538,6 +1640,29 @@ T["unlimited wait retries only outstanding inspections after a busy editor recov
     { action = "inspect", id = "stalled" },
     { action = "inspect", id = "other" },
   })
+end
+
+T["wait --follow keeps the blocked ID across a busy retry and never replays a settled ID"] = function()
+  local child, directory = server([[
+local M = { calls = {} }
+function M.session_control(r)
+  assert(r.action == "inspect" and r.result)
+  table.insert(M.calls, r.id)
+  if r.id == "failed" then return { id = r.id, phase = "failed", error = "refused" } end
+  if #M.calls == 3 then vim.uv.sleep(6500) end
+  if #M.calls < 5 then return { id = r.id, phase = "running", status = "waiting_permission" } end
+  return { id = r.id, phase = "completed", result = { text = "answer", truncated = false } }
+end
+return M
+]])
+  local result = run(directory, { "wait", "failed", "busy", "--follow", "--unlimited", "--result" }, nil, nil, 15000)
+  MiniTest.expect.equality(result.code, 1)
+  MiniTest.expect.equality(records(result), {
+    { id = "failed", phase = "failed", error = "refused" },
+    { id = "busy", phase = "running", outcome = "blocked", blockers = { permission = true } },
+    { id = "busy", phase = "completed", result = { text = "answer", truncated = false } },
+  })
+  MiniTest.expect.equality(child.lua_get("require('louiselm').calls"), { "failed", "busy", "busy", "busy", "busy" })
 end
 
 T["unlimited wait keeps an earlier error and requested results across a retry"] = function()
@@ -1727,6 +1852,8 @@ T["invalid arguments and bounded JSON fail before any RPC"] = function()
     { { "cancel", "qa", "--result" } },
     { { "wait" } },
     { { "wait", "--result" } },
+    { { "wait", "--follow" } },
+    { { "wait", "qa", "--follow", "--follow" } },
     { { "wait", "qa", "qa" } },
     { { "wait", "qa", "--timeout-ms", "0" } },
     { { "wait", "qa", "--timeout-ms", "1.5" } },

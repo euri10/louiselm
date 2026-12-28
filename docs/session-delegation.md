@@ -54,8 +54,9 @@ after resolving your own exposed ACP ID, supply the raw ID in the object.
 ```
 
 A `pending` receipt leaves the current window and drafts alone. Tell the
-operator which operation is waiting and start watching it in the same turn.
-For this example run `scripts/session-control watch review-docs-1` immediately.
+operator which operation is waiting. To collect its report in this turn,
+immediately run
+`scripts/session-control wait review-docs-1 --follow --result --timeout-ms 180000`.
 The operator opens
 `:LouiselmReviewAssignments` for the oldest request or supplies an operation
 ID. Check the exact inputs. Press **A** to approve once, **R** to reject or
@@ -367,20 +368,25 @@ After dispatch, supervise one or more distinct operations with one call.
 ```
 
 `wait` inspects each outstanding ID in turn, pausing about 250 ms between
-rounds. It prints one compact JSON line per ID in observed order. There is
-no global completion order. A terminal receipt wins even if a later turn
-needs help. Otherwise an operator decision yields `outcome=blocked` with
-`blockers` such as `permission` or `approval`. Relay the decision promptly.
-The call keeps listening for the other IDs. After intervention, wait again
-only for unfinished operations. Use `watch` for progress or to continue
-through a pending approval in the same coordinator turn.
+rounds. It prints compact JSON lines in observed order. A terminal receipt
+wins even if a later turn needs help. Otherwise an operator decision yields
+`outcome=blocked` with `blockers` such as `permission` or `approval`.
+
+- Plain `wait` prints one line per ID. A blocked ID leaves the wait while
+  the call keeps listening for other IDs. After intervention, wait again
+  only for unfinished operations.
+- `wait --follow` keeps listening to blocked IDs. It reports a blocker when
+  it appears, changes or returns after clearing. Relay each new decision to
+  the operator and leave the command running. Each ID gets one final line
+  with its terminal receipt or `outcome=unknown`. Only terminal receipts
+  can include text with `--result`. Use `watch` for more detailed progress.
 
 Check each line for the phase, available Session and turn IDs, admission,
 delivery, stop reason and error. Unknown IDs report `outcome=unknown`.
 
 Each inspection has a five-second limit. A finite wait stops at the first
 stalled inspection or when its overall budget expires. With `--unlimited`,
-the first stall triggers an immediate retry for unreported IDs only. If the
+the first stall triggers an immediate retry for unfinished IDs only. If the
 editor stays busy, the helper pauses 20 seconds between further attempts
 to avoid filling the editor's connection queue. Any reply, even for an
 operation still running, restarts the ten-minute limit on silence.
@@ -388,9 +394,9 @@ operation still running, restarts the ten-minute limit on silence.
 After ten minutes without a reply under `--unlimited`, or immediately on
 connection failure in either mode, each outstanding ID reports
 `outcome=unknown`. The same applies when a finite wait expires.
-Inspect the original IDs before proceeding. Waiting never starts, retries
-or cancels work. Failed, timed-out or unknown operations cause a nonzero exit.
-Blocked and cancelled operations can exit zero.
+Inspect unresolved original IDs before proceeding. Waiting never approves,
+starts, retries or cancels work. Failed, timed-out or unknown operations
+cause a nonzero exit. Blocked and cancelled operations can exit zero.
 
 ## Reading progress
 
@@ -550,11 +556,30 @@ all listed initial sends once. **R** rejects all. **q** leaves them pending.
 Cancelling any pending member cancels the entire review. After approval, each
 worker starts independently and cancellation targets only that operation.
 
-Use `inspect` or `watch` on each original ID. A startup failure or uncertain
-reply on one row leaves other results intact. An identical manifest returns
-current receipts, including failures. Changing the list, order or assignment
-cannot reuse an approval. The optional Git branch check happens in the helper
-before submission. It does not pin the checkout while waiting for review.
+To collect both reports, tell the operator to check worker Chats for
+permission requests. Run one command in the same turn as the review request.
+Both initial approval rows refer to the same decision. Ask only once.
+
+```sh
+scripts/session-control wait review-docs review-tests --follow --result --timeout-ms 180000
+```
+
+The three minutes include review and work. Keep each completed report while
+the other worker runs. Check phase, delivery, stop reason and truncation
+before combining the reports. Report rejection or cancellation explicitly.
+At expiry, inspect only unresolved IDs. If approved, keep following unfinished
+work within the agreed supervision time. Leave a pending review alone.
+
+An ended coordinator turn won't wake on approval or completion. If stopping
+with work outstanding, give the operator a message to send after the decision.
+“Check review-docs and review-tests. Combine the reports. Do not start new
+workers.” On return inspect both original IDs first.
+
+A startup failure or uncertain reply on one row leaves other results intact.
+An identical manifest returns current receipts, including failures. Changing
+the list, order or assignment cannot reuse an approval. The optional Git
+branch check happens in the helper before submission. It does not pin the
+checkout while waiting for review.
 
 ## Recover after editor exit
 
