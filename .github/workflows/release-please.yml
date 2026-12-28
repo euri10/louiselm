@@ -44,7 +44,7 @@ jobs:
       plan: ${{ steps.inspect.outputs.plan }}
     steps:
       - &checkout-main
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
@@ -82,7 +82,7 @@ jobs:
       workflow_sha: ${{ steps.source.outputs.sha }}
     steps: &release-steps
       # Always run reviewed main code, including on manual retries.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
@@ -142,11 +142,11 @@ jobs:
           fi
 
       # Use the same locked Release Please API as the offline contract.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: googleapis/release-please-action
           ref: 45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0, release-please 17.6.0
@@ -245,7 +245,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plugin.outputs.workflow_sha || needs.capture.outputs.workflow_sha }}
           fetch-depth: 0

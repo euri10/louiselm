@@ -164,6 +164,21 @@ test('connection closure escapes the pinned history reader without a retry', asy
   assert.equal(requests, 1);
 });
 
+test('release actions pin full commits with version comments for Dependabot', () => {
+  const yaml = require('js-yaml');
+  const source = readFileSync('.github/workflows/release-please.yml', 'utf8');
+  const jobs = Object.values(yaml.load(source).jobs);
+  // YAML aliases share step objects. Count each declaration once, including repeated uses of one action.
+  const steps = new Set(jobs.flatMap(job => [job, ...(job.steps ?? [])]));
+  const uses = [...steps].filter(step => 'uses' in step).map(step => step.uses);
+  const pinned = /^ *(?:- +)?uses: ([\w.-]+\/[\w./-]+@[a-f0-9]{40}) # v\d+\.\d+\.\d+$/gm;
+  assert.ok(uses.length);
+  assert.deepEqual([...source.matchAll(pinned)].map(match => match[1]).sort(), uses.sort());
+
+  const {updates} = yaml.load(readFileSync('.github/dependabot.yml', 'utf8'));
+  assert.ok(updates.some(update => update['package-ecosystem'] === 'github-actions' && update.directory === '/'));
+});
+
 test('workflow retains ordinary bot-PR CI and guards publication separately', () => {
   const yaml = require('js-yaml'); // already in the pinned tool's lockfile
   const workflow = yaml.load(readFileSync('.github/workflows/release-please.yml', 'utf8'));
