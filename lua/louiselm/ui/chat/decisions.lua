@@ -109,29 +109,44 @@ end
 
 ---@param data table ACP permission data; raw tool details are display-only.
 ---@return string prompt
+---@return boolean command Whether the title carries command text.
 local function permission_prompt(data)
   local operation = data.operation
   local kind = type(operation) == "table" and operation.kind or "unknown"
   local command = Display.command(data)
   if command then
-    return "louiselm permission (command): " .. command .. " "
+    return "louiselm permission (command): " .. command .. " ", true
   end
   local tool_call = data.toolCall or data.tool_call
   local title = field(tool_call, "title")
   if title ~= nil then
-    return "louiselm permission: " .. nvim.json.encode(title) .. " "
+    return "louiselm permission: " .. nvim.json.encode(title) .. " ", Gates.is_command(tool_call)
   end
   if type(kind) ~= "string" or kind == "" then
     kind = "unknown"
   end
-  return "louiselm permission (" .. kind .. ", details unavailable): "
+  return "louiselm permission (" .. kind .. ", details unavailable): ", false
+end
+
+local function needs_review(session, data)
+  if Display.reason(data) ~= nil then
+    return true
+  end
+  local title, command = permission_prompt(data)
+  return command and not DecisionPrompt.fits_select_title(session_label(session) .. " · " .. title)
 end
 
 ---@param session louiselm.session.Session
 ---@param data table ACP permission request.
 ---@return string[] lines Display-only explanation and tool details.
 local function permission_details(session, data)
-  local lines = {}
+  local lines = { session_label(session) }
+  local command = Display.command(data)
+  if command ~= nil then
+    lines[#lines + 1] = "Command"
+    lines[#lines + 1] = command
+    lines[#lines + 1] = ""
+  end
   local reason = Display.reason(data)
   if reason ~= nil then
     lines[#lines + 1] = "Agent requested approval"
@@ -152,9 +167,9 @@ local function permission_details(session, data)
       lines[#lines + 1] = (line:gsub("%c", " "))
     end
     lines[#lines + 1] = ""
-    lines[#lines + 1] = "q/Esc: review approval choices (does not answer the request)"
-    lines[#lines + 1] = ""
   end
+  lines[#lines + 1] = "q/Esc: review approval choices (does not answer the request)"
+  lines[#lines + 1] = ""
   local tool_call = data.toolCall or data.tool_call
   if type(tool_call) == "table" then
     for _, line in ipairs(nvim.split(nvim.inspect(tool_call), "\n", { plain = true })) do
@@ -172,7 +187,7 @@ end
 ---@field ui? louiselm.ui.DecisionPrompt|louiselm.ui.Diff Presentation retained while its Session is hidden.
 ---@field interaction? louiselm.session.InteractionData Validated question or plan request.
 ---@field cancel_interaction? fun() Retire interaction state without responding.
----@field explanation_seen? boolean Whether the Agent's reason has been presented before the choices.
+---@field reviewed? boolean Whether the command or explanation has been presented before the choices.
 
 ---@type fun(self: louiselm.ui.Decisions)
 local pump_decisions
@@ -295,11 +310,12 @@ local function prompt_permission(self, decision, prompt, respond)
   end
   local tool_call = data.toolCall or data.tool_call
   local details = {}
-  if type(tool_call) == "table" or Display.reason(data) ~= nil then
+  if type(tool_call) == "table" or decision.reviewed then
     options[#options + 1] = details
   end
+  local title = decision.reviewed and "Permission" or permission_prompt(data)
   return prompt:select(options, {
-    prompt = session_label(decision.session) .. " · " .. permission_prompt(data),
+    prompt = session_label(decision.session) .. " · " .. title,
     format_item = function(option)
       if option == details then
         return "View request details"
@@ -390,7 +406,7 @@ local function open_decision(self, decision)
   end
   local respond = decision_responder(self, decision)
   local data = decision.data
-  if decision.interaction == nil and not decision.explanation_seen and Display.reason(data) ~= nil then
+  if decision.interaction == nil and not decision.reviewed and needs_review(decision.session, data) then
     local options = permission_options(data.options)
     if options == nil or #options == 0 then
       respond(cancellation(decision))
@@ -400,7 +416,7 @@ local function open_decision(self, decision)
       return is_visible(self, decision)
     end)
     decision.ui = prompt
-    decision.explanation_seen = true
+    decision.reviewed = true
     return prompt:inspect(
       permission_details(decision.session, data),
       session_label(decision.session) .. " · Agent approval · q/Esc: choices",

@@ -43,10 +43,12 @@ The Session stays with the Agent that started it.
 An Agent can still request a safety check in Bypass Permissions mode.
 
 When the Agent asks for approval and the policy calls for your decision,
-review the command or request title before choosing. If the Agent gives a
-reason, LouiseLM shows it first with the reported mode when available.
-Press `q` or Escape to see the choices. **View request details** lets you
-scroll through long commands, the reason and any directory or pattern scope.
+review the command or request title before choosing. Long commands open in
+a scrollable window. With Snacks, all commands open there because the picker
+width depends on your layout. If the Agent gives a reason, LouiseLM shows it
+with the reported mode when available.
+Press `q` or Escape in that window to see the choices. **View request details**
+lets you review the command, reason and any directory or pattern scope again.
 Press `q` or Escape there to return. Neither step answers the request.
 
 Use `:LouiselmPermissions` (`<leader>lp`) to inspect or revoke remembered

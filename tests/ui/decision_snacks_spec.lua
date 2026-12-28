@@ -119,6 +119,66 @@ T["uses the configured Snacks select provider"] = function()
   MiniTest.expect.equality(child.lua_get("snacks_decision_test.owner:contains_current()"), true)
 end
 
+T["command review"] = MiniTest.new_set({
+  parametrize = { { false, 80 }, { true, 80 }, { false, 180 }, { true, 100, true } },
+})
+
+T["command review"]["shows every argument before choices"] = function(snacks, columns, short)
+  local child = start(snacks, true, { preset = "select", layout = { width = 46 } })
+  child.api.nvim_ui_try_resize(columns, 35)
+  local argv = { "example", short and "file" or ("start " .. string.rep("中", 300) .. "\nend") }
+  child.lua(
+    [[
+    local state = snacks_decision_test
+    local session = { inspect = function() return { id = "test", agent = "mock" } end }
+    state.decisions = require("louiselm.ui.chat.decisions").new({
+      is_live = function() return true end,
+      is_visible = function() return vim.api.nvim_get_current_buf() == state.buffer end,
+      report_error = function(_, message) error(message) end,
+    })
+    state.decisions:request(session, {
+      request_id = 1,
+      operation = { kind = "command", command = ... },
+      options = {
+        { optionId = "yes", kind = "allow_once", name = "Yes" },
+        { optionId = "no", kind = "reject_once", name = "No" },
+      },
+    }, function(result)
+      table.insert(state.responses, result)
+      return true
+    end)
+  ]],
+    { argv }
+  )
+  MiniTest.expect.equality(child.lua_get("#Snacks.picker.get()"), 0)
+  local lines = child.api.nvim_buf_get_lines(0, 0, -1, false)
+  MiniTest.expect.equality(nvim.tbl_contains(lines, nvim.json.encode(argv)), true)
+  MiniTest.expect.equality(child.lua_get("vim.wo.wrap and not vim.bo.modifiable"), true)
+  MiniTest.expect.equality(child.api.nvim_win_get_height(0), child.api.nvim_win_text_height(0, {}).all)
+  MiniTest.expect.equality(child.lua_get("snacks_decision_test.responses"), {})
+  child.type_keys("q")
+  if snacks then
+    child.lua([[
+      assert(vim.wait(1000, function()
+        local picker = Snacks.picker.get()[1]
+        return picker and picker.shown and picker:is_focused() and not picker:is_active()
+      end))
+      local picker = Snacks.picker.get()[1]
+      assert(picker.resolved_layout.layout.width == 46)
+      assert(picker:items()[1].text:find("No", 1, true))
+    ]])
+  else
+    MiniTest.expect.equality(child.api.nvim_get_current_line(), "No")
+  end
+  MiniTest.expect.equality(child.lua_get("snacks_decision_test.responses"), {})
+  child.type_keys("<CR>")
+  child.lua("assert(vim.wait(1000, function() return #snacks_decision_test.responses == 1 end))")
+  MiniTest.expect.equality(child.lua_get("snacks_decision_test.responses"), {
+    { outcome = { outcome = "selected", optionId = "no" } },
+  })
+  child.lua("snacks_decision_test.decisions:dispose()")
+end
+
 T["upstream reason precedes Snacks choices without selecting or changing their layout"] = function()
   local child = start()
   child.lua([[

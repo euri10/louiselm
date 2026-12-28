@@ -170,6 +170,13 @@ function Select:show()
   return true
 end
 
+---Check whether the operator's select layout is controlled by Snacks.
+---@return boolean enabled False if the provider is absent or not selected.
+function M.enabled()
+  local provider = package.loaded["snacks.picker"]
+  return type(provider) == "table" and nvim.ui.select == provider.select
+end
+
 ---Construct an optional bridge only for the operator's active Snacks select provider.
 ---@param labels string[] Preformatted, single-line choice labels.
 ---@param title string Single-line requester title.
@@ -177,12 +184,11 @@ end
 ---@param can_show fun(): boolean Owner visibility guard, also checked for globally resumed clones.
 ---@return louiselm.ui.DecisionSnacks? selection Nil when Snacks is absent or not the configured provider.
 function M.new(labels, title, callback, can_show)
-  local provider = package.loaded["snacks.picker"]
-  if type(provider) ~= "table" or nvim.ui.select ~= provider.select then
+  if not M.enabled() then
     return nil
   end
   return setmetatable({
-    provider = provider.select,
+    provider = nvim.ui.select,
     labels = labels,
     title = title,
     callback = callback,

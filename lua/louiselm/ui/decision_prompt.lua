@@ -39,6 +39,17 @@ local function single_line(value)
   return (value:gsub("%c", " "))
 end
 
+local function width()
+  return math.min(100, math.max(1, nvim.o.columns - 4))
+end
+
+---Check whether the selector can guarantee the full title is visible.
+---@param title string Single-line title including the requester.
+---@return boolean fits False for a provider with a configurable layout.
+function M.fits_select_title(title)
+  return not Snacks.enabled() and nvim.fn.strdisplaywidth(title) <= width()
+end
+
 ---@param self louiselm.ui.DecisionPrompt
 local function clear(self)
   self:hide()
@@ -163,7 +174,7 @@ function Prompt:show()
       relative = "editor",
       row = 1,
       col = 2,
-      width = math.min(100, math.max(1, nvim.o.columns - 4)),
+      width = width(),
       height = math.min(nvim.api.nvim_buf_line_count(self.buffer), math.max(1, nvim.o.lines - 4)),
       style = "minimal",
       border = "rounded",
@@ -182,6 +193,12 @@ function Prompt:show()
       return
     end
     nvim.api.nvim_set_option_value("wrap", true, { win = self.window })
+    if self.kind == "inspect" then
+      nvim.wo[self.window].smoothscroll = true
+      local limit = math.max(1, nvim.o.lines - 4)
+      local height = nvim.api.nvim_win_text_height(self.window, { max_height = limit }).all
+      nvim.api.nvim_win_set_height(self.window, math.min(height, limit))
+    end
     if self.saved_view ~= nil then
       nvim.fn.winrestview(self.saved_view)
     end

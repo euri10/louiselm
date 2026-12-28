@@ -5749,15 +5749,16 @@ T["chat"]["sends the exact permission option chosen in the owned selector"] = fu
 
   assert(scheduled[1])
   drain_decision_work(scheduled)
+  local review = decision_view()
+  MiniTest.expect.equality(nvim.tbl_contains(review.labels, nvim.json.encode({ command })), true)
+  review.cancel()
+  MiniTest.expect.equality(response, nil)
   local picker = decision_view()
   picker.choose(2)
   rawset(nvim, "schedule", original_schedule)
 
-  MiniTest.expect.equality(
-    picker.prompt,
-    "[claude session-1] · louiselm permission (command): " .. nvim.json.encode({ command }) .. " "
-  )
-  MiniTest.expect.equality(picker.labels, { "Deny", "Allow Once", "Always Allow" })
+  MiniTest.expect.equality(picker.prompt, "[claude session-1] · Permission")
+  MiniTest.expect.equality(picker.labels, { "Deny", "Allow Once", "Always Allow", "View request details" })
   MiniTest.expect.equality(response, { outcome = { outcome = "selected", optionId = "allow" } })
   chat:dispose()
 end
@@ -5859,11 +5860,13 @@ T["chat"]["Sessions can reuse a permission request ID without sharing a decision
   MiniTest.expect.equality(nvim.api.nvim_get_current_buf(), chat:buffer("second"))
   request(second)
   MiniTest.expect.equality(chat.decisions:active_session() == second, true)
+  decision_view().cancel()
   decision_view().choose(2)
   MiniTest.expect.equality(replies, { { "second", { outcome = "selected", optionId = "once" } } })
   assert(chat:switch("first"))
   settle_decision_focus()
   MiniTest.expect.equality(chat.decisions:active_session() == first, true)
+  decision_view().cancel()
   decision_view().cancel()
   MiniTest.expect.equality(replies[2], { "first", { outcome = "cancelled" } })
 end
@@ -5895,13 +5898,11 @@ T["chat"]["shows OpenCode permission context and scrollable details without chan
     return chat.decisions:is_active()
   end))
   MiniTest.expect.equality(data.operation, { kind = "unknown" })
+  local review = decision_view()
+  MiniTest.expect.equality(nvim.tbl_contains(review.labels, nvim.json.encode({ data.toolCall.rawInput.command })), true)
+  review.cancel()
   local picker = decision_view()
-  MiniTest.expect.equality(
-    picker.prompt,
-    "[opencode session-1] · louiselm permission (command): "
-      .. nvim.json.encode({ data.toolCall.rawInput.command })
-      .. " "
-  )
+  MiniTest.expect.equality(picker.prompt, "[opencode session-1] · Permission")
   MiniTest.expect.equality(picker.labels[1], "Reject")
   MiniTest.expect.equality(picker.labels[4], "View request details")
   picker.choose(4)
@@ -5909,7 +5910,7 @@ T["chat"]["shows OpenCode permission context and scrollable details without chan
   local buffer = nvim.api.nvim_get_current_buf()
   MiniTest.expect.equality(nvim.api.nvim_get_option_value("modifiable", { buf = buffer }), false)
   MiniTest.expect.equality(nvim.api.nvim_get_option_value("wrap", { win = 0 }), true)
-  MiniTest.expect.equality(table.concat(buffer_lines(buffer), "\n"), nvim.inspect(data.toolCall))
+  MiniTest.expect.equality(nvim.endswith(table.concat(buffer_lines(buffer), "\n"), nvim.inspect(data.toolCall)), true)
   for _, mapping in ipairs(nvim.api.nvim_buf_get_keymap(buffer, "n")) do
     if mapping.lhs == "q" then
       mapping.callback()
@@ -5957,6 +5958,7 @@ T["chat"]["retires request details without reopening a cancelled or disposed per
       assert(nvim.wait(1000, function()
         return chat.decisions:is_active()
       end))
+      decision_view().cancel()
       decision_view().choose(4)
       local details = decision_view()
       local window = nvim.api.nvim_get_current_win()
