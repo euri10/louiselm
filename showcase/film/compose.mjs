@@ -26,10 +26,10 @@ try {
     span { color: #c6d0f5; font-weight: 500 }
     main { height: 414px; background: #303446; border-radius: 12px; overflow: hidden }
     #terminal { width: 100%; height: 100%; object-fit: cover; object-position: center top }
-    #phone { display: none; height: 100%; object-fit: cover; width: 308px }
+    #phone { display: none; height: 100%; object-fit: cover; width: 250px }
     .both #phone { display: block; border-radius: 12px }
-    .both #terminal { width: 556px; object-fit: contain; object-position: center }
-    .approve #terminal, .waiting #terminal { object-fit: contain; object-position: center top; height: 108%; align-self: flex-start }
+    .both #terminal { width: 614px; object-fit: contain; object-position: center }
+    .approve #terminal, .waiting #terminal { object-fit: contain; object-position: center top; height: 105%; align-self: flex-start }
     #tap { position: absolute; width: 18px; height: 18px; transform: translate(-50%, -50%);
       border: 3px solid #2066dc; background: #2066dc55; border-radius: 50%; box-shadow: 0 0 0 2px white }
     footer { line-height: 80px; text-align: center; font-size: 26px; font-weight: 600 }
@@ -73,16 +73,18 @@ try {
   const letters = globSync(join(frames, 'type*.png')).length;
   assert(letters > 0);
   for (let i = 1; i <= letters; i++) {
-    const hold = i === letters ? 26 : [33, 61].includes(i) ? 8 : [3, 3, 4, 2, 4, 3, 2][i % 7];
+    // Pause at the first period, then let the complete request sit before Enter.
+    const hold = i === letters ? 20 : i === 31 ? 7 : [2, 3, 2, 1, 2, 3, 4, 1, 2][i % 9];
     await scene('type' + i, hold, 'Give the Coordinator one task in Neovim.', 'type' + i);
   }
+  assert(duration >= 4 * fps && duration <= 5 * fps, 'typing should take 4–5 seconds');
   await scene('approve', 68, 'Press A to approve both assignments.', 'approve');
   await scene('started', 46, 'Fix and Tests start in separate Sessions.', 'started');
   await scene('waiting', 54, 'The Tests Session needs permission.', 'waiting');
-  await scene('sessions', 51, 'Open Tests on the phone.', 'permission', 'sessions', [756, 142]);
+  await scene('sessions', 51, 'Open Tests on the phone.', 'permission', 'sessions', [780, 124]);
   await scene('request', 51, 'Check the command.', 'permission', 'request');
-  await scene('allow', 34, 'Choose “Allow once”.', 'permission', 'request', [737, 286]);
-  await scene('answer', 40, 'Tap “Answer”.', 'permission', 'permission', [845, 426]);
+  await scene('allow', 34, 'Choose “Allow once”.', 'permission', 'request', [764, 319]);
+  await scene('answer', 40, 'Tap “Answer”.', 'permission', 'permission', [852, 432]);
   await scene('tests', 68, 'Neovim continues on its own.', 'tests');
   await scene('fix', 47, 'The fix blocks the second order.', 'fix');
   await scene('review', 81, 'The Coordinator reviews both results.', 'review');

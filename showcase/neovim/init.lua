@@ -5,7 +5,7 @@ nvim.opt.runtimepath:prepend(root)
 nvim.opt.runtimepath:prepend(root .. "/.deps/snacks.nvim")
 nvim.o.termguicolors = true
 nvim.opt.runtimepath:prepend(assert(nvim.env.SHOWCASE_THEME))
-require("catppuccin").setup({ flavour = "frappe" })
+require("catppuccin").setup({ flavour = "frappe", no_italic = true })
 nvim.cmd.colorscheme("catppuccin")
 nvim.opt.fillchars:append({ eob = " " })
 nvim.o.laststatus = 0
@@ -32,7 +32,7 @@ require("snacks").setup({
     sources = {
       select = {
         focus = "list",
-        layout = { layout = { width = 90, row = 14, border = "solid" } },
+        layout = { layout = { width = 88, row = 13, border = "solid" } },
         kinds = {
           louiselm_session = {
             win = { list = { wo = { wrap = true, breakindentopt = "shift:3" } } },

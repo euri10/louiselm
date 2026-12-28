@@ -17,10 +17,8 @@ import { chromium } from 'playwright';
 const {values} = parseArgs({options: {step: {type: 'boolean'}, external: {type: 'boolean'}, film: {type: 'boolean'}}});
 const root = resolve(import.meta.dirname, '../..');
 const output = process.env.SHOWCASE_OUTPUT || join(homedir(), '.cache/louiselm-showcase/neovim');
-const font = 'NotoSansM Nerd Font Mono';
-const fonts = globSync(join(homedir(), '.cache/louiselm-showcase/fonts/NotoSansMNerdFontMono-{Regular,Bold}.ttf'));
-const grid = {cols: 94, rows: 24};
-const margin = 20;
+const grid = {cols: 90, rows: 23};
+const margin = 16;
 // Resolve an asdf shim before dropping the caller's HOME and PATH.
 const bin = execFileSync('which', ['nvim'], {encoding: 'utf8'}).trim();
 const nvim = bin.endsWith('/shims/nvim') ? execFileSync('asdf', ['which', 'nvim'], {encoding: 'utf8'}).trim() : bin;
@@ -59,24 +57,19 @@ try {
   writeFileSync(html, `<body style="margin:${margin}px;background:#303446">`);
   await page.goto(pathToFileURL(html).href);
   await page.addStyleTag({path: globSync(join(viewer, 'xtermModule*.css'))[0]});
-  await page.evaluate(async ({url, grid, font, fonts}) => {
-    for (const file of fonts) {
-      const weight = file.endsWith('-Bold.ttf') ? 'bold' : 'normal';
-      const face = new FontFace(font, `url("${file}")`, {weight});
-      document.fonts.add(await face.load());
-    }
+  await page.evaluate(async ({url, grid}) => {
     const { Terminal } = (await import(url)).default;
     const term = window.term = new Terminal({
-      ...grid, fontSize: 18, lineHeight: 1.15, scrollback: 0,
-      fontFamily: `"${font}", "Noto Sans Mono", monospace`,
+      ...grid, fontSize: 20, letterSpacing: -2, scrollback: 0,
+      fontFamily: '"Noto Sans Mono"',
       theme: {background: '#303446'},
     });
     term.open(document.body);
     term.focus();
     window.screenText = () => Array.from({length: term.rows}, (_, i) =>
       term.buffer.active.getLine(i).translateToString(true)).join('\n');
-  }, {grid, font, fonts: fonts.map(file => pathToFileURL(file).href),
-    url: pathToFileURL(globSync(join(viewer, 'assets/xtermModule-*.js'))[0]).href});
+  }, {
+    grid, url: pathToFileURL(globSync(join(viewer, 'assets/xtermModule-*.js'))[0]).href});
   editor = spawn('script', ['-qefc',
     `stty rows ${grid.rows} cols ${grid.cols}; exec nvim -n -i NONE --noplugin --listen "$XDG_RUNTIME_DIR/editor" -u "$SHOWCASE_ROOT/showcase/neovim/init.lua"`,
     '/dev/null'], {env, cwd, stdio: ['pipe', 'pipe', 'inherit']});
@@ -97,6 +90,16 @@ try {
   }
   async function frame(name, ...parts) {
     await see(...parts);
+    // Slanted glyphs can extend past the terminal cell and lose their last stroke.
+    assert(!await page.evaluate(() => {
+      for (let y = 0; y < term.rows; y++) {
+        const line = term.buffer.active.getLine(y);
+        for (let x = 0; x < term.cols; x++) {
+          if (line.getCell(x).isItalic()) return true;
+        }
+      }
+      return false;
+    }), 'italic terminal text in ' + name);
     const text = await page.evaluate(() => screenText());
     if (name !== 'approve') assert(text.includes('ACP options: Model=Demo Model'), 'missing Model in ' + name);
     if (!name.startsWith('type') && name !== 'approve') {
@@ -130,7 +133,7 @@ try {
     await see('louiselm session', 'session-3', '3/3');
     await selectRow(move, label);
   }
-  const task = 'A double click places two orders. Split the fix and the test. Review both.';
+  const task = 'Double clicks place two orders. Fix and test.';
   await see('Your turn', 'session-1');
   command('SessionRename');
   await see('louiselm session name:');
@@ -167,7 +170,7 @@ try {
   keys('\r');
   await see('Allow once', 'Reject', 'View request details', '3/3');
   if (!values.external && !values.film) await selectRow('j', 'Allow once');
-  await frame('permission', 'Permission needed', 'session-3] Tests', 'npm test -- checkout', 'Allow once', 'Reject',
+  await frame('permission', 'display=Permission needed', 'session-3] Tests', 'npm test -- checkout', 'Allow once', 'Reject',
     'Check that two clicks place one order.');
   async function tests() {
     await frame('tests', '✓ npm test -- checkout', 'Two clicks now place one order. 12 tests passed.', 'Your turn');

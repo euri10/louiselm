@@ -96,7 +96,7 @@ for line in sys.stdin:
         })
         if sid == "checkout":
             assert params["prompt"][0]["text"] == (
-                "A double click places two orders. Split the fix and the test. Review both."
+                "Double clicks place two orders. Fix and test."
             )
             coordinate(sid)
             send(id=msg["id"], result={"stopReason": "end_turn"})
