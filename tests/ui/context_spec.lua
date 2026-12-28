@@ -24,16 +24,19 @@ T["selection"] = MiniTest.new_set()
 
 T["selection"]["captures visual text and its location"] = function()
   local buffer = nvim.api.nvim_create_buf(false, true)
+  MiniTest.finally(function()
+    nvim.api.nvim_buf_delete(buffer, { force = true })
+  end)
   nvim.api.nvim_buf_set_name(buffer, "/tmp/context.lua")
+  local path = nvim.api.nvim_buf_get_name(buffer)
   nvim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "local first = 1", "local second = 2" })
   nvim.api.nvim_set_current_buf(buffer)
   nvim.api.nvim_buf_set_mark(buffer, "<", 1, 6, {})
   nvim.api.nvim_buf_set_mark(buffer, ">", 2, 11, {})
 
   local selection = assert(Context.selection())
-  MiniTest.expect.equality(selection.label, "selection: /tmp/context.lua:1-2")
-  MiniTest.expect.equality(selection.text, "Selection from /tmp/context.lua:1-2\n```\nfirst = 1\nlocal second\n```")
-  nvim.api.nvim_buf_delete(buffer, { force = true })
+  MiniTest.expect.equality(selection.label, "selection: " .. path .. ":1-2")
+  MiniTest.expect.equality(selection.text, "Selection from " .. path .. ":1-2\n```\nfirst = 1\nlocal second\n```")
 end
 
 T["selection"]["uses completed source marks only outside Visual mode"] = function()

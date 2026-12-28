@@ -5,7 +5,9 @@ local T = MiniTest.new_set()
 
 local function exit_with_unread_turn(offline)
   -- A long TMPDIR can truncate attention.sock to the handoff directory name.
-  local root = assert(nvim.uv.fs_mkdtemp("/tmp/louiselm-attention-XXXXXX"))
+  -- The child also records turns with sqlite3 -nofollow. macOS symlinks /tmp.
+  local tmp = assert(nvim.uv.fs_realpath("/tmp"))
+  local root = assert(nvim.uv.fs_mkdtemp(tmp .. "/louiselm-attention-XXXXXX"))
   MiniTest.finally(function()
     assert(nvim.fn.delete(root, "rf") == 0)
   end)
@@ -101,7 +103,8 @@ end))
 local session = Sessions.exit_verdict()[1].session
 vim.cmd('new')
 assert(session:prompt('offline fixture'))
-assert(vim.wait(8000, function() return vim.uv.fs_stat(vim.env.LOUISELM_TEST_ACK) ~= nil end))
+assert(vim.wait(8000, function() return vim.uv.fs_stat(vim.env.LOUISELM_TEST_ACK) ~= nil end),
+  'timed out waiting for the turn_ready upsert')
 vim.cmd('qa!')
 ]],
       "\n",
@@ -129,7 +132,10 @@ vim.cmd('qa!')
   assert(nvim.wait(15000, function()
     return result ~= nil
   end))
-  assert(result.code == 0, result.stderr)
+  assert(
+    result.code == 0 and result.signal == 0,
+    ("child exit %d, signal %d\n%s"):format(result.code, result.signal, result.stderr)
+  )
   nvim.wait(50)
   local upsert, after_upsert = nil, false
   for _, message in ipairs(messages) do

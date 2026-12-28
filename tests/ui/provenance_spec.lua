@@ -221,6 +221,7 @@ end
 
 T["commit Provenance"]["ignores a scheduled result after the view becomes inactive"] = function()
   local buffer = source_buffer("0123456789abcdef0123456789abcdef01234567", 10)
+  local before = nvim.api.nvim_list_bufs()
   local calls = fake_system()
   local scheduled = {}
   rawset(nvim, "schedule", function(callback)
@@ -235,7 +236,7 @@ T["commit Provenance"]["ignores a scheduled result after the view becomes inacti
   calls[1].on_exit({ code = 0, stdout = "", stderr = "" })
   MiniTest.expect.equality(#scheduled, 1)
   scheduled[1]()
-  MiniTest.expect.equality(#nvim.api.nvim_list_bufs(), #source_buffers + 1)
+  MiniTest.expect.equality(nvim.api.nvim_list_bufs(), before)
 end
 
 T["issue Provenance"] = MiniTest.new_set()

@@ -9233,9 +9233,14 @@ end
 T["chat"]["mentions the source buffer rather than the chat scratch buffer"] = function()
   local source = nvim.api.nvim_create_buf(false, true)
   nvim.api.nvim_buf_set_name(source, "/tmp/source.lua")
+  local path = nvim.api.nvim_buf_get_name(source)
   nvim.api.nvim_set_current_buf(source)
   local first = fake_session("session-1", "claude")
   local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+    nvim.api.nvim_buf_delete(source, { force = true })
+  end)
   assert(chat:attach(first))
 
   assert(chat:mention_buffer())
@@ -9243,12 +9248,10 @@ T["chat"]["mentions the source buffer rather than the chat scratch buffer"] = fu
 
   MiniTest.expect.equality(first.prompts, {
     {
-      { type = "text", text = "Current buffer: /tmp/source.lua" },
+      { type = "text", text = "Current buffer: " .. path },
       { type = "text", text = "Review" },
     },
   })
-  chat:dispose()
-  nvim.api.nvim_buf_delete(source, { force = true })
 end
 
 T["chat"]["queues the source buffer's diagnostics for the next prompt exactly once"] = function()

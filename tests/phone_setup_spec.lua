@@ -414,7 +414,9 @@ end
 
 T["project review wraps only beyond the last available display cell"] = function()
   local cwd, columns = n.fn.getcwd(), n.o.columns
-  local root = assert(n.uv.fs_mkdtemp("/tmp/louiselm-project-XXXXXX"))
+  -- The picker displays the physical cwd, including /private on macOS.
+  local tmp = assert(n.uv.fs_realpath("/tmp"))
+  local root = assert(n.uv.fs_mkdtemp(tmp .. "/louiselm-project-XXXXXX"))
   MiniTest.finally(function()
     n.fn.chdir(cwd)
     n.o.columns = columns

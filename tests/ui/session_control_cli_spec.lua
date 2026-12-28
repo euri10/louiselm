@@ -512,6 +512,7 @@ T["batch resumes three editor-exit Sessions without replay or focus changes"] = 
   for _, value in ipairs(ids) do
     agents[value.id] = value.agent
   end
+  local interrupted
   for _, row in ipairs(rows) do
     MiniTest.expect.equality({ row.phase, row.status, row.current_turn }, { "completed", "ready", 0 })
     assert(row.session_id and row.acp_session_id and row.buffer)
@@ -521,10 +522,7 @@ T["batch resumes three editor-exit Sessions without replay or focus changes"] = 
     MiniTest.expect.equality(observation.activity.sequence, 0)
     MiniTest.expect.equality(observation.result.text, "")
     if agents[row.id] == "three" then
-      MiniTest.expect.equality(
-        { row.queue.active, row.queue.uncertain, row.queue.recovery_review },
-        { true, true, true }
-      )
+      interrupted = row.queue
     end
   end
   MiniTest.expect.equality(fresh.api.nvim_get_current_buf(), buffer)
@@ -533,6 +531,10 @@ T["batch resumes three editor-exit Sessions without replay or focus changes"] = 
   local repeated = run(fresh_directory, { "resume-batch", "-", "--timeout-ms", "5000" }, nvim.json.encode(manifest))
   MiniTest.expect.equality(repeated.code, 0)
   MiniTest.expect.equality(fresh.lua_get("#require('louiselm.session').exit_verdict()"), 3)
+  MiniTest.expect.equality({ interrupted.active, interrupted.uncertain }, { true, true })
+  -- Only offering recovery requires proof that the old Neovim is gone.
+  require("needs_linux")("boot ID and PID namespace to verify the previous queue owner for recovery review")
+  MiniTest.expect.equality(interrupted.recovery_review, true)
 end
 
 -- louiselm-ungwb: a batch hit its client deadline while the editor was busy,
