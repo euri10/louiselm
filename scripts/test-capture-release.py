@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Offline capture package and immutable-upload boundary tests."""
+"""Offline Capture installer, package and immutable-upload boundary tests."""
 
 import copy
 import hashlib
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -12,6 +14,48 @@ import sys
 
 sys.dont_write_bytecode = True
 import capture_release as release
+
+
+class CaptureInstaller(unittest.TestCase):
+    def test_locked_build_must_succeed_before_install_or_reload(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        installer = root / "scripts/install-capture-service"
+        installer.parent.mkdir()
+        shutil.copy(Path(__file__).with_name(installer.name), installer)
+        manifest = root / "capture-service/Cargo.toml"
+        binary = manifest.parent / "target/release/louiselm-capture"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"previous build")
+
+        # Only the mock tools and dirname are on PATH.
+        (root / "dirname").symlink_to(shutil.which("dirname"))
+        for name, body in {
+            "cargo": 'printf "%s\\n" "$@" >> "$LOG"\nexit "$BUILD_STATUS"',
+            "install": 'echo install >> "$LOG"',
+            "systemctl": 'echo "systemctl $*" >> "$LOG"',
+        }.items():
+            tool = root / name
+            tool.write_text("#!/bin/sh\n" + body + "\n")
+            tool.chmod(0o755)
+
+        for status in (42, 0):
+            with self.subTest(build_status=status):
+                log = root / f"calls-{status}"
+                home = root / f"home-{status}"
+                home.mkdir()
+                result = subprocess.run([installer], cwd=root, text=True, capture_output=True,
+                                        env=dict(PATH=str(root), HOME=str(home), LOG=str(log),
+                                                 BUILD_STATUS=str(status)))
+                self.assertEqual(result.returncode, status, result.stderr)
+                calls = log.read_text().splitlines()
+                build = ["build", "--release", "--locked", "--manifest-path", str(manifest)]
+                if status:
+                    self.assertEqual(calls, build)
+                    self.assertEqual(list(home.iterdir()), [])
+                else:
+                    self.assertEqual(calls[:len(build)], build)
+                    self.assertIn("install", calls[len(build):])
+                    self.assertEqual(calls[-1], "systemctl --user daemon-reload")
 
 
 class CaptureAssets(unittest.TestCase):
