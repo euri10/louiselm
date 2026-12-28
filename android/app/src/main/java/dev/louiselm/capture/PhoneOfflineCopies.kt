@@ -116,7 +116,15 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
         if (displayedPinWarning == warning) return
         displayedPinWarning = warning
         pinWarningView.text = warning.message?.let(activity::getString).orEmpty()
-        pinWarningView.visibility = if (warning.message == null) View.GONE else View.VISIBLE
+        renderPinWarning()
+    }
+
+    private fun renderPinWarning() {
+        // The open copy explains its own gaps. Keep independent workspace errors visible.
+        val copy = selectedOffline
+        val covered = showingOffline && displayedPinWarning == PhonePinWarning.INCOMPLETE &&
+            copy != null && copy.pinned && (copy.incomplete || copy.refreshFailed)
+        pinWarningView.visibility = if (displayedPinWarning.message == null || covered) View.GONE else View.VISIBLE
     }
 
     fun addKeepControl(menu: LinearLayout) {
@@ -164,6 +172,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     }
 
     fun renderOfflineControls(unlocked: Boolean, offlineAvailable: Boolean) {
+        renderPinWarning()
         renderKeepControl(unlocked && offlineAvailable && sessionScreen.sessionPage != null && !showingOffline)
         offlineOlderButton.visibility = if (offlineAvailable && showingOffline && selectedOffline != null &&
             offlinePageIndex + 1 < (selectedOffline?.pages ?: 0)) View.VISIBLE else View.GONE
@@ -269,14 +278,15 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     }
 
     fun displayOfflinePage(copy: PhoneOfflineCopy, page: PhoneControlReply.SessionPage) {
-        sessionScreen.displayPage(page)
+        // A cursor on the last stored page means the download stopped early.
+        sessionScreen.displayPage(page, olderNotSaved = offlinePageIndex + 1 == copy.pages && page.nextBefore != 0L)
         activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_offline_stale) }, 0)
         activity.conversation.addView(TextView(activity).apply {
             text = activity.getString(R.string.phone_offline_source, copy.source.name, copy.source.agent, copy.source.project,
                 copy.source.receiver, copy.source.target.controllerId, copy.source.target.subjectId,
                 DateFormat.getDateTimeInstance().format(Date(copy.refreshedAtMs)))
         }, 1)
-        if (copy.incomplete || copy.refreshFailed) activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_offline_incomplete) }, 2)
+        if (copy.refreshFailed) activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_offline_refresh_failed) }, 2)
         activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_offline_copy_notice) })
         activity.conversation.visibility = View.VISIBLE
     }

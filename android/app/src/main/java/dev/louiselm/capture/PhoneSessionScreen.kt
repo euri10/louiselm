@@ -277,9 +277,6 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         } ?: activity.getString(R.string.phone_context_missing))
         detail(activity.getString(R.string.phone_limits, limitsText(page.limits)))
         if (page.queue == null) detail(activity.getString(R.string.phone_queue_unavailable))
-        if (page.source.archive == "unavailable" && page.complete && !page.source.missing) {
-            detail(activity.getString(R.string.phone_archive_unavailable))
-        }
         detail(activity.getString(R.string.phone_offline_copy_notice))
         if (page.operateSessions) detail(activity.getString(R.string.phone_voice_route))
         settingControls.addSettings(page, details, ::detail)
@@ -531,7 +528,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         }
         val name = tool.title.ifBlank { activity.getString(R.string.phone_tool) }
         val label = tool.denialReason?.let { activity.getString(R.string.phone_tool_denied, it) } ?: activity.getString(status)
-        return activity.getString(R.string.phone_tool_status, name, label)
+        val title = activity.getString(R.string.phone_tool_status, name, label)
+        return if (tool.truncated) activity.getString(R.string.phone_tool_shortened, title) else title
     }
 
     private fun groupTitle(tools: List<PhoneControlEntry.Tool>): String {
@@ -574,7 +572,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         activity.scroll.scrollTo(0, y)
     }
 
-    fun displayPage(page: PhoneControlReply.SessionPage): View {
+    fun displayPage(page: PhoneControlReply.SessionPage, olderNotSaved: Boolean = false): View {
         val body = activity.conversation
         body.removeAllViews()
         contextButtons.clear()
@@ -598,6 +596,19 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         if (requests.isNotEmpty() && page.entries.any { it !in requests }) {
             line(activity.getString(R.string.phone_history_heading))
         }
+        // The complete bit also covers unverified replay, shortened entries and live controls.
+        // Only a known gap belongs above the conversation.
+        val hidden = page.source.redaction == "present"
+        val missing = page.source.missing
+        val notice = when {
+            olderNotSaved && (hidden || missing) -> R.string.phone_offline_missing_content
+            olderNotSaved -> R.string.phone_offline_missing_older
+            hidden && missing -> R.string.phone_missing_and_hidden
+            hidden -> R.string.phone_redacted
+            missing -> R.string.phone_missing
+            else -> null
+        }
+        if (notice != null) line(activity.getString(notice))
         val entries = page.entries
         val prompt = page.exchangeUser
         val current = entries.indexOfFirst { it.seq == page.answerSeq }.takeIf { it >= 0 }
@@ -630,7 +641,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 if (open) rows.add(entry.seq) else rows.remove(entry.seq)
             }) { details ->
                 line(text, details).tag = ConversationRow(entry.seq, content = true)
-                if (entry.truncated) line(activity.getString(R.string.phone_truncated), details)
+                if (entry.truncated && entry !is PhoneControlEntry.Tool) line(activity.getString(R.string.phone_truncated), details)
                 if (entry is PhoneControlEntry.Tool) contextButton(entry)?.let { details.addView(it) }
             }
             toggle.tag = ConversationRow(entry.seq)
@@ -650,7 +661,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         if (prompt != null) {
             addMessage(body, page, prompt, source, contextButton(prompt), live).tag = ConversationRow(prompt.seq)
             if (prompt.truncated) line(activity.getString(R.string.phone_truncated))
-            line(activity.getString(R.string.phone_exchange_gap))
+            if (!olderNotSaved) line(activity.getString(R.string.phone_exchange_gap))
         }
         var anchor: View = body
         var index = 0
@@ -691,17 +702,9 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             }
             if (index - 1 == current && section === body) anchor = section.getChildAt(first)
         }
-        if (historyChanged) line(activity.getString(R.string.phone_history_changed))
-        if (newerOmitted) line(activity.getString(R.string.phone_newer_omitted))
-        if (!page.complete) line(activity.getString(R.string.phone_incomplete))
-        if (page.source.archive == "unavailable" && (!live || !page.complete || page.source.missing)) {
-            line(activity.getString(R.string.phone_archive_unavailable))
-        }
-        if (page.source.replay == "unverified") line(activity.getString(R.string.phone_replay_unverified))
-        if (page.source.redaction == "present") line(activity.getString(R.string.phone_redacted))
-        if (page.source.missing) line(activity.getString(R.string.phone_missing))
-        if (page.source.truncated && page.entries.none { it.truncated }) line(activity.getString(R.string.phone_truncated))
         if (live) {
+            if (historyChanged) line(activity.getString(R.string.phone_history_changed))
+            if (newerOmitted) line(activity.getString(R.string.phone_newer_omitted))
             val request = page.currentPermission != null || page.currentInteractions != null
             val priority = sessionPriority(page.status, page.failure, page.unreadTurnId)
             val error = priority == SessionPriority.ERROR

@@ -346,7 +346,9 @@ class PhoneScreenClientFixture {
         if (before != 0L && PhoneScreenFixture.staleOlder) return PhoneControlResult.Failure(PhoneControlOutcome.STALE_SUBJECT)
         if (before != 0L && PhoneScreenFixture.olderOutcome != null) return PhoneControlResult.Failure(requireNotNull(PhoneScreenFixture.olderOutcome))
         val source = if (before == 0L) PhoneScreenFixture.latestSource else PhoneScreenFixture.olderSource
-        val complete = source.replay == "not_applicable" && source.redaction == "unknown" && !source.missing && !source.truncated
+        val complete = source.replay == "not_applicable" && source.redaction == "unknown" && !source.missing && !source.truncated &&
+            PhoneScreenFixture.permission?.incomplete != true && PhoneScreenFixture.currentInteractions?.incomplete != true &&
+            PhoneScreenFixture.sessionQueue?.entries?.any { it.truncated } != true
         val operationId = PhoneScreenFixture.reads.toString(16).padStart(32, '0')
         return PhoneControlResult.Value(PhoneControlReply.SessionPage(target.controllerId, target.subjectId, operationId,
             PhoneScreenFixture.revision, PhoneScreenFixture.sessionStatus, if (before == 0L) PhoneScreenFixture.latest else PhoneScreenFixture.older,
@@ -3933,11 +3935,12 @@ class PhoneControlActivityTest {
             PhoneQueueEntry("03".repeat(16), "truncated instruction", true),
         )
         val active = PhoneQueueActive(PhoneQueueEntry("04".repeat(16), "active instruction", false), "dispatched")
-        PhoneScreenFixture.latestSource = PhoneScreenFixture.latestSource.copy(truncated = true)
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, false, false, entries, active, null)
         val store = openTextDraftSession(fixtureTarget())
         openFixtureAccess()
         assertWaitingBlocks(entries, paused = false)
+        assertFalse(visibleText("This conversation history is incomplete."))
+        assertEquals(1, visibleLabels(activity.conversation).count { it == activity.getString(R.string.phone_truncated) })
         assertFalse(visibleText("Active · dispatched"))
         assertFalse(visibleText(active.entry.text))
         assertFalse(visibleText("Continue"))
@@ -8608,6 +8611,7 @@ class PhoneControlActivityTest {
             assertTrue(visibleText(usage))
             assertTrue(visibleText(windows))
             assertTrue(visibleText("Session ID\ncodex/example"))
+            assertFalse(visibleText("Desktop archive history is unavailable."))
             activity.savedPicture(name)
             activity.closeMenu()
         }
@@ -8648,6 +8652,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.permission = requireNotNull(page.currentPermission).copy(command = null, incomplete = true)
         refresh()
         assertTrue(visibleText("This request is incomplete. Decide in Neovim."))
+        assertFalse(visibleText("This conversation history is incomplete."))
         val answer = shownButtonText("Answer")
         assertFalse(answer.isEnabled)
         activity.savedPicture("incomplete", bottom = true)
@@ -9975,23 +9980,85 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h912dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun historyMarksOnlyTheShortenedTool() {
+        PhoneScreenFixture.latest = listOf(
+            PhoneControlEntry.Message(1, "user", "Check the trail", false),
+            PhoneControlEntry.Tool(2, "one", "Read notes", "completed", "Trail notes", false),
+            PhoneControlEntry.Tool(3, "two", "Read map", "completed", "North ridge", true),
+            PhoneControlEntry.Message(4, "assistant", "The trail is open.", false),
+        )
+        PhoneScreenFixture.latestSource = PhoneScreenFixture.latestSource.copy(truncated = true)
+        openRotationSession()
+        val conversation = activity.conversation
+        assertEquals(listOf("Check the trail", "2 tools", "mock", "The trail is open.", "Your turn"), visibleLabels(conversation))
+        activity.savedPicture("history")
+        shownButtonText("2 tools").performClick()
+        assertTrue(shownButtonText("✓ Read notes · Completed").isShown)
+        val row = shownButtonText("✓ Read map · Completed · Shortened")
+        assertEquals("Show Read map · Completed · Shortened", row.contentDescription)
+        row.performClick()
+        assertEquals("Hide Read map · Completed · Shortened", row.contentDescription)
+        assertTrue(shownText("North ridge").isTextSelectable)
+        assertFalse(visibleText(activity.getString(R.string.phone_truncated)))
+        activity.savedPicture("history-tool")
+    }
+
+    @Test
+    fun historyMarksASeparatePromptOnlyOnce() {
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(5, "assistant", "Latest answer", false))
+        PhoneScreenFixture.exchangeUser = PhoneControlEntry.Message(1, "user", "Long question", true)
+        PhoneScreenFixture.nextBefore = 5
+        PhoneScreenFixture.latestSource = PhoneScreenFixture.latestSource.copy(truncated = true)
+        openRotationSession()
+        assertEquals(listOf("Long question", activity.getString(R.string.phone_truncated),
+            activity.getString(R.string.phone_exchange_gap), "mock", "Latest answer", "Your turn"), visibleLabels(activity.conversation))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h912dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun historyNamesARealGapOnceAndClearsItOnRefresh() {
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(1, "assistant", "Trail report", false))
+        val source = PhoneScreenFixture.latestSource
+        PhoneScreenFixture.latestSource = source.copy(redaction = "present")
+        openRotationSession()
+        val intact = listOf("mock", "Trail report", "Your turn")
+        assertEquals(listOf("Some content is hidden on this phone.") + intact, visibleLabels(activity.conversation))
+        activity.savedPicture("history-hidden")
+        fun refresh(next: PhoneHistorySource) {
+            PhoneScreenFixture.latestSource = next
+            PhoneScreenFixture.revision++
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+            repeat(5) { drainBackground() }
+        }
+        refresh(source.copy(missing = true))
+        assertEquals(listOf("Part of this conversation is missing.") + intact, visibleLabels(activity.conversation))
+        refresh(source)
+        assertEquals(intact, visibleLabels(activity.conversation))
+        shownButtonText("Session menu").performClick()
+        shownButtonText("Details and settings").performClick()
+        assertTrue(visibleText("Copy Session ID"))
+        assertFalse(visibleText("Desktop archive history is unavailable."))
+    }
+
+    @Test
     fun historyShowsSourceGapsFromOlderPages() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(2, "assistant", "recent", false))
-        PhoneScreenFixture.older = listOf(PhoneControlEntry.Message(1, "user", "shortened", true))
+        PhoneScreenFixture.older = listOf(PhoneControlEntry.Tool(1, "one", "Read notes", "completed", "notes", true))
         PhoneScreenFixture.nextBefore = 2
         PhoneScreenFixture.latestSource = PhoneHistorySource("unverified", "unavailable", "unknown", false, false)
         PhoneScreenFixture.olderSource = PhoneHistorySource("unverified", "unavailable", "present", true, true)
-        controller.close()
-        create(fixtureTarget())
-        openFixtureAccess()
+        openRotationSession()
+        assertEquals(listOf("mock", "recent", "Your turn"), visibleLabels(activity.conversation))
         buttonText("Load older messages").performClick()
         drain()
-        val displayed = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
-        for (id in listOf(R.string.phone_incomplete, R.string.phone_archive_unavailable, R.string.phone_replay_unverified,
-            R.string.phone_redacted, R.string.phone_missing, R.string.phone_truncated)) {
-            assertTrue(displayed.contains(activity.getString(id)))
-        }
+        assertEquals(listOf("Some content is missing or hidden.", "1 tool", "mock", "recent", "Your turn"),
+            visibleLabels(activity.conversation))
+        shownButtonText("1 tool").performClick()
+        assertTrue(shownButtonText("✓ Read notes · Completed · Shortened").isShown)
     }
 
     @Test

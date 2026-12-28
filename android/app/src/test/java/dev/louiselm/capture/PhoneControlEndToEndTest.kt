@@ -170,6 +170,20 @@ class PhoneControlEndToEndTest {
             assertEquals(4, original.size)
             assertEquals(setOf(first.controllerId, reader.controllerId), original.map { it.controllerId }.toSet())
             val label = phoneActivity.getString(R.string.phone_card_unread)
+            fun checkTool(page: PhoneControlReply.SessionPage, shortened: Boolean) {
+                assertEquals("unknown", page.source.redaction)
+                assertFalse(page.source.missing)
+                assertEquals(shortened, page.source.truncated)
+                assertEquals(!shortened, page.complete)
+                assertEquals(shortened, page.entries.filterIsInstance<PhoneControlEntry.Tool>().single().truncated)
+                val labels = views(phoneActivity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
+                assertFalse(labels.any { it == "Desktop archive history is unavailable." || it == "This conversation history is incomplete." })
+                val tools = views(phoneActivity.conversation).filterIsInstance<Button>().single { it.isShown && it.text == "1 tool" }
+                tools.performClick()
+                val title = if (shortened) "✓ Read map · Completed · Shortened" else "✓ Read map · Completed"
+                assertTrue(labels.any { it == title })
+                tools.performClick()
+            }
             fun checkRead(vararg seen: PhoneControlTarget) {
                 val current = cards()
                 assertEquals(4, current.size)
@@ -191,6 +205,7 @@ class PhoneControlEndToEndTest {
                 assertEquals(target, PhoneControlTarget(unread.controllerId, unread.subjectId))
                 assertFalse(unread.operateSessions)
                 assertTrue(unread.hasIntactAnswer())
+                checkTool(unread, target == first)
                 val thinking = unread.entries.filterIsInstance<PhoneControlEntry.Thinking>().single()
                 assertEquals("Compare trail reports", thinking.text)
                 assertTrue(thinking.seq < requireNotNull(unread.answerSeq))
@@ -252,8 +267,7 @@ class PhoneControlEndToEndTest {
             repeat(2) { drain(phoneExecutor) }
             assertTrue(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
                 .any { it.text.toString().contains("fixture request") })
-            assertTrue(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
-                .any { it.text.toString() == phoneActivity.getString(R.string.phone_archive_unavailable) })
+            checkTool(stored, shortened = true)
             phoneActivity.returnHomeIfNeeded { repeat(6) { drain(phoneExecutor) } }
             checkRead(first)
             read(reader)

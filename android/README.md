@@ -360,9 +360,10 @@ the phone says **The Agent stopped.**
 
 The three-dot **Session menu** also offers **Stop Session**. Use it to stop
 a pending replacement even after the original turn ends. The menu includes
-**Keep offline** and **Details and settings**. Details shows the controller and Session IDs,
-queue and archive availability, voice routing and copy guidance. A gap in
-the conversation still appears inline.
+**Keep offline** and **Details and settings**. Details shows the controller
+and Session IDs, queue availability, voice routing and copy guidance.
+If content is missing or hidden, one notice appears above the conversation.
+Open a tool group to see which tools are marked **Shortened**.
 Rotating the phone silently reopens the same authorized live Session and
 restores its loaded history and scroll where possible. Draft text and Submitted
 message cards reload from encrypted local storage. Rotation never resends
@@ -763,9 +764,10 @@ draft in the selected Session and tap **Send**.
 
 Opened Session pages save automatically while the phone is unlocked; no
 separate cache authentication is needed.
-**Keep offline** downloads the available older pages for the selected Session;
-progress and any missing, redacted, shortened or incomplete material are shown.
-Desktop archive history is not yet available.
+**Keep offline** downloads the available older pages for the selected Session.
+Each saved page shows the same notices and tool labels as the live view.
+If the download stopped early, the last saved page says that older messages
+were not saved. A failed refresh leaves the previous copy in place.
 
 Use **Saved** on the unlocked phone to read without a computer or
 network connection. Each copy shows its original computer, controller and

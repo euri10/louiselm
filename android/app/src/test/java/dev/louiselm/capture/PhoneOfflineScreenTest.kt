@@ -1015,31 +1015,80 @@ class PhoneOfflineScreenTest {
         assertTrue(contains("protected offline text"))
     }
 
-    @Test
-    fun offlineViewKeepsReplayRedactionAndUnsupportedHistoryLabels() {
-        val source = PhoneOfflineSource(OfflineScreenFixture.receiver, OfflineScreenFixture.target, "saved session", "agent", "project")
-        val store = PhoneOfflineStore(File(activity.filesDir, "phone-offline-v1"))
+    private fun openHistory(vararg pages: PhoneControlReply.SessionPage, refreshFailed: Boolean = false) {
+        val store = activity.offlineStore
         val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
-        val page = PhoneControlReply.SessionPage(source.target.controllerId, source.target.subjectId, "33".repeat(16), 1, "ready",
+        store.setPinned(original, false, key)
+        val now = System.currentTimeMillis()
+        assertEquals(PhoneOfflineSave.SAVED, store.save(original, pages.asSequence(), true, now, now, 1_000_000, key) { true })
+        if (refreshFailed) store.markRefreshFailed(original, key)
+        openCopy()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h912dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun offlineViewMarksTheToolAndShowsOneNoticeForTheAffectedPage() {
+        val older = PhoneControlReply.SessionPage(original.target.controllerId, original.target.subjectId, "33".repeat(16), 1, "ready",
             listOf(PhoneControlEntry.Message(1, "assistant", "shortened", true),
                 PhoneControlEntry.Tool(2, "id", "tool", "completed", "result", false),
                 PhoneControlEntry.Plan(3, "id", "plan text", false)), 0, false,
             PhoneHistorySource("unverified", "unavailable", "present", true, true))
-        store.setPinned(source, false, key)
-        assertEquals(PhoneOfflineSave.SAVED, store.save(source, sequenceOf(page), true, System.currentTimeMillis(),
-            System.currentTimeMillis(), 1_000_000, key) { true })
-        openCopy()
-        for (label in listOf(R.string.phone_incomplete, R.string.phone_archive_unavailable, R.string.phone_replay_unverified,
-            R.string.phone_redacted, R.string.phone_missing, R.string.phone_truncated)) {
-            assertTrue(contains(activity.getString(label)))
-        }
-        assertFalse(contains("result"))
+        val newer = older.copy(entries = listOf(PhoneControlEntry.Tool(4, "read", "Read map", "completed", "North ridge", true),
+            PhoneControlEntry.Message(5, "assistant", "The trail is open.", false)), nextBefore = 4,
+            source = older.source.copy(redaction = "unknown", missing = false))
+        openHistory(newer, older)
+        fun labels() = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }.toList()
         fun tap(label: String) = views(activity.window.decorView).filterIsInstance<Button>()
             .single { it.isShown && it.text.toString() == label }.performClick()
+        fun noExtraNotices() {
+            assertFalse(labels().contains(activity.getString(R.string.phone_offline_incomplete)))
+            assertFalse(labels().any { it.contains("incomplete") || it.contains("Desktop archive") })
+        }
+        noExtraNotices()
+        assertTrue(labels().contains("The trail is open."))
+        assertFalse(labels().contains("Some content is missing or hidden."))
+        tap("1 tool")
+        tap("✓ Read map · Completed · Shortened")
+        assertTrue(labels().contains("North ridge"))
+        assertFalse(labels().contains(activity.getString(R.string.phone_truncated)))
+        activity.savedPicture("history-saved")
+        button(R.string.phone_offline_next).performClick()
+        drain()
+        noExtraNotices()
+        assertEquals(1, labels().count { it == "Some content is missing or hidden." })
+        assertEquals(1, labels().count { it == activity.getString(R.string.phone_truncated) })
+        assertFalse(contains("result"))
         tap("1 tool")
         tap("✓ tool · Completed")
         assertTrue(contains("result"))
         assertTrue(contains("plan text"))
+        activity.savedPicture("history-saved-older")
+    }
+
+    @Test
+    fun offlineViewIdentifiesUnsavedPagesAndFailedRefresh() {
+        val page = PhoneControlReply.SessionPage(original.target.controllerId, original.target.subjectId, "33".repeat(16), 1, "ready",
+            listOf(PhoneControlEntry.Message(2, "assistant", "last answer", false)), 2, true,
+            PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false),
+            exchangeUser = PhoneControlEntry.Message(1, "user", "question", false))
+        openHistory(page, refreshFailed = true)
+        assertFalse(contains(activity.getString(R.string.phone_exchange_gap)))
+        assertTrue(contains("Older messages were not saved."))
+        assertTrue(contains("This saved copy could not be updated."))
+        assertTrue(contains("last answer"))
+        assertTrue(contains(activity.getString(R.string.phone_offline_stale)))
+        assertFalse(button(R.string.phone_offline_next).isShown)
+    }
+
+    @Test
+    fun offlineViewCombinesMissingPagesAndHiddenContent() {
+        openHistory(PhoneControlReply.SessionPage(original.target.controllerId, original.target.subjectId, "33".repeat(16), 1, "ready",
+            listOf(PhoneControlEntry.Message(2, "assistant", "last answer", false)), 2, false,
+            PhoneHistorySource("not_applicable", "unavailable", "present", false, false)))
+        assertTrue(contains("Older messages and some content on this page are missing."))
+        assertFalse(contains(activity.getString(R.string.phone_offline_missing_older)))
+        assertFalse(contains(activity.getString(R.string.phone_redacted)))
     }
 
     @Test

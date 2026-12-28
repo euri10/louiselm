@@ -274,11 +274,9 @@
     <string name="phone_state_waiting_permission">Permission needed</string>
     <string name="phone_state_cancelling">Stopping</string>
     <string name="phone_state_error">Error</string>
-    <string name="phone_incomplete">This conversation history is incomplete.</string>
-    <string name="phone_archive_unavailable">Desktop archive history is unavailable.</string>
-    <string name="phone_replay_unverified">Replayed history may be incomplete.</string>
-    <string name="phone_redacted">Some conversation content was withheld.</string>
-    <string name="phone_missing">Some conversation content is missing or unsupported.</string>
+    <string name="phone_redacted">Some content is hidden on this phone.</string>
+    <string name="phone_missing">Part of this conversation is missing.</string>
+    <string name="phone_missing_and_hidden">Some content is missing or hidden.</string>
     <string name="phone_user_message">You: %1$s</string>
     <string name="phone_agent_message">Agent: %1$s</string>
     <string name="phone_thinking">Thinking</string>
@@ -297,6 +295,7 @@
         <item quantity="other">%1$s · %2$d denied</item>
     </plurals>
     <string name="phone_tool_status">%1$s · %2$s</string>
+    <string name="phone_tool_shortened">%1$s · Shortened</string>
     <string name="phone_tool">Tool</string>
     <string name="phone_tool_pending">Pending</string>
     <string name="phone_tool_failed">Failed</string>
@@ -324,6 +323,9 @@
     <string name="phone_offline_stale">Saved copy; live state and authority may have changed.</string>
     <string name="phone_offline_source">%1$s · %2$s · %3$s\nComputer: %4$s\nController: %5$s\nSession: %6$s\nLast updated: %7$s</string>
     <string name="phone_offline_incomplete">The saved download is incomplete or out of date.</string>
+    <string name="phone_offline_refresh_failed">This saved copy could not be updated.</string>
+    <string name="phone_offline_missing_older">Older messages were not saved.</string>
+    <string name="phone_offline_missing_content">Older messages and some content on this page are missing.</string>
     <plurals name="phone_offline_progress">
         <item quantity="one">Saving available history: %1$d page…</item>
         <item quantity="other">Saving available history: %1$d pages…</item>
