@@ -251,15 +251,18 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                 setTextIsSelectable(true)
                 panel.addView(this)
             }
-            note(value(permission.title)).apply {
+            val arguments = permission.command?.let(::JSONArray)
+            // Agents often send the command itself as the title. Show it once, in the exact command below.
+            val repeated = arguments != null && (0 until arguments.length()).any { arguments.getString(it) == permission.title }
+            if (!repeated) note(value(permission.title)).apply {
                 contentDescription = activity.getString(R.string.phone_current_permission, text)
                 label(21, true)
             }
-            permission.command?.let {
+            if (arguments != null) {
                 // Agents usually send one shell string. Quoting only matters between arguments.
-                val arguments = JSONArray(it)
-                val shown = if (arguments.length() == 1) arguments.getString(0) else it
+                val shown = if (arguments.length() == 1) arguments.getString(0) else permission.command
                 note(activity.getString(R.string.phone_permission_command, shown)).apply {
+                    if (repeated) contentDescription = activity.getString(R.string.phone_current_permission, shown)
                     typeface = android.graphics.Typeface.MONOSPACE
                     textDirection = View.TEXT_DIRECTION_LTR
                     setHorizontallyScrolling(false)

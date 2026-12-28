@@ -8603,6 +8603,22 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.permission = requireNotNull(page.currentPermission).copy(command = "[\"echo \\\"done\\\" | cat\"]")
         refresh()
         assertTrue(visibleText("Command\necho \"done\" | cat"))
+        // An Agent may send the command, or the script inside it, as the title. Show it once.
+        for ((title, command, shown) in listOf(
+            Triple("npm test", "[\"npm test\"]", "npm test"),
+            Triple("npm test", "[\"sh\",\"-c\",\"npm test\"]", "[\"sh\",\"-c\",\"npm test\"]"),
+            Triple("Run the tests", "[\"npm test\"]", "npm test"),
+            Triple("npm test", null, null),
+        )) {
+            PhoneScreenFixture.revision++
+            PhoneScreenFixture.permission = requireNotNull(page.currentPermission).copy(title = title, command = command)
+            refresh()
+            val repeated = command != null && title == "npm test"
+            assertEquals(!repeated, visibleText(title))
+            if (shown != null) assertTrue(visibleText("Command\n$shown"))
+            val name = "Current permission request: " + if (repeated) shown else title
+            assertEquals(1, views(activity.conversation).count { it.isShown && it.contentDescription == name })
+        }
         PhoneScreenFixture.revision++
         PhoneScreenFixture.permission = requireNotNull(page.currentPermission).copy(command = null, incomplete = true)
         refresh()
