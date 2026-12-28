@@ -4,6 +4,72 @@
 transcription state, pairing credentials, and the authenticated Android upload
 boundary. It deliberately does not interpret or delete ideas.
 
+## Set up the service
+
+You need this only for the phone, Attention or transcription. Chat in Neovim
+works without it. You need Linux with a systemd user session, Git, a C
+compiler and [Rust through rustup](https://rustup.rs). The install script
+builds the service from source.
+
+1. Get the source and install the service for your own user. No `sudo` is needed.
+
+   ```sh
+   git clone https://github.com/euri10/louiselm.git
+   cd louiselm
+   ./scripts/install-capture-service
+   ```
+
+   This writes the program to `~/.local/bin/louiselm-capture`, a systemd user
+   unit and, if you have none yet, the settings file
+   `~/.config/louiselm/capture.env`. It starts nothing. `~/.local/bin` must be
+   on your `PATH`. For the published version instead of the newest code, run
+   `git checkout TAG` before the script. The
+   [release guide](../docs/releases.md#installation-and-pinning) names the
+   current `capture-v…` tag.
+
+2. Open `~/.config/louiselm/capture.env`. Everything is off. Turn on what you
+   want. The [example file](contrib/systemd/capture.env.example) lists every
+   setting.
+
+   To receive voice notes from the phone:
+
+   ```sh
+   LOUISELM_RECEIVER_ENABLED=true
+   ```
+
+   To also read and answer Sessions on the phone:
+
+   ```sh
+   LOUISELM_RECEIVER_ENABLED=true
+   LOUISELM_PHONE_CONTROL_ENABLED=true
+   ```
+
+3. For the phone, give the service the address of this computer on your home
+   network. Replace `192.168.1.20` in both places. For Tailscale or WireGuard,
+   see [network profiles](#network-profiles).
+
+   ```sh
+   louiselm-capture configure-network --profile lan \
+     --bind 192.168.1.20:7391 --url https://192.168.1.20:7391
+   ```
+
+4. Start the service and check it. It also starts at your next login.
+
+   ```sh
+   systemctl --user enable --now louiselm-capture.service
+   louiselm-capture status
+   ```
+
+   After a later change to the settings or the address, run
+   `systemctl --user restart louiselm-capture.service`.
+
+5. [Install the app](../android/README.md#install-a-release), then run
+   `:LouiselmPhone` in Neovim and follow the
+   [pairing steps](../android/README.md#phone-control-workspace).
+
+If something fails, read the log with
+`journalctl --user -u louiselm-capture.service`.
+
 ## Explicit capability selection
 
 `serve` starts only capabilities explicitly set to `true` in its environment.
@@ -41,9 +107,8 @@ audio to the OpenAI API. Push requires its own opt-in, Attention, and
 outbound delivery. Explicit one-shot CLI commands such as `transcribe-once`
 remain deliberate operator actions.
 
-Install or update the binary manually using `scripts/install-capture-service`
-from the checkout, inspect the example environment file, then start or restart
-the service at a safe boundary. Plugin setup and health never run the installer
+To update, run `scripts/install-capture-service` from a newer checkout, then
+restart the service at a safe boundary. Plugin setup and health never run the installer
 or restart the service. Editor choices (`attention.enabled`, `capture.enabled`
 and `phone_control.enabled`) enable client integrations and cannot control a
 shared daemon.
@@ -289,6 +354,8 @@ files or clear the history. There is currently no supported barrier-recovery
 command. A service restart or an unarmed reboot does not prove a safe cutoff.
 A newly reviewed attempt at affected work requires the native owner to prove
 no effect and durably fence delayed delivery, as well as current authority.
+
+### Network profiles
 
 When explicitly enabled, the receiver binds TLS on `127.0.0.1:7391` unless
 configured otherwise, and `pair` refuses while

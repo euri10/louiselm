@@ -29,7 +29,9 @@ assert(require("louiselm").setup({
     --   provider = "DeepSeek",
     --   command = "acp-llm-adapter",
     --   args = { "serve", "--backend", "deepseek" },
-    --   env = { LLM_API_KEY = assert(nvim.env.DEEPSEEK_API_KEY) },
+    --   env = {
+    --     LLM_API_KEY = assert(nvim.env.DEEPSEEK_API_KEY ~= "" and nvim.env.DEEPSEEK_API_KEY, "Set DEEPSEEK_API_KEY first"),
+    --   },
     -- },
 
     -- Optional Kimi Code CLI profile.

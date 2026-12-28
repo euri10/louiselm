@@ -13,6 +13,8 @@ Phone actions need Linux.
 
 You need Neovim 0.13 or newer, Git, network access for the first download
 and one ACP Agent. You install and authenticate the Agent separately.
+The Codex quickstart also needs curl and Node.js 22 or newer with npm.
+Check with `node --version`.
 
 Check that `sqlite3` is on your `PATH` in the terminal where you will start
 Neovim. Its version must be at least 3.38 and the JSON check must return `1`.
@@ -33,9 +35,17 @@ npm install --global @agentclientprotocol/codex-acp
 codex-acp --version
 ```
 
+If npm stops with `EACCES`, your system owns its global folder. Follow
+[npm's steps for this error](https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally)
+instead of using `sudo`.
+
 Download `quickstart.lua` in your project. Choose a fresh filename if one
-already exists. The file comes from `main`. It uses `vim.pack` without
-specifying a branch or version for the plugin.
+already exists. The file and the plugin come from `main`, the newest code.
+Neovim keeps the downloaded version until you run `:lua vim.pack.update()`.
+To choose a published version, add its tag as `version` next to `src`, for
+example `version = "plugin-v0.4.1"`. The
+[release guide](https://github.com/euri10/louiselm/blob/main/docs/releases.md#installation-and-pinning)
+names the current tag.
 
 ```sh
 curl -fL https://raw.githubusercontent.com/euri10/louiselm/main/examples/quickstart.lua \
@@ -69,7 +79,7 @@ approval can read Sessions in scope. To allow actions in this editor, add
 `phone_control = { enabled = true },` next to `agents` in `setup` and approve
 **Operate Sessions** in `:LouiselmPhone`. This enables the **Phone Send helper**
 check. A warning does not block local chat.
-See [phone setup](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#send-from-a-personal-desktop)
+See [phone setup](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#set-up-the-service)
 if you want to use a phone.
 
 ## Use it in your own Neovim
@@ -162,7 +172,7 @@ and runs commands behind permission prompts. For GLM or Groq, change
 `deepseek` in the command below to `glm` or `groq` and use that Provider's key.
 
 The Lua profile passes `DEEPSEEK_API_KEY` to the adapter as `LLM_API_KEY`.
-Set it before startup or the assertion will fail.
+Set it before startup. If it is missing or empty, setup stops and names it.
 See the [adapter setup guide](https://github.com/euri10/acp-llm-adapter#editor-setup)
 for requirements.
 
@@ -177,7 +187,9 @@ agents = {
     provider = "DeepSeek",
     command = "acp-llm-adapter",
     args = { "serve", "--backend", "deepseek" },
-    env = { LLM_API_KEY = assert(nvim.env.DEEPSEEK_API_KEY) },
+    env = {
+      LLM_API_KEY = assert(vim.env.DEEPSEEK_API_KEY ~= "" and vim.env.DEEPSEEK_API_KEY, "Set DEEPSEEK_API_KEY first"),
+    },
   },
 },
 ```

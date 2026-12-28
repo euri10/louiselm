@@ -80,6 +80,7 @@ queue your next instruction while the Agent works. If you prefer automatic appro
 
 - LouiseLM is alpha software, maintained by one person. Commands and settings can change.
 - You need **Neovim 0.13**, Git, `sqlite3` 3.38 or newer, and one Agent you can sign in to.
+- The Codex example below also needs curl and **Node.js 22 or newer** with npm.
 - It is tested on Linux. On macOS the Lua tests pass, but chat with a real
   Agent is untested. On Windows, use WSL2, also untested.
 - **The phone is optional and takes more work.** You install the Android app
@@ -112,6 +113,10 @@ Agent, move the setup to your own configuration, or
 [remove everything](docs/onboarding.md#remove-it). LouiseLM never installs
 other tools for you.
 
+The example downloads the newest code. Neovim keeps that version until you run
+`:lua vim.pack.update()`. To choose a published version, see
+[how to pin a release](https://github.com/euri10/louiselm/blob/main/docs/releases.md#installation-and-pinning).
+
 (agents-and-adapters)=
 ## Agents and adapters
 
@@ -135,7 +140,7 @@ explains each one, what it gives you and how to remove it.
 - **Skills** for planning, reviewing and delegating work.
 - **Beads** keeps a task list that your Agents can read and update.
 - **Android** for answers and voice notes.
-  [Set up the service](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#send-from-a-personal-desktop),
+  [Set up the service](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#set-up-the-service),
   then [install the app](https://github.com/euri10/louiselm/blob/main/android/README.md#install-a-release).
   Push notifications need [your own Firebase project](https://github.com/euri10/louiselm/blob/main/android/README.md#set-up-push-notifications).
 

@@ -42,8 +42,15 @@ yet, [build the app](#build). You need Android 11 or newer.
    installation, then turn it off again.
 3. To update, open the newer file. Recordings, drafts and pairing stay.
 
-To check the file on a computer first, download all three files and run
-`sha256sum --check louiselm-android-VERSION.sha256`.
+To check the app on a computer first, open the same release and download these
+three files into one folder. Replace `VERSION` with the number, such as `0.1.0`.
+
+- `louiselm-android-VERSION.apk` is the app.
+- `louiselm-android-VERSION.json` describes the build.
+- `louiselm-android-VERSION.sha256` holds the checksums of the other two.
+
+Then run `sha256sum --check louiselm-android-VERSION.sha256`. Both lines should
+say `OK`.
 
 A release cannot replace an app you built yourself, because the signatures
 differ. Uninstalling the old app deletes its recordings and pairing, so upload
