@@ -88,15 +88,30 @@ queue your next instruction while the Agent works. If you prefer automatic appro
 
 ## Install
 
-This example uses Codex. The profile is separate, so your own Neovim
-configuration stays as it is.
+Open a terminal in your project. Install Codex ACP if you need it.
 
 ```sh
 npm install --global @agentclientprotocol/codex-acp
-curl -fL \
-  https://raw.githubusercontent.com/euri10/louiselm/main/examples/quickstart.lua \
-  -o quickstart.lua
-NVIM_APPNAME=louiselm-quickstart nvim -u quickstart.lua
+```
+
+Download the example into a new folder. Save the path it prints for cleanup.
+
+```sh
+trial=$(mktemp -d "$HOME/louiselm-trial.XXXXXXXX") &&
+  echo "$trial" &&
+  curl -fL https://raw.githubusercontent.com/euri10/louiselm/main/examples/quickstart.lua \
+    -o "$trial/download" &&
+  mv "$trial/download" "$trial/quickstart.lua"
+```
+
+Review `quickstart.lua` in that folder. In **the same terminal**, start
+Neovim with a separate profile.
+
+```sh
+test -f "${trial:?}/quickstart.lua" &&
+  XDG_CONFIG_HOME="$trial/config" XDG_DATA_HOME="$trial/data" \
+  XDG_STATE_HOME="$trial/state" XDG_CACHE_HOME="$trial/cache" \
+  nvim -u "$trial/quickstart.lua"
 ```
 
 Then, inside Neovim:
@@ -110,7 +125,7 @@ While the first Agent works, open a second Session with `:LouiselmSessionNew`.
 
 The [install guide](docs/onboarding.md) shows how to sign in, use another
 Agent, move the setup to your own configuration, or
-[remove everything](docs/onboarding.md#remove-it). LouiseLM never installs
+[remove the trial](docs/onboarding.md#remove-it). LouiseLM never installs
 other tools for you.
 
 The example downloads the newest code. Neovim keeps that version until you run

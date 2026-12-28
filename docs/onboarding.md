@@ -26,7 +26,8 @@ sqlite3 :memory: "SELECT sqlite_version(), json_valid('{}');"
 
 ## Quick start: Codex
 
-Install [`codex-acp`](https://github.com/agentclientprotocol/codex-acp#installation).
+Install [`codex-acp`](https://github.com/agentclientprotocol/codex-acp#installation)
+if you need it.
 It brings its own copy of Codex. Sign in with ChatGPT or use the adapter's
 `CODEX_API_KEY` or `OPENAI_API_KEY` option.
 
@@ -39,25 +40,36 @@ If npm stops with `EACCES`, your system owns its global folder. Follow
 [npm's steps for this error](https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally)
 instead of using `sudo`.
 
-Download `quickstart.lua` in your project. Choose a fresh filename if one
-already exists. The file and the plugin come from `main`, the newest code.
+Open a terminal in your project. These commands create a fresh folder in
+your home directory, even if your project already has a `quickstart.lua`.
+Save the path they print for [cleanup](#remove-it).
+
+```sh
+trial=$(mktemp -d "$HOME/louiselm-trial.XXXXXXXX") &&
+  echo "$trial" &&
+  curl -fL https://raw.githubusercontent.com/euri10/louiselm/main/examples/quickstart.lua \
+    -o "$trial/download" &&
+  mv "$trial/download" "$trial/quickstart.lua"
+```
+
+Review `quickstart.lua` in that folder. If the download failed, use the
+[manual example](#if-the-quickstart-cannot-download).
+The file and the plugin come from `main`, the newest code.
 Neovim keeps the downloaded version until you run `:lua vim.pack.update()`.
 To choose a published version, add its tag as `version` next to `src`, for
 example `version = "plugin-v0.4.2"`. The
 [release guide](https://github.com/euri10/louiselm/blob/main/docs/releases.md#installation-and-pinning)
 names the current tag.
 
-```sh
-curl -fL https://raw.githubusercontent.com/euri10/louiselm/main/examples/quickstart.lua \
-  -o quickstart.lua
-```
-
-Review the file before starting Neovim. **Your usual Neovim configuration
-stays as it is.** This profile has its own plugin and lock file.
-See [what it writes and how to remove it](#remove-it).
+Start Neovim in **the same terminal**. The four settings below apply only
+to this launch and its child processes. They keep the plugin, lock file,
+history and LouiseLM records in the trial folder.
 
 ```sh
-NVIM_APPNAME=louiselm-quickstart nvim -u quickstart.lua
+test -f "${trial:?}/quickstart.lua" &&
+  XDG_CONFIG_HOME="$trial/config" XDG_DATA_HOME="$trial/data" \
+  XDG_STATE_HOME="$trial/state" XDG_CACHE_HOME="$trial/cache" \
+  nvim -u "$trial/quickstart.lua"
 ```
 
 Check that health finds `codex-acp`. Open the [Tutor](tutorial.md) for a
@@ -93,31 +105,26 @@ list, skills, and search in old Sessions.
 
 ## Remove it
 
-The quick start writes about 60 MB in folders of its own. LouiseLM starts no
-service and changes no shell settings.
-
-| Folder | What it holds |
-| --- | --- |
-| `~/.config/louiselm-quickstart` | The plugin lock file |
-| `~/.local/share/louiselm-quickstart` | The plugin |
-| `~/.local/state/louiselm-quickstart` | Neovim's own history and log |
-| `~/.local/state/louiselm` | Your turn records, queue and remembered permissions |
-
-To remove the quick start, delete `quickstart.lua` and the first three folders:
+Close the trial Neovim. In the same terminal, check the folder you created.
 
 ```sh
-rm -r ~/.config/louiselm-quickstart ~/.local/share/louiselm-quickstart ~/.local/state/louiselm-quickstart
+printf '%s\n' "${trial:?}"
 ```
 
-**Every Neovim profile shares the last folder.** Delete it only if you no
-longer use LouiseLM anywhere. Your Agent keeps its own login and history.
-To remove it too, run `npm uninstall --global @agentclientprotocol/codex-acp`.
+If you closed that terminal, use the path you saved. Check its contents
+and move **only that folder** to the trash. This removes the example and
+its trial data, including turn records, queue and remembered permissions.
+Leave your usual Neovim folders and shared LouiseLM data alone.
+
+The Agent can keep its own login and history outside this folder.
+Only if you installed Codex ACP for this trial and no longer need it,
+run `npm uninstall --global @agentclientprotocol/codex-acp`.
 
 ## If the quickstart cannot download
 
-If you can fetch the plugin but need to create `quickstart.lua` by hand,
-use this file. You can also move it to your normal configuration after
-your first chat. Run `:checkhealth louiselm` again and open `:help louiselm`.
+If the trial folder was created and you can fetch the plugin, save this
+as `quickstart.lua` in that new folder. Use the same
+[launch command](#quick-start-codex) above.
 
 ```lua
 local nvim = vim
