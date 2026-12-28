@@ -130,7 +130,7 @@ internal object PhoneScreenFixture {
     var answerSeq: Long? = null
     var unreadTurn = "ab".repeat(16)
     var operateSessions = true
-    var loseReceipt = false
+    var receiptFailure: PhoneControlResult.Failure? = null
     val receipts = mutableListOf<PhoneControlReply.SessionPage>()
     var sessionStatus = "ready"
     var sessionQueue: PhoneSessionQueue? = null
@@ -192,7 +192,7 @@ internal object PhoneScreenFixture {
         endReason = null; enrollmentFailure = null; enrollments = 0; offerLifetimeMs = 120_000L
         loseEnrollmentReply = false; lastPeriod = null; lastActPeriod = null; reads = 0; lastTarget = null; sessionRows = emptyList(); unchecked = false; hiddenCount = 0; staleRead = false; pairingBinding = "fixture"
         facts = null; permission = null; failure = null; failureResetsAt = null; answerSeq = null
-        unreadTurn = "ab".repeat(16); operateSessions = true; loseReceipt = false; receipts.clear()
+        unreadTurn = "ab".repeat(16); operateSessions = true; receiptFailure = null; receipts.clear()
         sessionReadTargets.clear(); unavailableReadTargets.clear()
         controllerId = "aa".repeat(16)
         anotherWindow = false
@@ -328,7 +328,7 @@ class PhoneScreenClientFixture {
         assertTrue(period.readOnly)
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         PhoneScreenFixture.receipts += page
-        if (PhoneScreenFixture.loseReceipt) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        PhoneScreenFixture.receiptFailure?.let { return it }
         return PhoneControlResult.Value(PhoneControlReply.AnswerSeen(page.controllerId, page.subjectId,
             "12".repeat(16), requireNotNull(page.unreadTurnId), page.revision + 1))
     }
@@ -8236,11 +8236,115 @@ class PhoneControlActivityTest {
         assertEquals(0, PhoneScreenFixture.sendCalls)
     }
 
+    private fun loseVisibleReceipt(): PhoneControlReply.SessionPage {
+        PhoneScreenFixture.answerSeq = 1
+        PhoneScreenFixture.receiptFailure = PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE, transportFailure = true)
+        openRotationSession()
+        val page = requireNotNull(activity.sessionScreen.sessionPage)
+        drawLiveAnswer()
+        finishReceipts()
+        assertSame(page, PhoneScreenFixture.receipts.single())
+        return page
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun visibleAnswerRetriesLostRequestWithoutAnotherDraw() {
+        val page = loseVisibleReceipt()
+        repeat(3) { drainBackground() }
+        assertSame(page, activity.sessionScreen.drawnAnswer())
+
+        PhoneScreenFixture.receiptFailure = null
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        finishReceipts()
+        assertEquals(2, PhoneScreenFixture.receipts.size)
+        assertSame(page, PhoneScreenFixture.receipts.last())
+        assertSame(page, activity.sessionScreen.sessionPage)
+        PhoneScreenFixture.answerSeq = null
+        PhoneScreenFixture.revision++
+        repeat(3) { drainBackground() }
+        assertNull(requireNotNull(activity.sessionScreen.sessionPage).unreadTurnId)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun visibleAnswerBoundsRetriesAcrossRedrawAndFreshRevision() {
+        val page = loseVisibleReceipt()
+        val clock = shadowOf(Looper.getMainLooper())
+        clock.idleFor(Duration.ofMillis(500))
+        drawLiveAnswer()
+        finishReceipts()
+        assertEquals(1, PhoneScreenFixture.receipts.size)
+        clock.idleFor(Duration.ofMillis(500))
+        finishReceipts()
+        assertEquals(2, PhoneScreenFixture.receipts.size)
+        assertSame(page, PhoneScreenFixture.receipts.last())
+
+        PhoneScreenFixture.revision++
+        repeat(3) { drainBackground() }
+        val fresh = requireNotNull(activity.sessionScreen.sessionPage)
+        assertEquals(PhoneScreenFixture.revision, fresh.revision)
+        drawLiveAnswer()
+        clock.idleFor(Duration.ofMillis(1500))
+        finishReceipts()
+        assertEquals(2, PhoneScreenFixture.receipts.size)
+        clock.idleFor(Duration.ofMillis(500))
+        finishReceipts()
+        assertEquals(3, PhoneScreenFixture.receipts.size)
+        assertSame(fresh, PhoneScreenFixture.receipts.last())
+        repeat(2) {
+            PhoneScreenFixture.revision++
+            repeat(3) { drainBackground() }
+            drawLiveAnswer()
+            clock.idleFor(Duration.ofSeconds(5))
+            finishReceipts()
+        }
+        assertEquals(3, PhoneScreenFixture.receipts.size)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun visibleAnswerNeverRetriesReceiverUnavailable() {
+        PhoneScreenFixture.answerSeq = 1
+        PhoneScreenFixture.receiptFailure = PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        openRotationSession()
+        drawLiveAnswer()
+        finishReceipts()
+        repeat(3) { drainBackground() }
+        drawLiveAnswer()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+        finishReceipts()
+        assertEquals(1, PhoneScreenFixture.receipts.size)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun visibleAnswerCancelsDelayedRetryOnHideLockOrSessionChange() {
+        fun checkCancelled(leave: () -> Unit) {
+            PhoneScreenFixture.receipts.clear()
+            val page = loseVisibleReceipt()
+            repeat(3) { drainBackground() }
+            leave()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
+            finishReceipts()
+            assertSame(page, PhoneScreenFixture.receipts.single())
+        }
+        checkCancelled { activity.conversation.visibility = View.GONE }
+        checkCancelled {
+            button(R.string.phone_sessions).performClick()
+            repeat(5) { drainBackground() }
+            card("Other Session").performClick()
+            repeat(5) { drainBackground() }
+            assertEquals("ab".repeat(16), activity.sessionScreen.sessionPage?.subjectId)
+        }
+        checkCancelled { screenOff() }
+    }
+
     @Test
     @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
     fun visibleAnswerLostReplyReadsAgainAndOnlyNewTurnCanSend() {
         PhoneScreenFixture.answerSeq = 1
-        PhoneScreenFixture.loseReceipt = true
+        PhoneScreenFixture.receiptFailure = PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE, transportFailure = true)
         openRotationSession()
         val first = requireNotNull(activity.sessionScreen.sessionPage)
         drawLiveAnswer()
@@ -8263,6 +8367,8 @@ class PhoneControlActivityTest {
         repeat(3) { drainBackground() }
         val second = requireNotNull(activity.sessionScreen.sessionPage)
         assertEquals(PhoneScreenFixture.unreadTurn, second.unreadTurnId)
+        finishReceipts()
+        assertSame(first, PhoneScreenFixture.receipts.single())
         drawLiveAnswer()
         PhoneScreenFixture.answerSeq = null
         PhoneScreenFixture.revision++
@@ -8271,6 +8377,9 @@ class PhoneControlActivityTest {
         assertSame(second, activity.sessionScreen.sessionPage)
         repeat(3) { drainBackground() }
         assertNull(requireNotNull(activity.sessionScreen.sessionPage).unreadTurnId)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
+        finishReceipts()
+        assertEquals(2, PhoneScreenFixture.receipts.size)
         assertEquals(0, PhoneScreenFixture.sendCalls)
         assertEquals(0, PhoneScreenFixture.prompts)
     }

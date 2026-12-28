@@ -28,9 +28,12 @@ internal data class PhoneHistoryPosition(
     val target: PhoneControlTarget, val oldest: Long?,
     val recreationGrant: PhoneControlGrant? = null, val replying: Boolean = false,
     val earlierOpen: Boolean = false,
-    val attemptedTurns: MutableSet<String>,
+    val receipts: ConcurrentHashMap<String, AnswerReceipt>,
     val openRows: Set<Long>, val openGroups: Set<Long>,
 )
+
+/** A turn is in flight or finished unless transport loss sets a retry time. */
+internal data class AnswerReceipt(val attempts: Int, val retryAt: Long? = null)
 
 /** Opaque navigation only. No View or decrypted text crosses recreation. */
 internal data class ConversationRow(val seq: Long, val group: Boolean = false, val content: Boolean = false)
@@ -40,6 +43,7 @@ private const val SCAN_TIMEOUT_MS = 30_000L
 internal const val LIST_LIFETIME_MS = 15_000L
 private const val HISTORY_WINDOW = 500
 private const val REFRESH_INTERVAL_MS = 5_000L
+private val RECEIPT_DELAYS_MS = listOf(1_000L, 2_000L)
 
 /** Owns Session browsing, selected target, conversation pages and passive refresh for one Activity. */
 internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
@@ -64,13 +68,13 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     private val openRows = mutableSetOf<Long>()
     private val openGroups = mutableSetOf<Long>()
     private var detailsOpen = false
-    // A view survives a fresh page or rotation. Only an opaque turn ID crosses that boundary.
-    private var attemptedTurns: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    // Keep only opaque turn IDs and retry limits across fresh pages and rotation.
+    private var receipts = ConcurrentHashMap<String, AnswerReceipt>()
     var target: PhoneControlTarget? = null
         set(value) {
             if (value != field) {
                 liveRow = null
-                attemptedTurns = ConcurrentHashMap.newKeySet()
+                receipts = ConcurrentHashMap()
                 replying = false
                 contextButtons.clear()
                 earlierOpen = false
@@ -135,7 +139,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             voice.showingVoice || sessionSelection.showingSelection) return null
         return lockedHistory?.takeIf { it.target == selected }
             ?: PhoneHistoryPosition(selected, sessionPage?.entries?.firstOrNull()?.seq, replying = replying,
-                earlierOpen = earlierOpen, attemptedTurns = attemptedTurns,
+                earlierOpen = earlierOpen, receipts = receipts,
                 openRows = openRows.toSet(), openGroups = openGroups.toSet())
     }
 
@@ -154,7 +158,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
 
     fun restoreHistoryPosition(position: PhoneHistoryPosition) {
         target = position.target
-        attemptedTurns = position.attemptedTurns
+        receipts = position.receipts
         replying = position.replying
         earlierOpen = position.earlierOpen
         openRows.addAll(position.openRows)
@@ -348,6 +352,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             ::current
         }
         private var pending: AtomicBoolean? = null
+        private val retry = Runnable { checkVisibility() }
         private val scrollListener = ViewTreeObserver.OnScrollChangedListener { checkVisibility() }
 
         override fun onAttachedToWindow() {
@@ -367,6 +372,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         }
 
         fun cancelReceipt() {
+            activity.handler.removeCallbacks(retry)
             pending?.set(false)
             pending = null
         }
@@ -389,24 +395,48 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 cancelReceipt()
                 return
             }
-            if (pending != null || turn in attemptedTurns || !hasReceiverNetworkAccess(activity)) return
+            if (pending != null || !hasReceiverNetworkAccess(activity)) return
+            val turns = receipts
+            val previous = turns[turn]
+            val handler = activity.handler
+            if (previous != null) {
+                val due = previous.retryAt ?: return
+                if (SystemClock.uptimeMillis() < due) {
+                    if (!handler.hasCallbacks(retry)) handler.postAtTime(retry, due)
+                    return
+                }
+            }
             val period = authority.period ?: return
             val current = accessCurrent
             val visible = AtomicBoolean(true)
             pending = visible
-            val turns = attemptedTurns
             val displayed = page
             val client = activity.client
-            val handler = activity.handler
-            val screen = WeakReference(this@PhoneSessionScreen)
+            val answer = WeakReference(this)
             val token = activity.generation.get()
             activity.receiptExecutor.execute {
                 fun permitted() = visible.get() && current() && period.isActive(SystemClock.elapsedRealtime())
-                if (!permitted() || !turns.add(turn)) return@execute
-                // Success and a lost reply both need the owner's state. Never apply the ack locally.
-                client.markAnswerSeen(period, displayed, SystemClock.elapsedRealtime(), ::permitted)
-                handler.post { screen.get()?.refreshAfterReceipt(displayed, period, token) }
+                if (!permitted()) return@execute
+                val attempt = AnswerReceipt((previous?.attempts ?: 0) + 1)
+                val claimed = if (previous == null) turns.putIfAbsent(turn, attempt) == null
+                    else turns.replace(turn, previous, attempt)
+                if (!claimed) return@execute
+                val result = client.markAnswerSeen(period, displayed, SystemClock.elapsedRealtime(), ::permitted)
+                val delay = RECEIPT_DELAYS_MS.getOrNull(attempt.attempts - 1)
+                if (result is PhoneControlResult.Failure && result.transportFailure && delay != null) {
+                    turns[turn] = attempt.copy(retryAt = SystemClock.uptimeMillis() + delay)
+                }
+                handler.post { answer.get()?.receiptFinished(visible, period, token) }
             }
+        }
+
+        private fun receiptFinished(visible: AtomicBoolean, period: PhoneControlPeriod, token: Long) {
+            if (pending === visible) {
+                pending = null
+                checkVisibility()
+            }
+            // Success and a lost reply both need the owner's state. Never apply the ack locally.
+            refreshAfterReceipt(page, period, token)
         }
     }
 

@@ -349,8 +349,11 @@ An unread answer counts as read when any part of the intact answer appears
 in the foreground on the unlocked phone. Even for a long answer, you can
 go Back without scrolling to the end or replying. A notification, an offline
 copy and older or truncated messages leave it unread. Permission requests
-stay pending. The phone checks with Neovim for the updated state, including
-when a receipt reply is lost. Reading in Neovim updates the next fresh list.
+stay pending. If the connection drops, the phone tries again after one
+second, then after two more seconds. It only retries while the same answer
+is visible and the phone is unlocked. It stops if the receiver refuses.
+The phone checks with Neovim for the updated state, even if the reply was
+lost. Reading in Neovim updates the next fresh list.
 
 While the Agent works, tap **Stop** beside **Reply** or **Send** and confirm.
 Changes already made stay in place. When the Agent confirms cancellation,

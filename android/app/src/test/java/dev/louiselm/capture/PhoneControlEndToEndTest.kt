@@ -196,6 +196,16 @@ class PhoneControlEndToEndTest {
 
             // Both editors have identical names and answers. Only the exact draw can clear a card.
             fun read(target: PhoneControlTarget): PhoneControlEntry.Thinking {
+                val replies = mutableListOf<PhoneControlReply>()
+                phoneActivity.client = PhoneControlClient(app) { pairing, endpoint, body, maySend ->
+                    val reply = PinnedHttps.phoneControl(pairing, endpoint, body, maySend)
+                    if (body.optJSONObject("request")?.optInt("action") != 89) return@PhoneControlClient reply
+                    replies += reply
+                    // Lose the first reply only after the real owner has accepted the signed read.
+                    if (target == first && replies.size == 1 && reply is PhoneControlReply.AnswerSeen) {
+                        PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE, transportFailure = true)
+                    } else reply
+                }
                 cards().single { it.target == target }.performClick()
                 repeat(8) { drain(phoneExecutor) }
                 assertTrue(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
@@ -230,10 +240,21 @@ class PhoneControlEndToEndTest {
                     answer.getLocalVisibleRect(android.graphics.Rect()))
                 answer.draw(Canvas())
                 assertTrue(phoneActivity.sessionScreen.drawnAnswer() === unread)
-                val sent = FutureTask { receipts.runAll() }
-                Thread(sent).start()
-                sent.get(30, TimeUnit.SECONDS)
-                shadowOf(Looper.getMainLooper()).idle()
+                fun finishReceipts() {
+                    val sent = FutureTask { receipts.runAll() }
+                    Thread(sent).start()
+                    sent.get(30, TimeUnit.SECONDS)
+                    shadowOf(Looper.getMainLooper()).idle()
+                }
+                finishReceipts()
+                assertTrue(replies.single() is PhoneControlReply.AnswerSeen)
+                if (target == first) {
+                    // Hold the refresh so the old page is still drawn when the retry runs.
+                    shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+                    finishReceipts()
+                    assertEquals(2, replies.size)
+                    assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.STALE_SUBJECT), replies.last())
+                }
                 repeat(8) { drain(phoneExecutor) }
                 val fresh = requireNotNull(phoneActivity.sessionScreen.sessionPage)
                 assertEquals(target, PhoneControlTarget(fresh.controllerId, fresh.subjectId))
