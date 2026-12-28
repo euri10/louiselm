@@ -25,7 +25,6 @@ internal enum class PhonePinWarning(val message: Int?) {
 
 /** Owns downloaded-copy browsing, retention controls, local key and periodic pin refresh for one Activity. */
 internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
-    private val actionHistory get() = activity.actionHistory
     private val authority get() = activity.authority
     private val composer get() = activity.composer
     private val sessionScreen get() = activity.sessionScreen
