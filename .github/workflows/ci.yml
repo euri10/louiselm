@@ -356,6 +356,8 @@ jobs:
           allprojects {
               tasks.withType(Test).configureEach {
                   maxParallelForks = 2
+                  // Spend less of the test run compiling JVM hot paths.
+                  jvmArgs '-XX:TieredStopAtLevel=1'
                   systemProperty 'robolectric.dependency.dir', jars.absolutePath
                   testLogging.events 'passed', 'failed', 'skipped'
               }
@@ -490,6 +492,9 @@ jobs:
       - name: Test phone-control end to end
         env:
           PART: ${{ matrix.part }}
+          # Each case launches fresh Gradle and test JVMs. Use the fast
+          # first compiler tier here, after the full Kotlin build.
+          JAVA_TOOL_OPTIONS: -XX:TieredStopAtLevel=1
         run: |
           set -euo pipefail
           export LOUISELM_TEST_ANDROID=1 LOUISELM_TEST_SOURCE="$PWD"
