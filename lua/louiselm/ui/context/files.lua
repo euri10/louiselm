@@ -4,6 +4,10 @@ local Picker = require("louiselm.ui.picker")
 ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
 local nvim = vim
 
+local function absolute(path)
+  return nvim.fs.normalize(nvim.fn.fnamemodify(path, ":p"), { plain = true })
+end
+
 ---@param root? string Directory to scan; defaults to the current working directory.
 ---@return string? path Normalized directory path.
 ---@return string? error_message Validation or filesystem error.
@@ -14,7 +18,7 @@ local function normalize_root(root)
   if type(root) ~= "string" or root == "" then
     return nil, "file context root must be a non-empty string"
   end
-  local path = nvim.fs.normalize(nvim.fn.fnamemodify(nvim.fn.expand(root), ":p"))
+  local path = absolute(root)
   local stat = nvim.uv.fs_stat(path)
   if stat == nil or stat.type ~= "directory" then
     return nil, "file context root is not an existing directory"
@@ -31,18 +35,21 @@ function M.list(root)
   if path == nil then
     return nil, root_error
   end
-  local found_ok, found = pcall(nvim.fs.find, function(name)
-    return name ~= ".git"
-  end, { path = path, type = "file", limit = math.huge })
-  if not found_ok then
-    return nil, "could not scan file context root"
-  end
-
   local files = {}
-  for _, file in ipairs(found) do
-    local normalized = nvim.fs.normalize(file)
-    if not normalized:find("/.git/", 1, true) then
-      files[#files + 1] = normalized
+  local entries = nvim.fs.dir(path, {
+    plain = true,
+    depth = math.huge,
+    err = true,
+    skip = function(name)
+      return nvim.fs.basename(name) ~= ".git"
+    end,
+  })
+  for name, kind, err in entries do
+    if err and not kind then
+      return nil, "could not scan file context root"
+    end
+    if kind == "file" and nvim.fs.basename(name) ~= ".git" then
+      files[#files + 1] = nvim.fs.joinpath(path, name)
     end
   end
   table.sort(files)
@@ -57,7 +64,7 @@ function M.context(path)
   if type(path) ~= "string" or path == "" then
     return nil, "file context path must be a non-empty string"
   end
-  path = nvim.fs.normalize(nvim.fn.fnamemodify(nvim.fn.expand(path), ":p"))
+  path = absolute(path)
   return { label = "file: " .. path, text = "Referenced file: " .. path }
 end
 

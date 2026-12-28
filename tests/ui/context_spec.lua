@@ -91,6 +91,28 @@ end
 
 T["files"] = MiniTest.new_set()
 
+T["files"]["keeps directory and file names literal in staged context"] = function()
+  local root = nvim.fn.tempname()
+  local cwd = nvim.fn.getcwd()
+  MiniTest.finally(function()
+    nvim.api.nvim_set_current_dir(cwd)
+    nvim.fn.delete(root, "rf")
+  end)
+  local folder = nvim.fs.joinpath(root, "sample`touch folder_marker`")
+  assert(nvim.fn.mkdir(folder, "p") == 1)
+  nvim.api.nvim_set_current_dir(root)
+  local path = nvim.fs.joinpath(folder, "notes`touch file_marker`.md")
+  local literal = nvim.fs.joinpath(folder, "$HOME.txt")
+  assert(nvim.fn.writefile({}, path) == 0)
+  assert(nvim.fn.writefile({}, literal) == 0)
+  local files = Context.files.list(folder)
+  local item = assert(Context.files.context(path))
+  MiniTest.expect.equality(nvim.fn.readdir(root), { nvim.fs.basename(folder) })
+  MiniTest.expect.equality(files, { literal, path })
+  MiniTest.expect.equality(item, { label = "file: " .. path, text = "Referenced file: " .. path })
+  MiniTest.expect.equality(assert(Context.files.context(literal)).label, "file: " .. literal)
+end
+
 T["files"]["lists files and picks one through the native picker"] = function()
   local root = nvim.fn.tempname()
   assert(nvim.fn.mkdir(nvim.fs.joinpath(root, "nested"), "p") == 1)
