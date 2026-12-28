@@ -40,9 +40,16 @@ To act, you then unlock with your fingerprint or PIN.
 
 ### One Session can lead the others
 
-Give one Session a task. It can propose workers, for example one for the fix
-and one for the tests. You read the exact instructions and approve them
-before anything starts. The first Session then reviews the results.
+Ask one Session to split a job between workers and review their results.
+In the scripted demo, one worker handles the checkout fix and another
+handles the tests.
+
+Assignment review is optional. With the `louiselm-sessions` skill, the
+coordinator proposes assignments when it decides how to split the work.
+Run the `:LouiselmReviewAssignments` command it gives you in Neovim.
+Press **A** to launch the group, **R** to reject it or **q** to decide
+later. If you already divided the work or ask for an immediate start,
+the workers can start directly.
 
 ![The Review assignment window lists two workers, Fix and Tests, with the exact instruction for each. The keys are A to approve, R to reject and q to leave it pending.](assets/louiselm-assignments.webp)
 

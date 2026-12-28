@@ -1,6 +1,6 @@
 ---
 name: louiselm-sessions
-description: Launch a LouiseLM Session for any task or topic in the current Neovim. Use when asked to delegate work, start or continue a Session, or monitor explicitly selected Session operations.
+description: Launches and supervises LouiseLM Sessions in the current Neovim. Use when asked to start or continue a Session, delegate work, split a task among workers, review assignments or monitor selected operations.
 ---
 
 # LouiseLM Sessions
@@ -12,6 +12,26 @@ For autonomous work, have the child complete the scoped task and report the resu
 For an interactive grill, have it ask the first question and wait. Give the
 operator the Session name and local ID so they can answer directly in its Chat.
 Send no further prompts. Recovery only reloads a stopped Session.
+
+## Choose how to delegate
+
+Only launch workers when the user has authorized delegation. A request for
+a plan or recommendations alone stays read-only. Use the first match below.
+
+- If the user asks to review assignments, use review even for one worker.
+- If the user explicitly wants autonomous work or an immediate start, launch
+  directly. Never infer that choice from a permission setting such as YOLO.
+- Otherwise, use review when **you decide how to split the work**. For
+  “coordinate five workers to implement checkout”, propose the five briefs
+  together. Keep review even if different settings require separate batches.
+- Start directly for a one-off task or work the user already divided, such
+  as “ask one worker to investigate this bug” or “start one worker per issue
+  A, B and C”.
+
+Review covers the exact initial instructions once. It leaves Agent permissions
+unchanged. A later coordinator instruction needs its own follow-up review.
+
+## Prepare the launch
 
 Use `session-control` to delegate work, continue Sessions and monitor operations.
 Use `followup` for authorized continuations. If the CLI cannot express an
@@ -72,7 +92,8 @@ the original requests below. Preserve explicit choices. If the user
 requires a preset, report it unavailable before dispatch. Never strip
 fields from a submitted request to retry.
 
-Create `request.json` with the file-edit tool, adapting this data:
+For a direct start, create `request.json` with the file-edit tool. For a
+reviewed start, add the coordination fields below before submitting.
 
 ```json
 {
@@ -180,9 +201,57 @@ names the existing Session. `needs_resume_mode` lists the Agent's replacement
 choices; use only the operator's explicit choice, under a new operation ID.
 An interrupted active queue entry remains for operator review in Chat.
 
+## Launch workers
+
 Group tasks by Agent, cwd, branch, ordered options, context, parent turn and
 `timeout_ms`. Use one `batch` manifest per 1–16 tasks with identical settings.
-Each task takes a distinct `id`, a `prompt` and optional `name` and `issue`.
+Each task takes a distinct `id`, a `prompt` and an optional `name`.
+
+### Reviewed assignments
+
+Check `assignment_review` in discovery. Use your own verified raw ACP ID
+(`session.acp_session_id` on the live Session returned by the identity lookup).
+If review or identity is unavailable, stop and report why. Never fall back
+to a direct launch.
+
+Choose fresh, short operation IDs the user can type in Neovim. Give each
+worker an `issue` (ticket or short work label) and a `scope` describing the
+permitted work. For a single `start`, put all three fields in the request's
+`coordination` object, for example
+`{"acp_session_id": "<own-acp-id>", "issue": "shop-42", "scope": "Order form only"}`.
+
+For `batch`, put only the caller ID in `coordination` and the other fields
+on each task. Save the manifest in `batch.json`.
+
+```json
+{
+  "agent": "<configured-agent>",
+  "cwd": "/path/to/project",
+  "coordination": {"acp_session_id": "<own-acp-id>"},
+  "tasks": [
+    {"id": "checkout-fix", "issue": "shop-42", "scope": "Order form only", "prompt": "Prevent a second order while the first is pending."},
+    {"id": "checkout-tests", "issue": "shop-42", "scope": "Checkout tests only", "prompt": "Add a test that two clicks place one order."}
+  ]
+}
+```
+
+Submit once with `"$control" start request.json` or `"$control" batch batch.json`.
+For `phase=pending`, send one progress update per group. Say what is waiting
+and give the exact `review.operator_command` followed by one receipt's `id`.
+The ID selects this group even when an older request is waiting.
+For example, “Two workers are waiting. Run `:LouiselmReviewAssignments checkout-fix`
+in Neovim. **A** launches both, **R** rejects both, **q** leaves them pending.”
+
+In the same turn run the helper with that receipt's `review.coordinator_watch`
+arguments, e.g. `"$control" watch checkout-fix`. Never operate the review or
+ask for an “approved” chat reply. A watch timeout leaves the work alone.
+Inspect the original IDs before continuing. After approval check each
+worker's dispatch separately. Stop on rejection or cancellation. Never
+resubmit an uncertain launch under a new ID.
+
+### Direct starts and batches
+
+Omit `coordination` and per-task `scope`. A batch task may include `issue`.
 Preserve requested options and deadlines. Here the grill in `request.json` has
 a five-minute first-turn limit. The operator requested unlimited time for the
 coding work in `batch.json`.
@@ -215,6 +284,8 @@ The batch timeout limits the wait for dispatch. Child deadlines stay unchanged.
 Reconcile every unknown result by its original ID. Retry a batch only with the
 identical manifest. Never regenerate IDs to retry.
 
+## Supervise the work
+
 For "next best tasks", follow the project's tracker contract: select ready,
 unclaimed leaves using bounded metadata (IDs, titles, priority, labels and
 dependencies), then inspect only candidates whose scope remains unclear. Leave
@@ -243,9 +314,10 @@ When asked to supervise, use one quiet wait for the selected operation IDs.
 ```
 
 `wait` prints one line per ID in observed order. Check the phase and delivery.
-Relay `outcome=blocked` and its blockers to the operator promptly. For a pending
-approval, inspect the ID and follow `review.coordinator_watch` in the same turn
-to continue through the decision. Use `watch` for progress updates too.
+Relay `outcome=blocked` and its blockers promptly. For a pending approval,
+inspect the ID and follow the review steps above. For a follow-up use the
+proposal ID for both `:LouiselmReviewFollowup` and `watch`. Use `watch` for
+progress updates too.
 
 Allow for tool startup. The default wait budget is 60 seconds. Use
 `--unlimited` only for explicitly requested unlimited supervision. Each
