@@ -16,22 +16,22 @@ repository-wide “latest” release or publish a global `v0.1.0` tag.
 ## Installation and pinning
 
 For Attention or phone access, pair
-[`plugin-v0.4.1`](https://github.com/euri10/louiselm/releases/tag/plugin-v0.4.1)
-with [`capture-v0.2.1`](https://github.com/euri10/louiselm/releases/tag/capture-v0.2.1).
+[`plugin-v0.4.2`](https://github.com/euri10/louiselm/releases/tag/plugin-v0.4.2)
+with [`capture-v0.3.0`](https://github.com/euri10/louiselm/releases/tag/capture-v0.3.0).
 For the phone, add
-[`android-v0.1.0`](https://github.com/euri10/louiselm/releases/tag/android-v0.1.0)
+[`android-v0.2.0`](https://github.com/euri10/louiselm/releases/tag/android-v0.2.0)
 as the [install steps](https://github.com/euri10/louiselm/blob/main/android/README.md#install-a-release)
 explain. The generated notes describe individual changes. Follow the
 summary at the top of each release for the combined upgrade.
 
 Use an exact published component tag. A wildcard SemVer selector may miss
 the prefix. This lazy.nvim example pins the plugin at
-`c770229626fd5c34636bf3962bec0906810e7641`.
+`eb069639ca3a2f0985085c75f0251a4117970dc8`.
 
 ```lua
 {
   url = "https://github.com/euri10/louiselm.git",
-  tag = "plugin-v0.4.1",
+  tag = "plugin-v0.4.2",
   config = function()
     require("louiselm").setup({
       agents = { codex = { command = "codex-acp", provider = "OpenAI" } },
@@ -43,7 +43,7 @@ the prefix. This lazy.nvim example pins the plugin at
 For development, **replace** `tag` with `commit = "<reviewed full SHA>"`.
 Public source needs no access grant. Never put a personal token in a URL
 or plugin configuration. For the README quickstart you can also download the
-[tagged source archive](https://github.com/euri10/louiselm/archive/refs/tags/plugin-v0.4.1.tar.gz)
+[tagged source archive](https://github.com/euri10/louiselm/archive/refs/tags/plugin-v0.4.2.tar.gz)
 and use the extracted directory as the plugin path.
 Core chat needs Neovim, SQLite and a configured ACP Agent.
 
@@ -422,13 +422,13 @@ missing assets, but retries never replace assets or move tags. A mismatching
 draft stays unpublished for inspection. Published releases are immutable.
 
 Verify hosted CI, publication and the exact tag after the maintainer merges.
-For plugin 0.4.1, download Capture 0.2.1 in an empty directory.
+For plugin 0.4.2, download Capture 0.3.0 in an empty directory.
 
 ```sh
 (
   set -e
-  url=https://github.com/euri10/louiselm/releases/download/capture-v0.2.1
-  name=louiselm-capture-0.2.1-x86_64-unknown-linux-gnu
+  url=https://github.com/euri10/louiselm/releases/download/capture-v0.3.0
+  name=louiselm-capture-0.3.0-x86_64-unknown-linux-gnu
   for ext in tar.gz json sha256; do
     curl -fLO "$url/$name.$ext"
   done
@@ -440,7 +440,7 @@ For plugin 0.4.1, download Capture 0.2.1 in an empty directory.
 )
 ```
 
-Both checksum entries should say `OK`. Check for version `0.2.1`, Attention
+Both checksum entries should say `OK`. Check for version `0.3.0`, Attention
 interface `3` and receiver interface `2`.
 
 `:LouiselmAttention` shows connection errors in the inbox. Plugin 0.4.0
