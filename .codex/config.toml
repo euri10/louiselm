@@ -1,0 +1,3 @@
+[features]
+# Let Codex see when to use louiselm-sessions before it starts a worker.
+omit_skill_descriptions = false
