@@ -73,13 +73,13 @@ jobs:
     name: Plugin release contract
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           # The commit policy checks the commits that will be squash-merged,
           # not GitHub's synthetic pull-request merge commit (louiselm-pgp4t).
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
@@ -101,10 +101,10 @@ jobs:
     name: Public site configuration and artifact boundaries
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
@@ -114,7 +114,7 @@ jobs:
     name: Plugin version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - run: ./scripts/generate-plugin-version --check
@@ -123,7 +123,7 @@ jobs:
     name: Capture release assets
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - run: |
@@ -134,7 +134,7 @@ jobs:
     name: Agent instruction budget
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: ./scripts/check-agent-instructions
       - run: python3 scripts/test-trial-agreements.py
       - run: python3 scripts/test-with-scratch.py
@@ -144,8 +144,8 @@ jobs:
     name: Published skills carry no private details
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: rhysd/action-setup-vim@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: rhysd/action-setup-vim@6bdd3f21930f4d3603cae241f2addd0df566dad8 # v1.6.2
         with:
           neovim: true
           version: stable
@@ -166,9 +166,9 @@ jobs:
     name: Beads records sorted and unique
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Building this pinned br takes at least 31 minutes. The script checks a cached one.
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/louiselm-native-br
           key: qualified-br-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ci-br') }}
@@ -185,14 +185,14 @@ jobs:
     name: Ecosystem radar offline contract
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 scripts/test-ecosystem-radar.py
 
   qualification-preview:
     name: Qualification preview
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 scripts/test-qualification-preview.py
 
   usage-cli:
@@ -202,7 +202,7 @@ jobs:
       run:
         working-directory: usage-cli
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust and SQLite development library
         run: |
           set -eu
@@ -211,7 +211,7 @@ jobs:
           sudo apt-get install --yes libsqlite3-dev pkg-config
       # Cache downloads only. A shared target can run a different checkout's
       # test executable when source timestamps go backwards (louiselm-9j3r6).
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/registry
           key: cargo-sources-usage-${{ runner.os }}-${{ hashFiles('usage-cli/Cargo.lock') }}
@@ -226,7 +226,7 @@ jobs:
     name: Agent liveness snapshot
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash -n scripts/agent-liveness-snapshot && ./scripts/test-agent-liveness-snapshot.sh
 
   acp-local-backup:
@@ -234,7 +234,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify pinned runtime and run isolated backup tests
         run: |
           set -eu
@@ -266,13 +266,13 @@ jobs:
       run:
         working-directory: android
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Only lint and build saves downloads. Each runner builds from source.
       - name: Cache Android dependencies
         if: matrix.part == 'lint and build'
         id: android-deps
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: &android-dependencies
           path: |
             ~/.gradle/caches/modules-2
@@ -285,7 +285,7 @@ jobs:
 
       - name: Restore Android dependencies
         if: matrix.part != 'lint and build'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *android-dependencies
 
       # Isolation runs cold and seeds only Gradle's compiled build scripts
@@ -310,7 +310,7 @@ jobs:
 
       - name: Cache Robolectric SDKs
         if: matrix.part == 'lint and build'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: &robolectric-sdks
           path: ${{ runner.temp }}/robolectric
           key: robolectric-4.18.1-i7-api-30-34-35-37
@@ -319,7 +319,7 @@ jobs:
 
       - name: Restore Robolectric SDKs
         if: matrix.part == 'unit tests'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *robolectric-sdks
       - &android-sdk
         name: Prepare Android SDK and JDK
@@ -432,10 +432,10 @@ jobs:
       matrix:
         part: [questions, plans and requests, reconciliation and settings, reading and voice, sending and queue]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore Android dependencies
         id: android-deps
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *android-dependencies
       - *restore-gradle-tools
       - name: Restore the phone SDK
@@ -444,7 +444,7 @@ jobs:
         with: *phone-sdk
       - name: Restore Robolectric SDKs
         if: steps.phone-sdk.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *robolectric-sdks
       - *android-sdk
       - *verify-robolectric
@@ -469,7 +469,7 @@ jobs:
               mv "$dir" "$home/caches/$version/"
             done
           fi
-      - uses: rhysd/action-setup-vim@v1
+      - uses: rhysd/action-setup-vim@6bdd3f21930f4d3603cae241f2addd0df566dad8 # v1.6.2
         with:
           neovim: true
           version: stable
@@ -536,8 +536,8 @@ jobs:
     name: stylua
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: JohnnyMorganz/stylua-action@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: JohnnyMorganz/stylua-action@76fd70c03e6340ceaf673366712db9b20560b402 # v5.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           version: ${{ env.STYLUA_VERSION }}
@@ -547,11 +547,11 @@ jobs:
     name: lua-language-server
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Cache lua-language-server
         id: cache-luals
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/lua-language-server
           key: luals-${{ runner.os }}-${{ env.LUALS_VERSION }}
@@ -576,7 +576,7 @@ jobs:
         run: lua-language-server --check . --checklevel=Warning
       - run: python3 scripts/test-luals.py
 
-      - uses: rhysd/action-setup-vim@v1
+      - uses: rhysd/action-setup-vim@6bdd3f21930f4d3603cae241f2addd0df566dad8 # v1.6.2
         with:
           neovim: true
           version: stable
@@ -599,9 +599,9 @@ jobs:
       matrix:
         neovim: [stable, nightly]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: rhysd/action-setup-vim@v1
+      - uses: rhysd/action-setup-vim@6bdd3f21930f4d3603cae241f2addd0df566dad8 # v1.6.2
         with:
           neovim: true
           version: ${{ matrix.neovim }}
@@ -609,7 +609,7 @@ jobs:
       # The installer pins and verifies both plugins. Its bytes invalidate the
       # cache whenever either pin or the installation contract changes.
       - name: Cache Lua test dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .deps
           key: lua-test-deps-${{ hashFiles('scripts/install-test-deps') }}
@@ -683,7 +683,7 @@ jobs:
       run:
         working-directory: capture-service
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust
         run: |
@@ -691,7 +691,7 @@ jobs:
           rustup toolchain install
 
       - name: Cache Cargo downloads only
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -711,7 +711,7 @@ jobs:
       - name: Test phone host reference candidate
         run: python3 ../scripts/test-phone-host.py
 
-      - uses: rhysd/action-setup-vim@v1
+      - uses: rhysd/action-setup-vim@6bdd3f21930f4d3603cae241f2addd0df566dad8 # v1.6.2
         with:
           neovim: true
           version: stable
@@ -789,9 +789,9 @@ jobs:
       run:
         working-directory: capture-service
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install && cargo fetch --locked
-      - uses: rhysd/action-setup-vim@v1
+      - uses: rhysd/action-setup-vim@6bdd3f21930f4d3603cae241f2addd0df566dad8 # v1.6.2
         with:
           neovim: true
           version: stable
