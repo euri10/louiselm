@@ -135,6 +135,18 @@ struct RegistryState {
     personal_send: Option<PersonalSend>,
 }
 
+impl RegistryState {
+    fn revoke(&mut self, device_id: &str) -> Result<(), PairingError> {
+        let previous = self.devices.len();
+        self.devices
+            .retain(|device| device.status.device_id != device_id);
+        if previous == self.devices.len() {
+            return Err(PairingError::Rejected("device is unknown".to_owned()));
+        }
+        Ok(())
+    }
+}
+
 /// Pairing-registry failure.
 #[derive(Debug, Error)]
 pub enum PairingError {
@@ -521,15 +533,29 @@ impl PairingRegistry {
     ///
     /// Returns a rejection for an unknown identifier or a persistence failure.
     pub fn revoke(&self, device_id: &str) -> Result<(), PairingError> {
+        self.with_state(true, |state| state.revoke(device_id))
+    }
+
+    // Serialize the last check with begin_personal_send, which records Starting
+    // before publishing any evidence. Schema 3 predates personal Send.
+    pub(crate) fn revoke_capture_only(
+        &self,
+        device_id: &str,
+        receiver: &str,
+    ) -> Result<(), PairingError> {
         self.with_state(true, |state| {
-            let previous = state.devices.len();
-            state
-                .devices
-                .retain(|device| device.status.device_id != device_id);
-            if previous == state.devices.len() {
-                return Err(PairingError::Rejected("device is unknown".to_owned()));
+            let unused = match &state.personal_send {
+                None => state.schema_version == 3,
+                Some(PersonalSend::Unbound {}) => true,
+                Some(PersonalSend::Eligible { receiver: bound }) => bound == receiver,
+                Some(PersonalSend::Starting { .. } | PersonalSend::Ready { .. }) => false,
+            };
+            if !unused {
+                return Err(PairingError::Rejected(
+                    "admission cutoff is unavailable".into(),
+                ));
             }
-            Ok(())
+            state.revoke(device_id)
         })
     }
 

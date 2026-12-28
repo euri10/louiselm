@@ -67,7 +67,7 @@ fn assert_cutoff_unavailable(output: &Output) {
     assert_eq!(output.stdout.as_slice(), b"");
     assert_eq!(
         String::from_utf8_lossy(&output.stderr).trim(),
-        "louiselm-capture: phone revocation unconfirmed: admission cutoff is unavailable"
+        "louiselm-capture: phone revocation unconfirmed: admission cutoff is unavailable. Run louiselm-capture status to check the pairing"
     );
 }
 
@@ -163,7 +163,7 @@ struct OfflinePhone {
 }
 
 impl OfflinePhone {
-    fn new() -> Self {
+    fn capture_only() -> Self {
         let root = socket_fixture::root().unwrap();
         let capture = root.path().join("state/louiselm/capture");
         let tls = capture.join("tls");
@@ -175,6 +175,20 @@ impl OfflinePhone {
             .issue("https://192.0.2.1:7391", receiver, 1_000, 5_000)
             .unwrap();
         let phone = registry.consume(&offer.token, "phone", 2_000).unwrap();
+        Self {
+            root,
+            pairing,
+            cutoff: tls.join("phone-admission-cutoff.json"),
+            phone,
+        }
+    }
+
+    fn new() -> Self {
+        let fixture = Self::capture_only();
+        let capture = fixture.root.path().join("state/louiselm/capture");
+        let tls = capture.join("tls");
+        let identity = TlsIdentity::load_or_create(&tls).unwrap();
+        let receiver = identity.public_key_sha256();
         phone_evidence::initialize(
             &capture.join("phone-control/action-evidence"),
             &tls.join("phone-action-evidence.json"),
@@ -183,12 +197,7 @@ impl OfflinePhone {
         );
         phone_evidence::initialize_barrier(&tls, receiver);
         phone_evidence::bind_barrier_to_archive(&tls);
-        Self {
-            root,
-            pairing,
-            cutoff: tls.join("phone-admission-cutoff.json"),
-            phone,
-        }
+        fixture
     }
 
     fn revoke(&self) -> Output {
@@ -241,6 +250,56 @@ impl OfflinePhone {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+}
+
+#[test]
+fn offline_capture_only_revoke_confirms_the_device_once() {
+    let fixture = OfflinePhone::capture_only();
+    fixture.assert_revoke_succeeds();
+    let repeat = fixture.revoke();
+    assert_eq!(repeat.status.code(), Some(1));
+    assert_eq!(repeat.stdout.as_slice(), b"");
+    assert!(String::from_utf8_lossy(&repeat.stderr).contains("device is unknown"));
+}
+
+#[test]
+fn offline_revoke_requires_cutoff_for_each_sign_of_phone_control() {
+    for path in [
+        "phone-control/grants.json",
+        "tls/phone-action-evidence.json",
+        "tls/phone-admission-barrier.json",
+        "phone-send-unavailable",
+    ] {
+        let fixture = OfflinePhone::capture_only();
+        let file = fixture.pairing.parent().unwrap().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, b"{}").unwrap();
+        assert_cutoff_unavailable(&fixture.revoke());
+        assert_eq!(
+            fixture.authenticated_device().as_ref(),
+            Some(&fixture.phone.device_id)
+        );
+    }
+}
+
+#[test]
+fn offline_revoke_respects_personal_send_initialization() {
+    for phase in ["starting", "ready"] {
+        let fixture = OfflinePhone::capture_only();
+        let path = fixture.pairing.join("pairing.json");
+        let mut state: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let tls = TlsIdentity::load_or_create(fixture.cutoff.parent().unwrap()).unwrap();
+        state["personal_send"] = serde_json::json!({
+            "phase":phase, "receiver":tls.public_key_sha256(), "generation":"ab".repeat(16)
+        });
+        fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
+        assert_cutoff_unavailable(&fixture.revoke());
+        assert_eq!(
+            fixture.authenticated_device().as_ref(),
+            Some(&fixture.phone.device_id)
+        );
     }
 }
 

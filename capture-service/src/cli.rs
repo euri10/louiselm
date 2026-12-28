@@ -65,8 +65,8 @@ pub enum CliError {
     #[error("{0}. Run status again when the registry is idle")]
     StatusLocked(#[source] PairingError),
     /// Phone revocation could not be confirmed.
-    #[error("phone revocation unconfirmed: {0}")]
-    RevocationUnconfirmed(&'static str),
+    #[error("phone revocation unconfirmed: {0}. Run louiselm-capture status to check the pairing")]
+    RevocationUnconfirmed(String),
     /// TLS identity operation failed.
     #[error(transparent)]
     Identity(#[from] IdentityError),
@@ -872,13 +872,36 @@ fn write_pairing_svg(path: &Path, contents: &[u8]) -> Result<(), std::io::Error>
     result
 }
 
+fn revoke_without_admin(paths: &Paths, id: &str) -> Result<(), CliError> {
+    let unavailable = || CliError::RevocationUnconfirmed("admission cutoff is unavailable".into());
+    let tls = paths.tls();
+    let receiver = TlsIdentity::existing_public_key_sha256(&tls).map_err(|_| unavailable())?;
+    let capture = tls.parent().ok_or_else(unavailable)?;
+    let grants = paths.phone_control_store();
+    if matches!(grants.symlink_metadata(), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
+        && !crate::phone_control::personal_startup::has_artifacts(capture)
+            .map_err(|_| unavailable())?
+    {
+        return PairingRegistry::open_existing(&paths.pairing())
+            .and_then(|pairing| pairing.revoke_capture_only(id, &receiver))
+            .map_err(|error| match error {
+                PairingError::Rejected(reason) => CliError::RevocationUnconfirmed(reason),
+                _ => CliError::RevocationUnconfirmed("pairing registry is unavailable".into()),
+            });
+    }
+    crate::phone_control::offline_forget(&grants, &paths.pairing(), &tls, &receiver, id)
+        .map_err(|()| unavailable())
+}
+
 async fn revoke_device(paths: &Paths, id: &str) -> Result<(), CliError> {
+    let unconfirmed =
+        || CliError::RevocationUnconfirmed("authority did not confirm the operation".into());
     let connection = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         tokio::net::UnixStream::connect(paths.phone_control_admin_socket()),
     )
     .await
-    .map_err(|_| CliError::RevocationUnconfirmed("authority did not confirm the operation"))?;
+    .map_err(|_| unconfirmed())?;
     match connection {
         Ok(stream) => {
             phone_control_admin_stream(
@@ -889,9 +912,7 @@ async fn revoke_device(paths: &Paths, id: &str) -> Result<(), CliError> {
                 stream,
             )
             .await
-            .map_err(|_| {
-                CliError::RevocationUnconfirmed("authority did not confirm the operation")
-            })?;
+            .map_err(|_| unconfirmed())?;
         }
         Err(error)
             if matches!(
@@ -899,23 +920,15 @@ async fn revoke_device(paths: &Paths, id: &str) -> Result<(), CliError> {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
             ) =>
         {
-            let receiver = TlsIdentity::existing_public_key_sha256(&paths.tls())
-                .map_err(|_| CliError::RevocationUnconfirmed("admission cutoff is unavailable"))?;
-            crate::phone_control::offline_forget(
-                &paths.phone_control_store(),
-                &paths.pairing(),
-                &paths.tls(),
-                &receiver,
-                id,
-            )
-            .map_err(|()| CliError::RevocationUnconfirmed("admission cutoff is unavailable"))?;
+            let paths = paths.clone();
+            let device = id.to_owned();
+            tokio::task::spawn_blocking(move || revoke_without_admin(&paths, &device))
+                .await
+                .map_err(|_| unconfirmed())??;
         }
-        Err(_) => {
-            return Err(CliError::RevocationUnconfirmed(
-                "authority did not confirm the operation",
-            ));
-        }
+        Err(_) => return Err(unconfirmed()),
     }
+    eprintln!("Phone pairing revoked.");
     println!("{id}");
     Ok(())
 }

@@ -181,7 +181,7 @@ async fn wake_references(
     headers: HeaderMap,
     request: Result<Json<WakeRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<WakeResponse>, ApiError> {
-    let device = authenticate(&state, &headers).await?;
+    let (device, _) = authenticate(&state, &headers).await?;
     let Json(WakeRequest { v, generation }) =
         request.map_err(|_| ApiError::bad_request("invalid wake"))?;
     if v != 1 || !(1..=9_007_199_254_740_991).contains(&generation) {
@@ -264,7 +264,7 @@ async fn upload(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response, ApiError> {
-    let device_id = authenticate(&state, &headers).await?;
+    let (device_id, credential) = authenticate(&state, &headers).await?;
     let source = match required_header(&headers, "x-louiselm-source")? {
         "android" => CaptureSource::Android,
         "neovim" => CaptureSource::Neovim,
@@ -305,7 +305,6 @@ async fn upload(
         return Err(ApiError::bad_request("audio digest does not match header"));
     }
 
-    let store = state.store.clone();
     let draft = CaptureDraft {
         id,
         source,
@@ -315,48 +314,65 @@ async fn upload(
     };
     let ingest_path = temporary.clone();
     let task = tokio::task::spawn_blocking(move || {
-        let audio = std::fs::File::open(ingest_path)?;
-        store.ingest(&draft, audio)
+        // Keep the pairing lock through local storage, after all network reads.
+        let outcome = state
+            .pairing
+            .with_authenticated_device(&credential, |current| {
+                if current != Some(device_id.as_str()) {
+                    return Err(ApiError::unauthorized("device credential is invalid"));
+                }
+                ingest_upload(&state.store, &draft, &ingest_path)
+            })
+            .map_err(|_| ApiError::internal("pairing registry is unavailable"))??;
+        state
+            .pairing
+            .record_delivery(&device_id, now_ms())
+            .map_err(|_| ApiError::internal("delivery state could not be persisted"))?;
+        Ok(outcome)
     })
     .await;
     let _ = tokio::fs::remove_file(&temporary).await;
-    let outcome = task.map_err(|_| ApiError::internal("capture ingestion task failed"))?;
-    match outcome {
-        Ok(IngestOutcome::Created) => {
-            record_delivery(state.pairing, device_id).await?;
-            Ok(StatusCode::CREATED.into_response())
-        }
-        Ok(IngestOutcome::Existing) => {
-            record_delivery(state.pairing, device_id).await?;
-            Ok(StatusCode::OK.into_response())
-        }
-        Err(StoreError::TooLarge { .. }) => Err(ApiError::payload_too_large()),
-        Err(StoreError::InvalidCapture(message) | StoreError::Conflict(message)) => {
-            Err(ApiError::bad_request(message))
-        }
-        Err(error) => Err(ApiError::internal(error.to_string())),
+    match task.map_err(|_| ApiError::internal("capture ingestion task failed"))?? {
+        IngestOutcome::Created => Ok(StatusCode::CREATED.into_response()),
+        IngestOutcome::Existing => Ok(StatusCode::OK.into_response()),
     }
 }
 
-async fn authenticate(state: &ReceiverState, headers: &HeaderMap) -> Result<String, ApiError> {
+fn ingest_upload(
+    store: &Store,
+    draft: &CaptureDraft,
+    path: &Path,
+) -> Result<IngestOutcome, ApiError> {
+    let audio =
+        fs::File::open(path).map_err(|_| ApiError::internal("uploaded audio is unavailable"))?;
+    store.ingest(draft, audio).map_err(|error| match error {
+        StoreError::TooLarge { .. } => ApiError::payload_too_large(),
+        StoreError::InvalidCapture(message) | StoreError::Conflict(message) => {
+            ApiError::bad_request(message)
+        }
+        _ => ApiError::internal("capture ingestion failed"),
+    })
+}
+
+async fn authenticate(
+    state: &ReceiverState,
+    headers: &HeaderMap,
+) -> Result<(String, String), ApiError> {
     let authorization = required_header(headers, header::AUTHORIZATION.as_str())?;
     let credential = authorization
         .strip_prefix("Bearer ")
         .ok_or_else(|| ApiError::unauthorized("invalid authorization scheme"))?
         .to_owned();
     let pairing = state.pairing.clone();
-    tokio::task::spawn_blocking(move || pairing.authenticate_device(&credential))
-        .await
-        .map_err(|_| ApiError::internal("pairing registry is unavailable"))?
-        .map_err(|_| ApiError::internal("pairing registry is unavailable"))?
-        .ok_or_else(|| ApiError::unauthorized("device credential is invalid"))
-}
-
-async fn record_delivery(pairing: Arc<PairingRegistry>, device_id: String) -> Result<(), ApiError> {
-    tokio::task::spawn_blocking(move || pairing.record_delivery(&device_id, now_ms()))
-        .await
-        .map_err(|_| ApiError::internal("delivery-state task failed"))?
-        .map_err(|_| ApiError::internal("delivery state could not be persisted"))
+    tokio::task::spawn_blocking(move || {
+        let device = pairing
+            .authenticate_device(&credential)
+            .map_err(|_| ApiError::internal("pairing registry is unavailable"))?
+            .ok_or_else(|| ApiError::unauthorized("device credential is invalid"))?;
+        Ok((device, credential))
+    })
+    .await
+    .map_err(|_| ApiError::internal("pairing registry is unavailable"))?
 }
 
 fn required_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, ApiError> {

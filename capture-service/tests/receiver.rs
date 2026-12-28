@@ -287,6 +287,45 @@ async fn pairing_json_is_bounded_before_deserialization() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn upload_requires_an_active_pairing_when_the_body_finishes() {
+    use http_body_util::BodyExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let uploads = dir.path().join("uploads");
+    let store = Store::new(dir.path().join("captures")).unwrap();
+    let pairing = Arc::new(PairingRegistry::open(dir.path().join("pairing")).unwrap());
+    let identity = "ab".repeat(32);
+    let offer = pairing
+        .issue("https://example.invalid", &identity, 1_000, 5_000)
+        .unwrap();
+    let phone = pairing.consume(&offer.token, "test phone", 1_001).unwrap();
+    let app = Receiver::new(store.clone(), pairing.clone(), &uploads, &identity)
+        .unwrap()
+        .router();
+    let audio = b"garden idea";
+    // The router requests the body only after accepting the headers.
+    let body = Body::from(audio.as_slice()).map_frame(move |frame| {
+        tokio::task::block_in_place(|| pairing.revoke(&phone.device_id).unwrap());
+        frame
+    });
+    let request = Request::put(format!("/v1/captures/{}", uuid::Uuid::new_v4()))
+        .header("authorization", format!("Bearer {}", phone.credential))
+        .header("content-type", "audio/mp4")
+        .header("x-louiselm-source", "android")
+        .header("x-louiselm-recorded-at-ms", "1765000000000")
+        .header("x-louiselm-duration-ms", "4200")
+        .header("x-louiselm-sha256", lower_hex(&Sha256::digest(audio)))
+        .body(Body::new(body))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(
+        (response.status(), store.list().unwrap().len()),
+        (StatusCode::UNAUTHORIZED, 0)
+    );
+    assert_eq!(std::fs::read_dir(uploads).unwrap().count(), 0);
+}
+
 #[tokio::test]
 async fn pairing_status_distinguishes_forget_from_registry_failure() {
     let dir = tempfile::tempdir().unwrap();

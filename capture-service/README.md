@@ -101,6 +101,16 @@ Phone control also requires `LOUISELM_PHONE_CONTROL_ENABLED=true` and the
 receiver opt-in. Its routes and local sockets are absent when unset. Pairing a
 device lets it upload recordings and register for generic alerts when enabled.
 Pairing alone reveals no Session names, IDs or targets.
+
+Use `louiselm-capture revoke-device DEVICE_UUID` with the receiver running
+or stopped. A capture-only receiver needs no phone-control setup. After phone
+control has been used, the command asks the running phone-control service to
+forget the device or checks the stored admission barrier before revoking
+offline. Success prints the device ID on standard output and
+`Phone pairing revoked.` on standard error. If revocation is unconfirmed,
+run `louiselm-capture status` to check the pairing. Preserve the receiver
+state if the admission cutoff is unavailable.
+
 For Session access, start enrollment on the computer for that paired device.
 Wait for both keys. Compare the eight-digit code with the phone, inspect the submitted
 public keys (`enrolled_key` for acting and `read_key` for unlocked-device
@@ -136,10 +146,9 @@ If the grant store is unreadable, structurally invalid, or has an invalid base
 scope seal, capture and pairing remain available, but phone control returns
 `unavailable` for every phone. The service logs a warning and leaves the
 damaged store untouched.
-With the receiver reachable, `revoke-device` or `phone-control forget` still
-revokes a phone's pairing; workspace-only `disable` cannot safely edit an
-unreadable store. Offline `revoke-device` currently reports unconfirmed and
-does not change pairing, because the admission cutoff cannot yet be proved.
+With phone control running, `revoke-device` or `phone-control forget` can
+still revoke the pairing. Offline revocation requires a readable grant store
+when one exists. Workspace-only `disable` cannot edit an unreadable store.
 
 To reset an unrecoverable store, the desktop operator must stop the receiver,
 move `louiselm/capture/phone-control/grants.json` under the capture state root
@@ -337,7 +346,9 @@ the existing `status` and capture commands do not depend on this service.
 
 Android uploads stream to a private temporary file, are limited to 20 MiB,
 must carry their original SHA-256 digest, and become visible only after an
-atomic directory rename. Retrying the same complete record and UUID is safe;
+atomic directory rename. The receiver checks the pairing before reading the
+body and again under the pairing lock before storing the completed upload.
+Retrying the same complete record and UUID is safe;
 changing audio or metadata under an existing UUID is rejected. Both newly
 created and retry-safe existing uploads update the authenticated device's
 durable delivery timestamp only after canonical storage succeeds.
@@ -601,8 +612,8 @@ devices. Registration, rotation, and revocation share the pairing transaction.
 FIDs and submission state are private fields in `pairing/pairing.json`, and
 `revoke-device` removes them with the device credential. Revocation waits for an
 already-started bounded submission; after it returns, no future submission can
-use that pairing. This applies to confirmed revocation; an offline unconfirmed
-result leaves the pairing and registration active. HTTP pairing/authentication
+use that pairing. This applies to confirmed revocation. Treat an unconfirmed
+pairing as active until you check its status. HTTP pairing/authentication
 runs off the async executor while waiting for this lock.
 
 The data-only FCM message contains only the HTTP v1 `message.fid` routing field, a
