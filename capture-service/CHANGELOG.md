@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/euri10/louiselm/compare/capture-v0.2.0...capture-v0.2.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **capture:** confirm phone revocation and check pairing at upload completion ([5364d47](https://github.com/euri10/louiselm/commit/5364d47ab050ea3cde24b9357143015124f72b3f))
+
 ## [0.2.0](https://github.com/euri10/louiselm/compare/capture-v0.1.0...capture-v0.2.0) (2026-12-27)
 
 
