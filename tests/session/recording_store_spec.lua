@@ -594,4 +594,105 @@ T["history reports corrupt, unsafe, missing-executable and invalid-identity fail
   MiniTest.expect.equality(nvim.fn.readfile(writer.path), { "broken" })
 end
 
+---Read one usage report and fail the test unless it settles.
+local function report(start)
+  local done, result, failure
+  start(function(value, err)
+    assert(not nvim.in_fast_event())
+    done, result, failure = true, value, err
+  end)
+  wait_for(function()
+    return done
+  end)
+  return result, failure
+end
+
+T["reports read a store from before the import tables without changing it"] = function()
+  local writer = store()
+  assert(append(writer, prepared()) == nil)
+  assert(append(writer, {
+    turn_id = "one",
+    sequence = 1,
+    kind = "dispatch",
+    observed_at = "2026-09-07T12:00:01Z",
+    data = { request_id = 1 },
+  }) == nil)
+  local function turns()
+    return assert(report(function(callback)
+      writer:usage_query({}, callback)
+    end)).summary.turns
+  end
+  MiniTest.expect.equality(turns(), 1)
+  query(
+    writer,
+    "DROP TABLE import_options; DROP TABLE import_turns; DROP TABLE import_withdrawals;"
+      .. " DROP TABLE import_batches; PRAGMA user_version=5;"
+  )
+  MiniTest.expect.equality(turns(), 1)
+  MiniTest.expect.equality(query(writer, "PRAGMA user_version")[1].user_version, 5)
+  -- Editors from before the removal refuse version 7 without these tables.
+  assert(append(writer, prepared("two")) == nil)
+  MiniTest.expect.equality(query(writer, "PRAGMA user_version")[1].user_version, 7)
+  MiniTest.expect.equality(
+    query(writer, "SELECT name FROM sqlite_schema WHERE type='table' AND name GLOB 'import_*' ORDER BY name"),
+    {
+      { name = "import_batches" },
+      { name = "import_options" },
+      { name = "import_turns" },
+      { name = "import_withdrawals" },
+    }
+  )
+end
+
+T["imported history stops reports but never recording, replay or a saved queue"] = function()
+  local writer = store()
+  local function live(id, sequence, kind, data)
+    assert(append(writer, {
+      turn_id = id,
+      sequence = sequence,
+      kind = kind,
+      observed_at = "2026-09-07T12:00:01Z",
+      data = data,
+    }) == nil)
+  end
+  assert(append(writer, prepared()) == nil)
+  live("one", 1, "dispatch", { request_id = 1, transcript_turn = 1 })
+  live("one", 2, "outcome", { outcome = "completed", peer_response = true })
+  -- The same rows an older version wrote, without an observed completion.
+  local imported = "import:sha256:aa:bb"
+  assert(append(writer, prepared(imported)) == nil)
+  live(imported, 1, "dispatch", { request_id = 2, transcript_turn = 2 })
+  local reports = {
+    function(callback)
+      writer:usage_query({}, callback)
+    end,
+    function(callback)
+      writer:usage_summaries({
+        { agent = "mock", provider = "service", options = { model = "small", enabled = false } },
+      }, callback)
+    end,
+  }
+  for _, start in ipairs(reports) do
+    local result, failure = report(start)
+    MiniTest.expect.equality(result, nil)
+    MiniTest.expect.equality(assert(failure).code, "corrupt")
+    MiniTest.expect.equality(failure.message:find("imported by an older LouiseLM", 1, true) ~= nil, true)
+  end
+  assert(append(writer, prepared("two")) == nil)
+  live("two", 1, "dispatch", { request_id = 3, transcript_turn = 3 })
+  live("two", 2, "outcome", { outcome = "completed", peer_response = true })
+  MiniTest.expect.equality(read_history(writer), { { id = "one", turn = 1 }, { id = "two", turn = 3 } })
+  local unresolved = report(function(callback)
+    writer:queue_reconciliation("mock", "session", "two", function(blocked, _, err)
+      callback(blocked, err)
+    end)
+  end)
+  MiniTest.expect.equality(unresolved, false)
+  query(
+    writer,
+    "DELETE FROM turn_events WHERE turn_id='" .. imported .. "'; DELETE FROM turns WHERE id='" .. imported .. "'"
+  )
+  MiniTest.expect.equality(assert(report(reports[1])).summary.turns, 2)
+end
+
 return T

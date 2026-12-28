@@ -86,14 +86,6 @@ function M.prompt_outcome(result, turn_error, peer_ended)
   return "unknown"
 end
 
----Check an import identity, path or audit field without changing its bytes.
----@param value unknown
----@param limit integer Maximum bytes.
----@return boolean valid False for blank, oversized or control-bearing strings.
-function M.import_string(value, limit)
-  return type(value) == "string" and #value <= limit and value:find("%S") ~= nil and not value:find("[%z\1-\31\127]")
-end
-
 -- Parse the calendar once for both the UTC recording format and ACP reset
 -- times. os.time would reinterpret the peer's clock in the editor's timezone.
 ---@param value string
@@ -676,19 +668,18 @@ end
 ---@param previous? louiselm.session.TurnUsage|false Prior sum, false after overflow.
 ---@param value unknown Inclusive ACP usage object.
 ---@return louiselm.session.TurnUsage|false|nil sum Unchanged on malformed input, false on overflow.
----@return string? reason Malformed measurement or first overflow, for import exclusions.
 function M.add_token_usage(previous, value)
   if previous == false then
     return false
   end
   local call = measurement(value)
   if not call then
-    return previous, "invalid_token_usage"
+    return previous
   end
   local total = call.total_tokens
   if previous then
     if previous.total_tokens + total > MAX_TOKENS then
-      return false, "token_usage_overflow"
+      return false
     end
     for _, field in ipairs(USAGE_FIELDS) do
       local key = field.internal

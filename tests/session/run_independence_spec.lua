@@ -41,19 +41,6 @@ T["ordinary Session consumers never load Run modules"] = function()
     paste:dispose()
     assert(api:dispose())
 
-    local preview
-    require("louiselm.session.usage_import").preview({
-      from = "2026-08-31T17:00:00Z", until_time = "2026-08-31T18:00:00Z",
-      max_files = 2, max_bytes = 1024,
-      sources = { {
-        kind = "acp", session_id = "ordinary", connection_id = "sample",
-        connection_path = root .. "/sample.jsonl", session_path = root .. "/session.jsonl",
-        first_line = 1, last_line = 1, proposal = { agent = "mock", provider = "test" },
-      } },
-    }, function(report, err) preview = report or err end)
-    assert(vim.wait(5000, function() return preview ~= nil end))
-    assert(preview.sources[1].connection.status == "missing")
-
     local runs = {}
     for name in pairs(package.loaded) do
       if name == "louiselm.workflow" or name:match("^louiselm%.workflow%.")

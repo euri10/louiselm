@@ -14,7 +14,6 @@ on:
       - "scripts/interaction_qa.lua"
       - "scripts/session-control"
       - "scripts/session_control.lua"
-      - "scripts/*-acp-usage*"
       - "skills/louiselm-verify-chat/scripts/**"
       - "android/app/src/test/resources/*.json"
       - "usage-cli/transcript/tests/proxy/**"

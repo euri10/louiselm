@@ -9,10 +9,6 @@ Sessions. There is no opt-out or lossy rollup. The turn database excludes prompt
 payloads, environments and raw errors. The separate private queue can hold
 your instruction and context.
 
-**Withdrawal does not erase an import.** The plugin excludes withdrawn
-facts immediately. The separate `louiselm-usage` index excludes them after
-the next successful refresh of that store.
-
 ## Where the files live
 
 Profiles share `$XDG_STATE_HOME/louiselm` regardless of `NVIM_APPNAME`.
@@ -137,7 +133,7 @@ Session starts without a total until the Agent supplies one.
 Claude can include Subagents, compaction and title generation in the
 Session report. LouiseLM never adds it to measured calls, prices the
 difference or infers which turn caused it. Reports stay in memory.
-Recording and historical imports keep their independent turn figures.
+Recorded turns keep their own figures.
 
 Closing or replacing a query cancels its reader. The active explorer selects
 the first result after paging or going back. Press `p` even while the next
@@ -159,17 +155,14 @@ unlisted chat. Closing from elsewhere preserves focus. The filetype is
 | `n` / `p` | Next / previous page |
 | `r` / `q` | Refresh / close |
 
-Dimension names are `agent`, `provider`, `model`, `session` (the ACP Session ID),
-`attribution` (`machine` or `human`), and `option:<recorded option ID>`. For example,
+Dimension names are `agent`, `provider`, `model`, `session` (the ACP Session ID)
+and `option:<recorded option ID>`. For example,
 `{"agent":"codex","model":"astra","option:reasoning":"medium","option:enabled":false}`
 is one joint filter. Boolean `false` differs from string `"false"`. Strings
-match decoded values across JSON escapes. JSON `null` matches absence except
-for `attribution`, which accepts only `human` or `machine`.
+match decoded values across JSON escapes. JSON `null` matches absence.
 
 Filters use recorded attribution and starting options. Unknown fields and
-invalid values fail. Use `f` and `{"attribution":"machine"}` for machine
-observations alone. Queries and picker comparisons normally include human
-imports too. Inspect a turn for its declaration, batch, selection and sources.
+invalid values fail.
 
 Ranges include the start and exclude the end. Use UTC `prepared_at` for turns
 and hour/day buckets, `observed_at` for events. Opening a bucket preserves
@@ -414,9 +407,12 @@ sequence, including route, limits, status and available helper IDs. Count
 distinct `helper_turn_id` values. The parent record omits the selected content
 and helper metering.
 
-`import_batches` holds the selection, declaration, digest and sources.
-`import_turns` and `import_options` link evidence to its owning batch.
-`import_withdrawals` holds the first withdrawal receipt per batch.
+LouiseLM no longer imports usage from other logs. The four `import_*` tables
+stay empty. They exist because older editors and `louiselm-usage` releases
+refuse a version 7 store without them. If a store holds turns from an older
+import, usage reports, option comparisons and `louiselm-usage` refuse it with
+a clear error instead of counting them. Recording, replay and saved queues
+keep working and ignore those turns.
 
 `turns` contains immutable initial records:
 
@@ -450,7 +446,7 @@ timestamp nor process exit proves success.
 Missing fields stay absent. Context occupancy measures something else.
 
 LouiseLM advertises `clientCapabilities.session.tokenUsage` in ACP v1.
-Live Sessions and historical imports count each valid `token_usage` update
+Live Sessions count each valid `token_usage` update
 between a prompt and its response on that Session, even for equal calls,
 cancellations and failures. Calls during replay or between prompts do not
 belong to the next turn. The Model dimension remains the configured option
@@ -459,7 +455,7 @@ at dispatch. A call's optional Model label cannot establish that option.
 The total covers measured calls only. A breakdown appears only when every
 counted call reports it. Fresh input requires inclusive input and both
 cache counts. Output already includes reasoning. Malformed measurements
-are skipped and listed as exclusions on import. An overflowing sum stays
+are skipped. An overflowing sum stays
 unknown. Without call measurements, older Agents' `result.usage` supplies
 the turn fields directly. Neither `_meta.quota` nor `cumulativeUsage` adds
 tokens to a turn. `usage_update` still supplies context and cost.
@@ -502,16 +498,11 @@ Other changes carry no inferred intent. Failed requests alone add no event.
 
 The start tuple is immutable. `Session:inspect().turn_options_changed` tracks
 actual changes during the current or latest attempt and resets at the next.
-Fixed comparisons use a stricter rule. Plugin queries first exclude turns and
-option events whose owning batch appears in `import_withdrawals`. This includes
-between-turn events. They then require a dispatch and apply this predicate to
-the temporary `usage_turns` view, where `import_mixed` is the imported mixed
-flag or zero.
+Fixed comparisons use a stricter rule. They require a dispatch and apply this
+predicate to `turns`.
 
 ```sql
-t.import_mixed = 0 AND NOT EXISTS (
-  SELECT 1 FROM active_options e WHERE e.turn_id = t.id
-)
+NOT EXISTS (SELECT 1 FROM option_events e WHERE e.turn_id = t.id)
 ```
 
 Even a change back to the original values leaves a mixed turn. Do not divide
@@ -557,206 +548,3 @@ No match gives zero turns and absent measurements (`No matching history`).
 The picker shows totals and metric denominators. Summaries count outcomes
 including `unobserved` and give means and sample counts by token field
 and currency.
-
-## Historical ACP import preview
-
-Preview only the ACP wire JSONL files you select. This dry run leaves the
-usage store unopened. There is no discovery or guarantee of completeness.
-Native-only histories such as Codex rollouts are unsupported.
-
-- Pair each `connections/<connection-id>.jsonl` with an inclusive line range
-  in that Session's `log.jsonl`. The ID comes from the filename. A renamed
-  file has no proven origin.
-- Start at the `session/new` response or `session/load` request. Match new
-  requests at or before their response. A load cannot share a connection
-  with a new request.
-- After line 1, the preceding line must show an exit no later than the new
-  binding. Keep ranges from the same file adjacent. Missing or ambiguous
-  boundaries exclude evidence.
-- Set UTC `from` (inclusive), `until_time` (exclusive) to at most millisecond
-  precision. Earlier values can establish options and cost baselines.
-  A response outside the upper bound leaves completion unobserved.
-- Specify file and byte limits. Entire files count toward the limit and
-  digest. Proposed Agent and Provider stay `unconfirmed`, regardless of
-  Model or current settings.
-
-Prompt and option requests must identify the selected Session. Responses
-match request IDs by type and exact value within the connection. Numeric IDs
-must be integers between −9007199254740991 and 9007199254740991 inclusive.
-If malformed or unmatched option evidence interrupts a turn, the preview
-marks it `options_uncertain` and `mixed`. Its dispatch still counts in overall
-statistics. Fixed-configuration comparisons omit it, and later dispatches
-need a new complete option snapshot.
-
-Check the returned selection and digest, proposed attribution per segment,
-file status and digests, candidate dispatches, option replacements, line
-references and exclusions. Only full validated `configOptions` establish a
-tuple. Responses link only the requested change. Missing usage stays absent.
-A malformed or truncated cost stream sets `telemetry_gap` and prevents a
-complete delta. The report excludes prompt, tool, environment, replay and
-error-message payloads.
-
-| Preview limit | Maximum |
-| --- | --- |
-| Source segments / distinct files / total bytes | 16 / 32 / 8 MiB |
-| Session lines per segment / lines per file / bytes per record | 10,000 / 50,000 / 256 KiB |
-| Candidates / transitions / cost readings per turn | 1,000 / 1,000 / 128 |
-| Exclusion details | 256, with all exclusions counted |
-| Scheduled operation | 5 seconds |
-
-The report flags limits and incomplete, changed, unreadable, missing or
-unsupported sources. Reads compare file identity, size and timestamps
-before and after. Repeat preview and compare digests before confirming.
-A digest covers only the selection and bytes read.
-
-Substitute the exact IDs, paths and line range.
-
-```sh
-selection='{
-  "from":"2026-08-31T17:00:00Z",
-  "until_time":"2026-08-31T18:00:00Z",
-  "max_files":2,
-  "max_bytes":1048576,
-  "sources":[{
-    "kind":"acp",
-    "session_id":"SESSION_ID",
-    "connection_id":"CONNECTION_ID",
-    "connection_path":"/absolute/path/connections/CONNECTION_ID.jsonl",
-    "session_path":"/absolute/path/sessions/SESSION_ID/log.jsonl",
-    "first_line":1,
-    "last_line":30,
-    "proposal":{"agent":"my-agent","provider":"my-provider"}
-  }]
-}'
-scripts/preview-acp-usage "$selection"
-```
-
-The same selection is available to a headless Lua consumer:
-
-```lua
-local preview = require("louiselm.session.usage_import")
-local cancel = preview.preview(selection, function(report, err)
-  -- Main-loop callback: examine report or the sanitized err.code / err.message.
-end)
--- cancel() suppresses delivery; any already-started read still closes its file.
-```
-
-## Applying a confirmed preview
-
-After reviewing the preview, explicitly confirm its exact digest, proposed
-Agent/Provider mappings, source segments and time bounds. Supply the human
-confirmer, UTC confirmation time and a review reference. Applying re-runs the
-preview and refuses changed evidence or a changed selection. It never discovers
-additional files, infers attribution from current configuration, or stores raw
-prompts, tool content, environments or source payloads.
-
-Choose the private destination explicitly. The following command takes the same
-`selection` JSON used for preview and a declaration containing the digest from
-that preview:
-
-```sh
-declaration='{"digest":"sha256:REPLACE_WITH_REVIEWED_DIGEST","bindings":{"1":{"agent":"my-agent","provider":"my-provider"}},"confirmer":"reviewer","confirmed_at":"2026-09-01T10:00:00Z","reference":"review-123"}'
-scripts/apply-acp-usage /absolute/private/usage "$selection" "$declaration"
-```
-
-`bindings` explicitly names the Agent and Provider for every selected ACP
-source index; its entries must match the reviewed proposals exactly.
-Agent, Provider, confirmer and review reference must all be nonblank.
-The directory must meet the recorder's existing ownership and mode checks. A
-successful JSON report names the durable `batch_id`, digest, admitted and
-existing turn counts, and excluded evidence count and bounded reasons. The
-exclusion count includes preview reasons and option transitions as well as
-excluded turns. Repeating an active declaration returns its batch ID.
-Already imported facts remain owned by their original batch. An
-overlapping or conflicting import never rewrites them. Ambiguous request-ID
-overlap with live records is excluded; separate historical connections are
-distinguished only where their reviewed source bytes and boundaries prove it.
-Import identifiers are reserved: ordinary recorder writes cannot append new
-observations to an imported turn or impersonate an imported option event.
-Between-turn option observations are excluded with a reason when their source
-cannot be separated safely from live or excluded history.
-
-All admitted facts, source references and the declaration commit together.
-Unobserved outcomes and unreported measurements remain absent; mixed turns
-stay excluded from fixed-configuration comparisons. An incomplete cost stream
-cannot produce a complete cost delta, and currencies are never combined.
-Storage failures return sanitized errors and do not leave an import queued for
-an implicit retry. Retry explicitly with a fresh evidence check.
-
-The headless consumer is also available from Lua:
-
-```lua
-local import = require("louiselm.session.usage_import")
-local recording = require("louiselm.session.recording")
-local store, err = recording.new("/absolute/private/usage", function() end)
-if not store then
-  return -- handle err.code / err.message
-end
-local cancel = import.apply(store, selection, declaration, function(report, apply_error)
-  -- Runs once on the main loop; inspect report or the sanitized error.
-end)
--- cancel() suppresses delivery before writing starts; an accepted write finishes.
-```
-
-## Withdrawing and correcting a confirmed import
-
-Use the exact `batch_id` from the apply report or the turn's human attribution.
-Withdrawal affects every turn and option observation owned by that batch.
-Check the scope first. Live observations and facts owned by other batches
-remain visible, including any turns reported as `existing` in this batch.
-
-```sh
-audit='{"actor":"reviewer","withdrawn_at":"2026-09-02T10:00:00Z","reference":"review-456"}'
-scripts/apply-acp-usage --withdraw /absolute/private/usage "$batch_id" "$audit"
-```
-
-Supply the operator's name, UTC decision time and a review reference. The
-command returns a JSON receipt with the batch ID and the original audit fields.
-Retrying after a failure or a lost response is safe. The first committed receipt
-stands even if a retry supplies a different actor, time or reference. An unknown
-batch fails. Nothing schedules a withdrawal or a retry automatically.
-
-The Lua API accepts the same store and batch ID, with a Lua table for the audit.
-
-```lua
-import.withdraw(store, batch_id, {
-  actor = "reviewer",
-  withdrawn_at = "2026-09-02T10:00:00Z",
-  reference = "review-456",
-}, function(receipt, err)
-  -- Runs once on the main loop with the stored receipt or a sanitized error.
-end)
-```
-
-Plugin statistics, picker comparisons, event timelines, attribution filters
-and replay reads exclude withdrawn evidence on the next read. When indexing,
-`louiselm-usage` also excludes each turn or option event whose owning batch
-has a withdrawal receipt. Until the refresh succeeds, queries can still show
-the previous snapshot. Run `louiselm-usage index --all` for the default store
-or `louiselm-usage index --source louiselm=/absolute/path/to/turns.sqlite3`
-for a custom store. No rebuild is needed.
-
-The monthly report runs `louiselm-usage index --all` before requesting
-aggregates. Recall can use the refreshed usage index for turn metadata and
-filters. Withdrawal leaves its separately indexed transcripts searchable.
-
-The recording database retains the original rows. Inspect the declaration
-and audit locally with a read-only SQLite connection to `turns.sqlite3`.
-
-```sql
-SELECT b.id, CASE WHEN w.batch_id IS NULL THEN 'active' ELSE 'withdrawn' END AS status,
-       b.declaration, b.selection, w.actor, w.withdrawn_at, w.reference
-FROM import_batches b LEFT JOIN import_withdrawals w ON w.batch_id = b.id;
-```
-
-Use `import_turns.batch_id` and `import_options.batch_id` to trace the retained
-rows to `turns.id`, `turn_events.turn_id` and `option_events.id` via their
-`turn_id` and `event_id` fields. These tables include withdrawn history.
-
-To correct attribution, preview the selected evidence again with the correct
-Agent and Provider. Confirm the new digest and bindings with a fresh review
-reference, then apply that declaration. Check the new batch ID, counts and
-exclusions. A withdrawn declaration cannot be reactivated, and an earlier
-overlapping declaration cannot acquire its facts on retry. Active evidence
-still prevents double counting. Live overlap and conflicting active attribution
-still produce exclusions.
