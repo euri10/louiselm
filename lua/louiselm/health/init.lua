@@ -8,7 +8,10 @@ local Schema = require("louiselm.schema")
 local Skills = require("louiselm.skills")
 local Config = require("louiselm.config")
 
-local M = { WINDOWS_ERROR = "Native Windows is unsupported. Use WSL2 to run Neovim and your Agent." }
+local M = {
+  WINDOWS_ERROR = "Native Windows is unsupported. Use WSL2 to run Neovim and your Agent.",
+  VERSION_ERROR = "LouiseLM needs Neovim 0.13 or newer. Update Neovim, then restart it.",
+}
 local systems = "LouiseLM is tested on Linux. On macOS the Lua tests pass, but real chat is untested. "
   .. "WSL2 is untested. Phone actions need Linux."
 local configuration ---@type louiselm.health.Configuration?
@@ -515,6 +518,10 @@ function M.check()
   health.info(systems)
   if require("louiselm.is_windows")() then
     health.error(M.WINDOWS_ERROR)
+    return false
+  end
+  if nvim().fn.has("nvim-0.13") == 0 then
+    health.error(M.VERSION_ERROR)
     return false
   end
   health.info(M.WINDOWS_ERROR)

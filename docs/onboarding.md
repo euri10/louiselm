@@ -11,7 +11,7 @@ run Neovim and your Agent on Windows. WSL2 is untested.
 On macOS the Lua tests pass, but chat with a real Agent is untested.
 Phone actions need Linux.
 
-You need Neovim 0.12 or newer, Git, network access for the first download
+You need Neovim 0.13 or newer, Git, network access for the first download
 and one ACP Agent. You install and authenticate the Agent separately.
 
 Check that `sqlite3` is on your `PATH` in the terminal where you will start

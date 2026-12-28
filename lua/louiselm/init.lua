@@ -185,6 +185,9 @@ function M.setup(config)
   -- Phone queue recovery and profile setup can both reach POSIX owner checks.
   if require("louiselm.is_windows")() then
     transition_error = Health.WINDOWS_ERROR
+  ---@diagnostic disable-next-line: undefined-global -- Setup checks the running editor.
+  elseif vim.fn.has("nvim-0.13") == 0 then
+    transition_error = Health.VERSION_ERROR
   elseif #require("louiselm.session").exit_verdict() > 0 then
     transition_error = "live Sessions retain their configuration; close them before reconfiguring LouiseLM"
   else

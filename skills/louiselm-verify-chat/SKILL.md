@@ -16,7 +16,7 @@ Run from the repository root. Follow `AGENTS.md` and `docs/agent-testing.md` for
 
 ## Run
 
-Check that `nvim` is Neovim 0.12 or newer and `sqlite3` is at least 3.38, then run:
+Check that `nvim` is Neovim 0.13 or newer and `sqlite3` is at least 3.38, then run:
 
 ```sh
 verify_dir=$(mktemp -d /tmp/louiselm-verify.XXXXXX)

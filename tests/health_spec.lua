@@ -78,6 +78,25 @@ T["check"]["native Windows gives WSL2 advice before any probes"] = function()
   assert(result.code == 0, result.stderr)
 end
 
+T["check"]["an old Neovim gets one clear error from setup and the health check"] = function()
+  local original_has = nvim.fn.has
+  MiniTest.finally(function()
+    nvim.fn.has = original_has
+    Health.reset()
+  end)
+  nvim.fn.has = function(feature)
+    return feature == "nvim-0.13" and 0 or original_has(feature)
+  end
+  with_health_stubs(function(calls)
+    local ok, failure = Louiselm.setup({})
+    MiniTest.expect.equality(ok, false)
+    MiniTest.expect.equality(assert(failure).text:find(Health.VERSION_ERROR, 1, true) ~= nil, true)
+    MiniTest.expect.equality(Health.check(), false)
+    MiniTest.expect.equality(calls.error, { Health.VERSION_ERROR })
+    MiniTest.expect.equality(calls.executables, {})
+  end)
+end
+
 T["check"]["disabled capabilities explain opt-ins without probing installed tools or skill paths"] = function()
   assert(
     Health.configure(

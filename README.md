@@ -13,7 +13,7 @@ Agent, Provider, credentials, or project files required. The guided Agent
 behavior is clearly labelled and scripted; the Neovim and LouiseLM UI are real.
 
 > [!IMPORTANT]
-> LouiseLM is alpha software for Neovim 0.12 and newer. Commands and APIs may
+> LouiseLM is alpha software for Neovim 0.13 and newer. Commands and APIs may
 > change. LouiseLM does not install Agents or manage their credentials.
 
 [Open the Tutor](docs/tutorial.md) · [Agents and adapters](#agents-and-adapters) ·
