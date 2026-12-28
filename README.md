@@ -75,8 +75,8 @@ queue your next instruction while the Agent works. If you prefer automatic appro
 - You need **Neovim 0.13**, Git, `sqlite3` 3.38 or newer, and one Agent you can sign in to.
 - It is tested on Linux. On macOS the Lua tests pass, but chat with a real
   Agent is untested. On Windows, use WSL2, also untested.
-- **The phone is optional and takes more work.** You build the Android app
-  yourself and keep a small service running on a Linux computer.
+- **The phone is optional and takes more work.** You install the Android app
+  from the releases page and keep a small service running on a Linux computer.
 
 ## Install
 
@@ -127,9 +127,10 @@ explains each one, what it gives you and how to remove it.
 - **Usage** counts the commands and tokens your Agents used.
 - **Skills** for planning, reviewing and delegating work.
 - **Beads** keeps a task list that your Agents can read and update.
-- **Android** for answers, voice notes and notifications.
+- **Android** for answers and voice notes.
   [Set up the service](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#send-from-a-personal-desktop),
-  then [build the app](https://github.com/euri10/louiselm/blob/main/android/README.md#build).
+  then [install the app](https://github.com/euri10/louiselm/blob/main/android/README.md#install-a-release).
+  Push notifications need [your own build](https://github.com/euri10/louiselm/blob/main/android/README.md#attention-notifications).
 
 ## More
 

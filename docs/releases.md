@@ -16,20 +16,22 @@ repository-wide “latest” release or publish a global `v0.1.0` tag.
 ## Installation and pinning
 
 For Attention or phone access, pair
-[`plugin-v0.4.0`](https://github.com/euri10/louiselm/releases/tag/plugin-v0.4.0)
-with [`capture-v0.2.0`](https://github.com/euri10/louiselm/releases/tag/capture-v0.2.0).
-If you use the phone, update the Android app at the same time. Build it from
-the plugin tag. The generated notes describe individual changes. Follow the
+[`plugin-v0.4.1`](https://github.com/euri10/louiselm/releases/tag/plugin-v0.4.1)
+with [`capture-v0.2.1`](https://github.com/euri10/louiselm/releases/tag/capture-v0.2.1).
+For the phone, add
+[`android-v0.1.0`](https://github.com/euri10/louiselm/releases/tag/android-v0.1.0)
+as the [install steps](https://github.com/euri10/louiselm/blob/main/android/README.md#install-a-release)
+explain. The generated notes describe individual changes. Follow the
 summary at the top of each release for the combined upgrade.
 
 Use an exact published component tag. A wildcard SemVer selector may miss
 the prefix. This lazy.nvim example pins the plugin at
-`166fe29dfee526afc3570d4fbba735c294016b69`.
+`c770229626fd5c34636bf3962bec0906810e7641`.
 
 ```lua
 {
   url = "https://github.com/euri10/louiselm.git",
-  tag = "plugin-v0.4.0",
+  tag = "plugin-v0.4.1",
   config = function()
     require("louiselm").setup({
       agents = { codex = { command = "codex-acp", provider = "OpenAI" } },
@@ -41,7 +43,7 @@ the prefix. This lazy.nvim example pins the plugin at
 For development, **replace** `tag` with `commit = "<reviewed full SHA>"`.
 Public source needs no access grant. Never put a personal token in a URL
 or plugin configuration. For the README quickstart you can also download the
-[tagged source archive](https://github.com/euri10/louiselm/archive/refs/tags/plugin-v0.4.0.tar.gz)
+[tagged source archive](https://github.com/euri10/louiselm/archive/refs/tags/plugin-v0.4.1.tar.gz)
 and use the extracted directory as the plugin path.
 Core chat needs Neovim, SQLite and a configured ACP Agent.
 
@@ -278,10 +280,9 @@ cannot change the file used by a retry of the original commit.
 
 Hosted acceptance is blocked on `louiselm-component-releases-oa0d.6`.
 The separate job consumes JSON `{component, version, tag, sha, release_id}`
-from Plugin and Capture. Include recovered releases for that CI run even
+from Plugin, Capture and Android. Include recovered releases for that CI run even
 if the peer job or a later proposal fails. Empty results skip synchronization.
-Check each component-prefixed `-v0.x.y` tag against its record. Any future
-Android publisher must supply the same records.
+Check each component-prefixed `-v0.x.y` tag against its record.
 
 The job fetches each named tag from GitHub, checks that it resolves to the
 approved commit, and compares the complete tag object ID with GitLab. It checks
@@ -420,13 +421,13 @@ missing assets, but retries never replace assets or move tags. A mismatching
 draft stays unpublished for inspection. Published releases are immutable.
 
 Verify hosted CI, publication and the exact tag after the maintainer merges.
-For plugin 0.4.0, download Capture 0.2.0 in an empty directory.
+For plugin 0.4.1, download Capture 0.2.1 in an empty directory.
 
 ```sh
 (
   set -e
-  url=https://github.com/euri10/louiselm/releases/download/capture-v0.2.0
-  name=louiselm-capture-0.2.0-x86_64-unknown-linux-gnu
+  url=https://github.com/euri10/louiselm/releases/download/capture-v0.2.1
+  name=louiselm-capture-0.2.1-x86_64-unknown-linux-gnu
   for ext in tar.gz json sha256; do
     curl -fLO "$url/$name.$ext"
   done
@@ -438,12 +439,12 @@ For plugin 0.4.0, download Capture 0.2.0 in an empty directory.
 )
 ```
 
-Both checksum entries should say `OK`. Check for version `0.2.0`, Attention
+Both checksum entries should say `OK`. Check for version `0.2.1`, Attention
 interface `3` and receiver interface `2`.
 
-`:LouiselmAttention` shows connection errors in the inbox. On the published
-`plugin-v0.4.0` tag, the inbox only asks you to reconnect. Use chat once and
-check `:messages` for the version error on that tag.
+`:LouiselmAttention` shows connection errors in the inbox. Plugin 0.4.0
+only asks you to reconnect. There, use chat once and check `:messages` for the
+version error.
 
 If the error names `louiselm-capture 0.1.0`, the running service still uses
 Attention interface `1`. Update and restart it as described below, then reopen
