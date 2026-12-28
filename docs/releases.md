@@ -19,7 +19,7 @@ For Attention or phone access, pair
 [`plugin-v0.4.2`](https://github.com/euri10/louiselm/releases/tag/plugin-v0.4.2)
 with [`capture-v0.3.0`](https://github.com/euri10/louiselm/releases/tag/capture-v0.3.0).
 For the phone, add
-[`android-v0.2.0`](https://github.com/euri10/louiselm/releases/tag/android-v0.2.0)
+[`android-v0.2.1`](https://github.com/euri10/louiselm/releases/tag/android-v0.2.1)
 as the [install steps](https://github.com/euri10/louiselm/blob/main/android/README.md#install-a-release)
 explain. The generated notes describe individual changes. Follow the
 summary at the top of each release for the combined upgrade.
