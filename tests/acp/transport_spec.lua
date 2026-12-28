@@ -122,6 +122,44 @@ T["start"]["surfaces malformed stdout and launch errors"] = function()
   MiniTest.expect.equality(launch_error:find("cannot spawn", 1, true) ~= nil, true)
 end
 
+T["start"]["names a missing command and the next step, and keeps other launch errors"] = function()
+  local directory = nvim.fn.tempname()
+  assert(nvim.fn.mkdir(directory) == 1)
+  MiniTest.finally(function()
+    nvim.fn.delete(directory, "rf")
+  end)
+  local function file(name, body, mode)
+    local path = directory .. "/" .. name
+    assert(nvim.fn.writefile({ body }, path) == 0)
+    assert(nvim.uv.fs_chmod(path, mode))
+    return path
+  end
+  local function launch_error(command, options, env)
+    local definition = { provider = "test-service", command = command, args = {}, env = env }
+    local transport, err = Transport.start(definition, options)
+    MiniTest.expect.equality(transport, nil)
+    return assert(err)
+  end
+  local missing = "command '%s' was not found; install it or fix PATH, then run :checkhealth louiselm"
+
+  for _, command in ipairs({ "louiselm-missing-agent", directory .. "/missing" }) do
+    MiniTest.expect.equality(launch_error(command), missing:format(command))
+  end
+
+  local only_in_env = "louiselm-agent-on-its-own-path"
+  file(only_in_env, "#!/bin/sh", 493)
+  local others = {
+    interpreter = { "ENOENT", launch_error(file("interpreter", "#!" .. directory .. "/missing", 493)) },
+    permission = { "EACCES", launch_error(file("permission", "#!/bin/sh", 420)) },
+    -- The Agent's own PATH finds this command, so only the folder is missing.
+    folder = { "ENOENT", launch_error(only_in_env, { cwd = directory .. "/missing" }, { PATH = directory }) },
+  }
+  for name, case in pairs(others) do
+    MiniTest.expect.equality({ name, case[2]:find(case[1], 1, true) ~= nil }, { name, true })
+    MiniTest.expect.equality({ name, case[2]:find("was not found", 1, true) }, { name, nil })
+  end
+end
+
 T["start"]["records process exit after a close request"] = function()
   local on_exit
   local transport =

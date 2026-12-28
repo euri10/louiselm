@@ -309,6 +309,35 @@ T["command"]["chat owns mouse reporting until disposal or a user option change"]
   MiniTest.expect.equality(nvim.o.mousemoveevent, true)
 end
 
+T["command"]["tells a new user which Agent command is missing"] = function()
+  local original_notify = nvim.notify
+  local notifications = {}
+  rawset(nvim, "notify", function(message, level)
+    notifications[#notifications + 1] = { message, level }
+  end)
+  MiniTest.finally(function()
+    rawset(nvim, "notify", original_notify)
+    Command.configure(nil)
+  end)
+  Command.configure({ agents = { codex = { provider = "test-service", command = "louiselm-missing-agent" } } })
+  Command.register()
+
+  local reason =
+    "command 'louiselm-missing-agent' was not found; install it or fix PATH, then run :checkhealth louiselm"
+  for command, prefix in pairs({
+    LouiselmChat = "louiselm: could not start Agent 'codex': ",
+    LouiselmSessionNew = "louiselm: could not start Agent 'codex': ",
+    LouiselmResume = "louiselm: session discovery: codex: ",
+  }) do
+    notifications = {}
+    nvim.cmd(command)
+    assert(nvim.wait(1000, function()
+      return #notifications > 0
+    end))
+    MiniTest.expect.equality(notifications, { { prefix .. reason, nvim.log.levels.ERROR } })
+  end
+end
+
 T["command"]["collects Forensics for an explicit Session while no chat is open"] = function()
   Command.configure({ agents = { codex = { provider = "test-service", command = "codex-agent", args = {} } } })
   local original_notify = nvim.notify

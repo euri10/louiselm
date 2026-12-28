@@ -701,6 +701,28 @@ for _, action in ipairs({ "error", "dispose" }) do
   end
 end
 
+for _, shared in ipairs({ false, true }) do
+  T["delegated processes"]["a failed start names the Agent, shared process: " .. tostring(shared)] = function()
+    local original_system = nvim.system
+    rawset(nvim, "system", function()
+      error("cannot spawn", 0)
+    end)
+    MiniTest.finally(function()
+      rawset(nvim, "system", original_system)
+    end)
+    local api = assert(Session.new({
+      agent = { command = "agent", provider = "test-service", share_delegated_process = shared },
+    }))
+    local ready = {}
+    local session, err = api:create_session("agent", { delegated = true }, function(_, ready_error)
+      ready[#ready + 1] = ready_error
+    end)
+    MiniTest.expect.equality(session, nil)
+    MiniTest.expect.equality(err, "could not start Agent 'agent': cannot spawn")
+    MiniTest.expect.equality(ready, { err })
+  end
+end
+
 T["delegated processes"]["a lost process fails its workers without forwarding unscoped stderr"] = function()
   local api, processes, a, b = worker_pair()
   local coordinator = start_ready_session(api, processes, "agent", "/one")

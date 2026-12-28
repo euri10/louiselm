@@ -2204,11 +2204,15 @@ function Session:start()
   local function initialized(result, rpc_error)
     handle_initialized(self, result, rpc_error)
   end
+  local function start_failed(err)
+    local message = ("could not start Agent '%s': %s"):format(self.state.agent, err or "unknown error")
+    fail(self, message)
+    return false, message
+  end
   if self.options.delegated and self.definition.share_delegated_process then
     local started, err = Shared.start(self, options, initialized)
     if not started then
-      fail(self, err or "could not start shared ACP process")
-      return false, err
+      return start_failed(err)
     end
   else
     -- The Agent process starts before session/new assigns an ACP id.
@@ -2225,8 +2229,7 @@ function Session:start()
     options.identity_agent = self.state.agent:match("^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$")
     local client, connect_error = Acp.connect(self.definition, options)
     if client == nil then
-      fail(self, connect_error or "could not connect to ACP agent")
-      return false, connect_error
+      return start_failed(connect_error)
     end
     self.client = client
     local request_id, request_error = client:initialize(nil, initialized)

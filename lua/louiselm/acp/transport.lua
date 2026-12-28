@@ -126,6 +126,25 @@ local function on_exit(self, result)
   end
 end
 
+---Neovim reports ENOENT for a missing command, working directory or script interpreter alike.
+---Checked only after a failed launch: `executable()` cannot see a PATH set for the Agent alone.
+---@param command string
+---@param cwd string?
+---@param message string Launch error from `vim.system()`.
+---@return string message
+local function launch_error(command, cwd, message)
+  ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
+  local nvim = vim
+  if
+    message:find("ENOENT", 1, true) == nil
+    or nvim.fn.executable(command) == 1
+    or (cwd ~= nil and nvim.uv.fs_stat(cwd) == nil)
+  then
+    return message
+  end
+  return ("command '%s' was not found; install it or fix PATH, then run :checkhealth louiselm"):format(command)
+end
+
 ---Start an ACP agent and connect its JSON-RPC stream.
 ---@param definition louiselm.agent.Definition Normalized or valid agent definition.
 ---@param options? louiselm.acp.TransportOptions Transport callbacks and process options.
@@ -177,7 +196,7 @@ function M.start(definition, options, system)
     on_exit(transport, result)
   end)
   if not call_ok then
-    return nil, tostring(handle_or_error)
+    return nil, launch_error(normalized.command, process_options.cwd, tostring(handle_or_error))
   end
   ---@cast handle_or_error louiselm.acp.ProcessHandle
   transport.handle = handle_or_error
