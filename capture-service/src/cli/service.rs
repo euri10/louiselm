@@ -2,7 +2,7 @@
 
 use std::{
     env,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -16,8 +16,12 @@ use tokio::task::JoinSet;
 use super::{CliError, Paths, notification_worker, openai_provider, required_environment};
 use crate::{
     AttentionSocket, AttentionStore, NetworkProfile, PairingRegistry, Receiver, Store, TlsIdentity,
-    Transcriber, TranscriptionWorker, VoiceArchive, VoiceTranscriptionWorker, time::now_ms,
+    Transcriber, TranscriptionWorker, VoiceArchive, VoiceTranscriptionWorker, fcm::PushApps,
+    time::now_ms,
 };
+
+/// Path of the `google-services.json` from the operator's own Firebase project.
+const APP_CONFIG: &str = "LOUISELM_FIREBASE_APP_CONFIG";
 
 #[derive(Clone, Copy)]
 #[expect(
@@ -285,15 +289,39 @@ async fn transcribe_voice(archive: VoiceArchive, stop: Arc<AtomicBool>) -> Resul
     .map_err(std::io::Error::other)?
 }
 
+/// Phones cannot turn on push without these settings. Everything else still works.
+fn push_apps(settings: Option<&Path>, credentials: &Path) -> PushApps {
+    let reason = match settings.map(|path| PushApps::load(path, credentials)) {
+        Some(Ok(apps)) => return apps,
+        Some(Err(error)) => error.to_string(),
+        None => "it is not set".to_owned(),
+    };
+    eprintln!(
+        "louiselm-capture: phones cannot turn on notifications; check {APP_CONFIG}: {reason}"
+    );
+    PushApps::default()
+}
+
 pub(super) async fn serve(paths: Paths) -> Result<(), CliError> {
     let features = Features::read()?;
     let credentials = features
         .push
         .then(|| required_environment("GOOGLE_APPLICATION_CREDENTIALS").map(PathBuf::from))
         .transpose()?;
-    let prepared = tokio::task::spawn_blocking(move || prepare(paths, features))
-        .await
-        .map_err(std::io::Error::other)??;
+    let sender = credentials.clone();
+    let prepared = tokio::task::spawn_blocking(move || {
+        let mut prepared = prepare(paths, features)?;
+        if let Some(sender) = sender
+            && let Some((receiver, network, identity)) = prepared.receiver.take()
+        {
+            let settings = env::var_os(APP_CONFIG).filter(|value| !value.is_empty());
+            let apps = push_apps(settings.map(PathBuf::from).as_deref(), &sender);
+            prepared.receiver = Some((receiver.with_push_apps(apps), network, identity));
+        }
+        Ok::<_, CliError>(prepared)
+    })
+    .await
+    .map_err(std::io::Error::other)??;
     serve_prepared(prepared, features, credentials).await
 }
 

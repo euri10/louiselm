@@ -1,5 +1,6 @@
 //! Bounded HTTP v1 FCM sender with fixed payload and in-memory OAuth tokens.
 
+mod apps;
 mod auth;
 #[cfg(test)]
 mod tests;
@@ -19,6 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::NotificationFailure;
+pub(crate) use apps::{PushApp, PushApps};
 use auth::{Credentials, TOKEN_URL};
 
 const RESPONSE_LIMIT: u64 = 16 * 1024;

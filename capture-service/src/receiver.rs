@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
+use crate::fcm::{PushApp, PushApps};
 use crate::hex::lower_hex;
 use crate::permissions::set_private_permissions;
 use crate::time::now_ms;
@@ -32,6 +33,7 @@ struct ReceiverState {
     pairing: Arc<PairingRegistry>,
     uploads: PathBuf,
     receiver_identity_sha256: String,
+    push_apps: Arc<PushApps>,
 }
 
 /// Authenticated HTTP boundary for pairing devices and ingesting recordings.
@@ -71,6 +73,7 @@ impl Receiver {
                 pairing,
                 uploads: uploads.as_ref().to_path_buf(),
                 receiver_identity_sha256: receiver_identity_sha256.to_ascii_lowercase(),
+                push_apps: Arc::default(),
             },
             notifications: false,
             phone_control: None,
@@ -81,6 +84,12 @@ impl Receiver {
     #[must_use]
     pub fn with_notifications(mut self) -> Self {
         self.notifications = true;
+        self
+    }
+
+    /// Let paired phones fetch the Firebase client settings of their own package.
+    pub(crate) fn with_push_apps(mut self, apps: PushApps) -> Self {
+        self.state.push_apps = Arc::new(apps);
         self
     }
 
@@ -100,6 +109,7 @@ impl Receiver {
             router
                 .route("/v1/attention/wake", post(wake_references))
                 .route("/v1/attention/installation", put(register_installation))
+                .route("/v1/attention/app/{package}", get(push_app))
         } else {
             router
         };
@@ -232,6 +242,20 @@ async fn register_installation(
         _ => ApiError::internal("notification registration is unavailable"),
     })?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn push_app(
+    State(state): State<ReceiverState>,
+    RoutePath(package): RoutePath<String>,
+    headers: HeaderMap,
+) -> Result<Json<PushApp>, ApiError> {
+    authenticate(&state, &headers).await?;
+    state
+        .push_apps
+        .get(&package)
+        .cloned()
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("push is not configured for this app"))
 }
 
 #[derive(Deserialize)]
@@ -458,6 +482,13 @@ impl ApiError {
     fn unauthorized(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
+            message: message.into(),
+        }
+    }
+
+    fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
             message: message.into(),
         }
     }

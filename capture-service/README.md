@@ -585,8 +585,15 @@ in the service's `capture.env` to an external Google **service-account JSON key
 file**, then restart the service. On Unix, the key file must be owner-only
 (`0600`); its parent directory should also be private. The sender uses that
 file's `project_id` and requires `cloudmessaging.messages.create` on the target
-project. See [Android notification setup](../android/README.md#attention-notifications)
-to configure the receiving app.
+project.
+
+Set `LOUISELM_FIREBASE_APP_CONFIG` to the `google-services.json` of the same
+Firebase project. A paired phone reads the settings of its own package with
+`GET /v1/attention/app/{package}`. The reply holds the project ID, sender ID,
+app ID and API key. It never holds the sender key. Without a valid file, phones
+cannot turn on notifications: the service log names the reason, the request
+gets 404, and everything else keeps working. Follow
+[Set up push notifications](../android/README.md#set-up-push-notifications).
 
 The adapter supports Google's standard `googleapis.com` service-account
 format, with the fixed OAuth endpoint `https://oauth2.googleapis.com/token`.
