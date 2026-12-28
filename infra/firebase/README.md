@@ -1067,7 +1067,7 @@ previously supported signers.
 
 Each output selects exactly its Android client and the corresponding managed
 API key. Firebase's raw SDK response can list both normal and QA keys for both
-clients; app/key binding alone does not guarantee which key Gradle packages.
+clients; app/key binding alone does not guarantee which key Capture sends.
 Do not replace these outputs with the raw SDK download or hand-edited JSON.
 
 After the reviewed apply, write the sensitive Firebase output directly to a
@@ -1084,6 +1084,8 @@ test ! -L google-services.json
 test "$(stat -c '%a' google-services.json)" = 600
 ```
 
+Set `LOUISELM_FIREBASE_APP_CONFIG` in the receiver's `capture.env` to this file.
+
 Install runtime sender credentials through the deployment secret manager or a
 workload identity. This composition never creates a private key, so a key
 cannot enter OpenTofu state accidentally.
@@ -1096,7 +1098,7 @@ APK signing certificate's 40 hexadecimal SHA-1 characters, without separators.
 For example, inspect the locally built APK with the installed Android SDK's
 `apksigner verify --print-certs android/app/build/outputs/apk/qa/app-qa.apk`.
 Use the signing certificate fingerprint, not the APK file hash; recheck the
-final Firebase-enabled APK before installing it.
+final APK before installing it.
 
 The optional input defaults to null: an unconfigured stack adds no QA resources.
 When supplied, it adds only the fixed `dev.louiselm.capture.qa` Firebase app and
@@ -1144,39 +1146,24 @@ Keep the saved plan and JSON private; report only sanitized action summaries
 and the hash. Obtain explicit approval before applying that exact artifact.
 After apply, verify a full no-change plan with the same inputs.
 
-Export only the QA output to the QA source set, not the normal app's output:
+Give the QA output only to the disposable QA receiver, not the normal app's
+output. No Android build contains Firebase settings:
 
 ```sh
 # From infra/firebase, after the approved apply and a no-change plan.
+# QA_CONFIG_DIR is the private configuration directory of the QA receiver.
 umask 077
-git check-ignore -q ../../android/app/src/qa/google-services.json
-test -d ../../android/app/src/qa
-test ! -L ../../android/app/src/qa
-test ! -e ../../android/app/src/qa/google-services.json
-test ! -L ../../android/app/src/qa/google-services.json
-tofu output -raw android_qa_firebase_config_json > ../../android/app/src/qa/google-services.json
-test "$(stat -c '%a' ../../android/app/src/qa/google-services.json)" = 600
+test -d "$QA_CONFIG_DIR"
+test ! -e "$QA_CONFIG_DIR/google-services.json"
+test ! -L "$QA_CONFIG_DIR/google-services.json"
+tofu output -raw android_qa_firebase_config_json > "$QA_CONFIG_DIR/google-services.json"
+test "$(stat -c '%a' "$QA_CONFIG_DIR/google-services.json")" = 600
 ```
 
-After the configured QA build, verify the **consumed APK key**, not only the
-package, signer and Firebase app ID. From the repository root, with
-`apkanalyzer` on PATH, compare without printing either key:
+Set `LOUISELM_FIREBASE_APP_CONFIG` of that receiver to this file. The service
+log reports a malformed file or another project than the sender key's.
 
-```sh
-set +x
-qa_config_key=$(jq -er '
-  select(.client | length == 1) | .client[0] |
-  select(.client_info.android_client_info.package_name == "dev.louiselm.capture.qa") |
-  select(.api_key | length == 1) | .api_key[0].current_key
-' android/app/src/qa/google-services.json) || exit 1
-qa_apk_key=$(apkanalyzer resources value --config default --name google_api_key \
-  --type string --package dev.louiselm.capture.qa \
-  android/app/build/outputs/apk/qa/app-qa.apk) || exit 1
-test "$qa_apk_key" = "$qa_config_key" || exit 1
-unset qa_apk_key qa_config_key
-```
-
-Follow the [Android QA build and pairing procedure](https://github.com/euri10/louiselm/blob/main/android/README.md#attention-notifications-explicit-opt-in)
+Follow the [Android QA build and pairing procedure](https://github.com/euri10/louiselm/blob/main/android/README.md#set-up-push-notifications)
 using the separate QA app and disposable private receiver. The current
 capture-service sender requires an external mode-0600 **service-account JSON
 key**; operator ADC or the Hosting WIF identity cannot configure it. Locate an

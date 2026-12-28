@@ -130,7 +130,7 @@ explains each one, what it gives you and how to remove it.
 - **Android** for answers and voice notes.
   [Set up the service](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#send-from-a-personal-desktop),
   then [install the app](https://github.com/euri10/louiselm/blob/main/android/README.md#install-a-release).
-  Push notifications need [your own build](https://github.com/euri10/louiselm/blob/main/android/README.md#attention-notifications).
+  Push notifications need [your own Firebase project](https://github.com/euri10/louiselm/blob/main/android/README.md#set-up-push-notifications).
 
 ## More
 

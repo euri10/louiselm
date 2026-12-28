@@ -200,7 +200,6 @@ async fn reviewed_voice_reaches_only_the_selected_native_session() {
             .args([
                 "--no-daemon",
                 "--max-workers=1",
-                "-PlouiselmFirebase=false",
                 "--offline",
                 "testDebugUnitTest",
                 "--rerun",

@@ -356,8 +356,9 @@ a `.sha256` file. Three jobs make it:
    `android/release-certificate.sha256` and publishes.
 
 A missing key or a different certificate stops the release. It never uses a
-debug signature. The published app is built without Firebase, so it has no
-push notifications.
+debug signature. The app contains no Firebase settings. The paired laptop
+sends them, see
+[Set up push notifications](https://github.com/euri10/louiselm/blob/main/android/README.md#set-up-push-notifications).
 
 ### Set up signing once
 

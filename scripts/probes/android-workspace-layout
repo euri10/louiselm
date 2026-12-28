@@ -74,7 +74,7 @@ sed -e '/^        PhoneScreenFixture.reset()$/a\        seedLockedWorkspace()' \
     }
 KOTLIN
 mv "$scratch/probe.kt" "$fixture"
-./gradlew --offline -PlouiselmFirebase=false :app:testDebugUnitTest \
+./gradlew --offline :app:testDebugUnitTest \
     --tests 'dev.louiselm.capture.PhoneControlActivityTest.recordTwoSessionWorkspace*'
 python3 - <<'PY'
 import xml.etree.ElementTree as ET

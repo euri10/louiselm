@@ -248,8 +248,8 @@ work in progress: report it, do not fix it.
 All manifests enforce the strict [Rust policy](agent-rust.md). New Rust packages
 must configure the same lints and CI gates from their first implementation.
 
-Follow `android/AGENTS.md` for local checks. CI disables Firebase with
-`-PlouiselmFirebase=false`. Android unit tests run `test` with two forks
+Follow `android/AGENTS.md` for local checks. No build needs Firebase
+settings. Android unit tests run `test` with two forks
 in the CI init script. Local builds keep Gradle's single fork. Android lint
 and build runs `lint lintQa assembleDebug assembleQa`, checks the QA
 application ID and alone saves dependency and verified Robolectric downloads.

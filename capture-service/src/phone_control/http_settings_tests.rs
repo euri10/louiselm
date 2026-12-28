@@ -169,7 +169,7 @@ async fn pinned_android_displays_acknowledged_session_settings() {
     let android = project.join("android");
     let status = tokio::task::spawn_blocking(move || {
         let result = Command::new(android.join("gradlew")).current_dir(&android)
-            .args(["--no-daemon", "--max-workers=1", "-PlouiselmFirebase=false",
+            .args(["--no-daemon", "--max-workers=1",
                 "testDebugUnitTest", "--rerun", "--tests", "dev.louiselm.capture.PhoneSettingsEndToEndTest"])
             .env("LOUISELM_E2E_URL", format!("https://localhost:{}", address.port()))
             .env("LOUISELM_E2E_RECEIVER", tls.public_key_sha256())

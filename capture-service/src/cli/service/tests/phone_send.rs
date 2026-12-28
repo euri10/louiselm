@@ -517,7 +517,6 @@ impl Phone {
             .args([
                 "--no-daemon",
                 "--max-workers=1",
-                "-PlouiselmFirebase=false",
                 "testDebugUnitTest",
                 "--rerun",
                 "--tests",

@@ -383,7 +383,7 @@ jobs:
               }
           }
           EOF
-          ./gradlew --no-daemon -PlouiselmFirebase=false --init-script "$RUNNER_TEMP/robolectric.gradle" \
+          ./gradlew --no-daemon --init-script "$RUNNER_TEMP/robolectric.gradle" \
             test
 
       - name: Lint, assemble and check the QA application ID
@@ -396,7 +396,7 @@ jobs:
           if [ "$CACHE_HIT" != true ]; then
             set -- "$@" testDebugUnitTest --tests dev.louiselm.capture.ProtocolTest
           fi
-          ./gradlew --no-daemon -PlouiselmFirebase=false "$@"
+          ./gradlew --no-daemon "$@"
           test "$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id \
             app/build/outputs/apk/qa/app-qa.apk)" = "dev.louiselm.capture.qa"
           # Check the final app and sign it with a throwaway key.
@@ -407,7 +407,7 @@ jobs:
         run: |
           # Repeated isolated gates must retain distinct caches and reports.
           for run in 1 2; do
-            ./gradle-gate --no-daemon -PlouiselmFirebase=false \
+            ./gradle-gate --no-daemon \
               :app:testDebugUnitTest --tests dev.louiselm.capture.ProtocolTest
           done
           set -- .gate-runs/run.*
@@ -491,7 +491,7 @@ jobs:
 
           (
             cd android
-            ./gradlew --no-daemon -PlouiselmFirebase=false testDebugUnitTest \
+            ./gradlew --no-daemon testDebugUnitTest \
               --tests dev.louiselm.capture.ProtocolTest
             grep -E 'tests="[1-9][0-9]*" skipped="0" failures="0" errors="0"' \
               app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.ProtocolTest.xml
@@ -508,7 +508,7 @@ jobs:
           }
           EOF
             # Exercise the same SDK without a receiver before starting integration.
-            ./gradlew --no-daemon -PlouiselmFirebase=false testDebugUnitTest \
+            ./gradlew --no-daemon testDebugUnitTest \
               --tests dev.louiselm.capture.PhoneControlDiscoveryReplyTest
             grep -E 'tests="[1-9][0-9]*" skipped="0" failures="0" errors="0"' \
               app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.PhoneControlDiscoveryReplyTest.xml

@@ -90,7 +90,7 @@
     <string name="setup_alerts_wait_note">Keep Tailscale connected so this phone can reach your laptop.</string>
     <string name="setup_alerts_laptop">Set up your laptop first</string>
     <string name="setup_alerts_laptop_note">Your laptop has no notification settings, or its Capture service needs an update.</string>
-    <string name="setup_alerts_laptop_help">The Android guide on GitHub explains it under “Attention notifications”. Then try again.</string>
+    <string name="setup_alerts_laptop_help">The Android guide on GitHub explains it under “Set up push notifications”.</string>
     <string name="setup_alerts_blocked">Blocked by Android</string>
     <string name="setup_alerts_blocked_note">Allow LouiseLM notifications in Android settings.</string>
     <string name="setup_alerts_settings">Open notification settings</string>

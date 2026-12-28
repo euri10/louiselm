@@ -570,7 +570,7 @@ async fn pinned_android_recording_reaches_authorized_receiver_and_editable_draft
     let android = project.join("android");
     let status = tokio::task::spawn_blocking(move || {
         let status = Command::new(android.join("gradlew")).current_dir(&android)
-            .args(["--no-daemon", "--max-workers=1", "-PlouiselmFirebase=false", "--offline", "testDebugUnitTest", "--rerun",
+            .args(["--no-daemon", "--max-workers=1", "--offline", "testDebugUnitTest", "--rerun",
                 "--tests", "dev.louiselm.capture.PhoneVoiceJobEndToEndTest"])
             .env("LOUISELM_E2E_URL", format!("https://localhost:{}", address.port()))
             .env("LOUISELM_E2E_RECEIVER", tls.public_key_sha256()).env("LOUISELM_E2E_CREDENTIAL", phone.credential)

@@ -62,7 +62,7 @@ env -i PATH="$PATH" LANG=C.UTF-8 TZ=UTC HOME="$work/home" \
     GRADLE_USER_HOME="$gradle_home" ANDROID_JARS="$work/jars" \
     JAVA_TOOL_OPTIONS="-Duser.home=$work/home -XX:ActiveProcessorCount=4" \
     flock "$lock" ./gradle-gate --offline --build-cache --no-daemon --max-workers=4 \
-        -Pkotlin.compiler.execution.strategy=in-process -PlouiselmFirebase=false \
+        -Pkotlin.compiler.execution.strategy=in-process \
         --init-script "$work/phone.gradle" -PlouiselmShowcase="$work" \
         :app:testDebugUnitTest --tests dev.louiselm.capture.PhoneShowcaseTest."$test"
 for name in "${names[@]}"; do

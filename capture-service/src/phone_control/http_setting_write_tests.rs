@@ -200,7 +200,6 @@ async fn android_session_write(close: bool) {
             .args([
                 "--no-daemon",
                 "--max-workers=1",
-                "-PlouiselmFirebase=false",
                 "testDebugUnitTest",
                 "--rerun",
                 "--tests",

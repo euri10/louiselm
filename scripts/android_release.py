@@ -123,7 +123,7 @@ def package(apk, output, sha, version, min_sdk, expected):
     if target != Path(apk):
         target.write_bytes(Path(apk).read_bytes())
     record = dict(component="android", version=version, version_code=version_code(version), package=PACKAGE,
-                  source_commit=sha, min_sdk=min_sdk, certificate_sha256=expected, firebase=False,
+                  source_commit=sha, min_sdk=min_sdk, certificate_sha256=expected,
                   apk_sha256=hashlib.sha256(target.read_bytes()).hexdigest())
     metadata = Path(output) / (name + ".json")
     metadata.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n")

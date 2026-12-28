@@ -269,7 +269,7 @@ jobs:
         id: build
         run: |
           set -euo pipefail
-          (cd android && ./gradlew --no-daemon -PlouiselmFirebase=false :app:assembleRelease)
+          (cd android && ./gradlew --no-daemon :app:assembleRelease)
           apk=android/app/build/outputs/apk/release/app-release-unsigned.apk
           python3 scripts/android_release.py --check "$apk"
           echo "sha256=$(sha256sum "$apk" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

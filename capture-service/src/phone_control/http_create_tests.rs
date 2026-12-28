@@ -269,7 +269,7 @@ async fn android_creation_and_replay_survive_controller_replacement() {
     let android = source.join("android");
     let status = tokio::task::spawn_blocking(move || {
         let status = Command::new(android.join("gradlew")).current_dir(&android)
-            .args(["--no-daemon", "--max-workers=1", "-PlouiselmFirebase=false",
+            .args(["--no-daemon", "--max-workers=1",
                 "testDebugUnitTest", "--rerun", "--tests", "dev.louiselm.capture.PhoneCreateEndToEndTest"])
             .env("LOUISELM_E2E_URL", format!("https://localhost:{}", address.port()))
             .env("LOUISELM_E2E_RECEIVER", tls.public_key_sha256())
