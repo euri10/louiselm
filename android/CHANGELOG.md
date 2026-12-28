@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.1](https://github.com/euri10/louiselm/compare/android-v0.2.0...android-v0.2.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **phone:** explain how to unlock the read key after screen unlock ([f4b0e84](https://github.com/euri10/louiselm/commit/f4b0e843c09e5f7f378b8fc30d1c47b7b233a355))
+* **phone:** mark shortened tools and explain history gaps once ([0c85525](https://github.com/euri10/louiselm/commit/0c85525a0f8d82ffa4a9049517c84d3238086c86))
+* **phone:** retry lost read receipts while the answer stays visible ([4106df9](https://github.com/euri10/louiselm/commit/4106df93cbfb0d44f2865b049ad158345c44bb2a))
+
 ## [0.2.0](https://github.com/euri10/louiselm/compare/android-v0.1.0...android-v0.2.0) (2026-12-28)
 
 
