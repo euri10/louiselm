@@ -81,12 +81,7 @@ class AttentionNotificationTest {
             registered("malformed")
             assertTrue(queued().isEmpty())
             registered(fid)
-            val work = queued()
-            if (BuildConfig.FIREBASE_ENABLED) {
-                assertEquals(1, work.size)
-            } else {
-                assertTrue(work.isEmpty())
-            }
+            assertEquals(1, queued().size)
         } finally {
             callbacks.shutdownNow()
             controller.destroy()

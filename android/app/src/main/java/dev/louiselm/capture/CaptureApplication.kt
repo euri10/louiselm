@@ -9,6 +9,11 @@ class CaptureApplication : Application() {
     internal val phoneAct = PhoneActState()
     private val activeDrafts = mutableSetOf<String>()
 
+    override fun onCreate() {
+        super.onCreate()
+        startSavedFirebase(this)
+    }
+
     /**
      * Reserve editor IDs across the gap between retaining a copy, reserving its action
      * and separating or rolling it back. A competing removal fails without waiting.

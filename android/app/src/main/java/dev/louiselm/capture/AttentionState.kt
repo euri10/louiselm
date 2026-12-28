@@ -48,7 +48,7 @@ internal class AttentionState(
         owner()
         // Revocation requires repairing the pairing, not repeatedly enabling the old credential.
         if (preferences.getBoolean("blocked", false)) return false
-        persist(preferences.edit().putBoolean("enabled", true))
+        persist(preferences.edit().putBoolean("enabled", true).remove("unconfigured"))
         true
     }
 
@@ -66,7 +66,17 @@ internal class AttentionState(
         owner() == expected && !preferences.getBoolean("installation_prepared", false)
     }
 
-    fun registered(expected: String): Boolean = update(expected) { putBoolean("installation_registered", true) }
+    fun registered(expected: String): Boolean = update(expected) {
+        putBoolean("installation_registered", true).remove("unconfigured")
+    }
+
+    /** The laptop has no push settings, so this phone cannot be registered now. */
+    fun unconfigured(expected: String): Boolean = update(expected) {
+        putBoolean("unconfigured", true).remove("installation_registered")
+    }
+    fun isUnconfigured(expected: String): Boolean = synchronized(preferences) {
+        owner() == expected && preferences.getBoolean("unconfigured", false)
+    }
     fun readyOwner(): String? = synchronized(preferences) {
         owner()?.takeIf { preferences.getBoolean("installation_registered", false) }
     }

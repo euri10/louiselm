@@ -309,6 +309,33 @@ internal object PinnedHttps {
         }
     }
 
+    /** Ask the laptop for its operator's Firebase client settings for this exact app package. */
+    fun firebaseSettings(config: PairingConfig, packageName: String): FirebaseReply = try {
+        val connection = connection("${config.receiverUrl}/v1/attention/app/$packageName", config.receiverIdentitySha256).apply {
+            requestMethod = "GET"
+            readTimeout = CONNECT_TIMEOUT_MS
+            setRequestProperty("Authorization", "Bearer ${config.credential}")
+        }
+        try {
+            when (val status = connection.responseCode) {
+                200 -> FirebaseReply.Settings(FirebaseSettings.parse(readBounded(connection)))
+                404 -> FirebaseReply.Missing
+                408, 429, in 500..599 -> FirebaseReply.Failed(UploadAttempt.Retry("receiver is temporarily unavailable ($status)"))
+                else -> FirebaseReply.Failed(UploadAttempt.OperatorAction("receiver refused notification settings ($status)"))
+            }
+        } finally {
+            connection.disconnect()
+        }
+    } catch (error: IOException) {
+        FirebaseReply.Failed(uploadFailure(error))
+    } catch (_: SecurityException) {
+        FirebaseReply.Failed(UploadAttempt.OperatorAction("receiver security configuration is invalid"))
+    } catch (_: JSONException) {
+        FirebaseReply.Failed(UploadAttempt.OperatorAction("receiver notification settings are invalid"))
+    } catch (_: IllegalArgumentException) {
+        FirebaseReply.Failed(UploadAttempt.OperatorAction("receiver notification settings are invalid"))
+    }
+
     /** Register only through the paired receiver; the FID never carries Session content. */
     fun registerAttentionInstallation(config: PairingConfig, fid: String): UploadAttempt = try {
         val body = attentionInstallationBody(fid)

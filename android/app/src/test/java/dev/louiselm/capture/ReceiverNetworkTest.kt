@@ -56,10 +56,10 @@ class ReceiverNetworkTest {
 }
 
 @SuppressLint("RestrictedApi") // Construct real Worker parameters without a scheduler or receiver.
-internal fun uploadParameters(): WorkerParameters {
+internal fun uploadParameters(input: Data = Data.EMPTY, attempts: Int = 0): WorkerParameters {
     val executor = Executor { it.run() }
     return WorkerParameters(
-        UUID.randomUUID(), Data.EMPTY, emptyList(), WorkerParameters.RuntimeExtras(), 0, 0,
+        UUID.randomUUID(), input, emptyList(), WorkerParameters.RuntimeExtras(), attempts, 0,
         executor, EmptyCoroutineContext, WorkManagerTaskExecutor(executor),
         Configuration.Builder().build().workerFactory,
         { _, _, _ -> throw AssertionError("Upload worker must not publish progress") },

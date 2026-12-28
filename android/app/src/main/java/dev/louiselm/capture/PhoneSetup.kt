@@ -170,6 +170,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
                 PhoneAlerts.ON -> R.string.setup_on
                 PhoneAlerts.STARTING -> R.string.setup_alerts_wait
                 PhoneAlerts.BLOCKED -> R.string.setup_alerts_blocked
+                PhoneAlerts.UNCONFIGURED -> R.string.setup_alerts_laptop
                 PhoneAlerts.OFF -> R.string.setup_off
             }),
             phone to text(when {
@@ -236,7 +237,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
                     text(R.string.setup_app_settings) -> R.drawable.ic_settings
                     text(R.string.setup_continue) -> if (access) R.drawable.ic_session_key else null
                     text(R.string.setup_retry), text(R.string.setup_again) -> R.drawable.ic_refresh
-                    text(R.string.setup_back), text(R.string.setup_back_settings), text(R.string.setup_return),
+                    text(R.string.setup_back), text(R.string.setup_return),
                     text(R.string.setup_review), text(R.string.setup_back_pair) -> R.drawable.ic_back
                     else -> null
                 }
@@ -359,11 +360,6 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
 
     private fun notifications() {
         reset(R.string.setup_notify)
-        if (!capture.alertsAvailable) {
-            hero(R.drawable.ic_setup_mail, R.string.setup_unavailable, R.string.setup_no_alerts)
-            action(text(R.string.setup_back_settings), true) { settings() }
-            return
-        }
         when (capture.alerts) {
             PhoneAlerts.ON -> {
                 hero(R.drawable.ic_setup_mail, R.string.setup_alerts_on, R.string.setup_alerts_on_note,
@@ -372,6 +368,11 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
             }
             PhoneAlerts.STARTING -> {
                 hero(R.drawable.ic_setup_mail, R.string.setup_alerts_wait, R.string.setup_alerts_wait_note)
+                action(text(R.string.setup_retry), true) { capture.enableNotifications() }
+            }
+            PhoneAlerts.UNCONFIGURED -> {
+                hero(R.drawable.ic_setup_mail, R.string.setup_alerts_laptop, R.string.setup_alerts_laptop_note,
+                    hint = text(R.string.setup_alerts_laptop_help))
                 action(text(R.string.setup_retry), true) { capture.enableNotifications() }
             }
             PhoneAlerts.BLOCKED -> {

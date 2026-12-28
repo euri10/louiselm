@@ -29,7 +29,7 @@ private data class PairingPlan(
 )
 
 /** What Settings may claim about alerts. ON needs registration and Android's consent. */
-internal enum class PhoneAlerts { OFF, STARTING, ON, BLOCKED }
+internal enum class PhoneAlerts { OFF, STARTING, ON, BLOCKED, UNCONFIGURED }
 
 /** Exported launcher. Only the private Activity accepts a notification reference. */
 class MainActivity : PhoneControlActivity()
@@ -107,7 +107,6 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
         private set
     var address: String? = null
         private set
-    var alertsAvailable = BuildConfig.FIREBASE_ENABLED // Tests also cover the configured pages.
     var alerts = PhoneAlerts.OFF
         private set
     private var alertsRefused = false
@@ -423,12 +422,13 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
         val damaged: Set<String>)
 
     private fun refreshAlerts() {
-        if (!alertsAvailable) return
         worker.execute {
             val state = AttentionState(app)
             val current = try {
+                val owner = state.owner()
                 when {
-                    state.owner() == null -> PhoneAlerts.OFF
+                    owner == null -> PhoneAlerts.OFF
+                    state.isUnconfigured(owner) -> PhoneAlerts.UNCONFIGURED
                     !attentionAllowed(app) -> PhoneAlerts.BLOCKED
                     state.readyOwner() == null -> PhoneAlerts.STARTING
                     else -> PhoneAlerts.ON
@@ -511,10 +511,6 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
             ?: activity.getString(R.string.never_status)
 
     fun enableNotifications() {
-        if (!alertsAvailable) {
-            showNotificationStatus(R.string.attention_not_configured)
-            return
-        }
         if (Build.VERSION.SDK_INT >= 33 &&
             activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {

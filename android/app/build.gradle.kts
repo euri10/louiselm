@@ -2,12 +2,6 @@ plugins {
     id("com.android.application")
 }
 
-// A configured build still requires the user's in-app notification opt-in.
-val firebaseChoice = providers.gradleProperty("louiselmFirebase").orElse("true").get()
-require(firebaseChoice in setOf("true", "false")) { "louiselmFirebase must be true or false" }
-val firebaseEnabled = firebaseChoice == "true"
-if (firebaseEnabled) apply(plugin = "com.google.gms.google-services")
-
 // Release Please writes this file. Each number has room for 1000 values, so a
 // later version always gets a higher code. 0.0.0 is an unreleased checkout.
 val appVersion = providers.fileContents(rootProject.layout.projectDirectory.file("VERSION")).asText.get().trim()
@@ -25,7 +19,6 @@ android {
         targetSdk = 37
         versionCode = appVersionCode
         versionName = appVersion
-        buildConfigField("boolean", "FIREBASE_ENABLED", firebaseEnabled.toString())
     }
 
     buildFeatures { buildConfig = true }

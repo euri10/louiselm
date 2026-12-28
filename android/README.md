@@ -47,9 +47,11 @@ To check the file on a computer first, download all three files and run
 
 A release cannot replace an app you built yourself, because the signatures
 differ. Uninstalling the old app deletes its recordings and pairing, so upload
-your recordings first. Then install the release and pair again. Releases have
-no push notifications. For those, [build the app](#attention-notifications)
-with your own Firebase project.
+your recordings first. Then install the release and pair again.
+
+Push notifications need app 0.2.0, Capture 0.3.0 and
+[your own free Firebase project](#set-up-push-notifications). You do not need
+to build the app for them. App 0.1.0 has no push notifications.
 
 If the app says **Update needed**, update the part it names. Your recordings
 stay on the phone until they can be sent.
@@ -64,23 +66,22 @@ and Platform Tools. Gradle finds the SDK through `ANDROID_HOME` or an ignored
 sdk.dir=/absolute/path/to/Android/Sdk
 ```
 
-From `android/` in a full checkout, run the tests and build without push
-notifications. You need no device or private Firebase files for this step.
+From `android/` in a full checkout, run the tests and build. You need no
+device or Firebase files.
 
 ```sh
-./gradlew -PlouiselmFirebase=false test lint assembleDebug
+./gradlew test lint assembleDebug
 ```
 
 The APK is at `app/build/outputs/apk/debug/app-debug.apk`. To install it,
-connect an Android 11 (API 30) or newer device and keep the same flag.
+connect an Android 11 (API 30) or newer device.
 
 ```sh
-./gradlew -PlouiselmFirebase=false installDebug
+./gradlew installDebug
 ```
 
-For push notifications, follow [Attention notifications](#attention-notifications)
-first. After you supply `app/src/debug/google-services.json`, omit the flag
-to build and install the debug app with Firebase enabled by default.
+The build contains no Firebase settings. The app gets them from your laptop,
+see [Set up push notifications](#set-up-push-notifications).
 
 You can record offline. Pair with a receiver to upload recordings and opt in
 to notifications. Building, installing and pairing the app
@@ -95,7 +96,7 @@ Android Keystore identity. Debug and release package IDs remain unchanged.
 No second Android user or Google account is required.
 
 ```sh
-./gradlew -PlouiselmFirebase=false test lint lintQa assembleDebug assembleQa
+./gradlew test lint lintQa assembleDebug assembleQa
 # Verify this exact APK before installing; never substitute app-debug.apk.
 apkanalyzer manifest application-id app/build/outputs/apk/qa/app-qa.apk
 adb -s DEVICE_SERIAL install --user 0 app/build/outputs/apk/qa/app-qa.apk
@@ -121,7 +122,7 @@ for API 37 support; its SharedSecrets module export applies only to JVM tests.
 Run just that regression with:
 
 ```sh
-./gradlew -PlouiselmFirebase=false :app:testDebugUnitTest --tests dev.louiselm.capture.MainActivityTest
+./gradlew :app:testDebugUnitTest --tests dev.louiselm.capture.MainActivityTest
 ```
 
 Kotlin warnings and Android Lint warnings/errors fail the build. Narrow exceptions
@@ -817,40 +818,67 @@ still accepts uploads. Old dismissal and recorded-answer requests fail as
 unsupported and change nothing. Builds that already open directly on
 Sessions and use private wakes do not need a new pairing for this change.
 
-The default Android build includes Firebase notification support. Provision the
-Firebase Android client through `infra/firebase` and place its generated
-`android_firebase_config_json` output in the ignored
-`app/src/debug/google-services.json` for the normal app. The build fails with
-an actionable missing-configuration error if that file is absent. Sessions
-and recording remain usable without push.
+### Set up push notifications
 
-To build without Firebase configuration, opt out with
-`-PlouiselmFirebase=false`. CI uses this opt-out because Firebase configuration
-is private. For QA, supply
-`android_qa_sha1_fingerprint` in OpenTofu and use the separate sensitive
-`android_qa_firebase_config_json` output at `app/src/qa/google-services.json`.
-Follow the [reviewed QA provisioning procedure](https://github.com/euri10/louiselm/blob/main/infra/firebase/README.md#side-by-side-android-notification-qa);
-do not replace the normal app registration. Never commit or print either output.
-The QA client must use **dev.louiselm.capture.qa** and its signing fingerprint;
-a production-package client cannot configure the QA APK.
+A push goes from your laptop through Google Firebase to your phone. You use
+your own Firebase project, so nobody else can send to your phone. It is free
+and needs no payment card. Alerts never contain Session text.
 
-```sh
-# Run from android/, after supplying the configuration for this variant.
-./gradlew -PlouiselmFirebase=true :app:assembleQa
-```
+You need app 0.2.0, Capture 0.3.0 and a phone with Google Play services.
 
-The build fails if the requested Firebase client configuration is missing or
-does not match the package. Keep the ordinary no-configuration gate above in CI.
-Install only after checking the package ID and preserving existing data as
-described under side-by-side QA. A device with Google Play services and internet
-access is required for FCM; Tailscale/private receiver access is separately
-required to register and resolve notification taps.
+1. In the [Firebase console](https://console.firebase.google.com), create a
+   project. You can turn Google Analytics off.
+2. Add an Android app with the package name `dev.louiselm.capture`. Download
+   `google-services.json` and skip the other steps on that page.
+3. Open the same project in the
+   [Google Cloud console](https://console.cloud.google.com/iam-admin/serviceaccounts).
+   Create a service account with the role **Firebase Cloud Messaging API
+   Admin**. Create a JSON key for it.
+4. Put both files on your laptop, outside any Git checkout. Protect the key:
+
+   ```sh
+   chmod 600 ~/.config/louiselm/firebase-sender.json
+   ```
+
+5. Add this to `~/.config/louiselm/capture.env` with full paths:
+
+   ```sh
+   LOUISELM_ATTENTION_ENABLED=true
+   LOUISELM_PUSH_ENABLED=true
+   GOOGLE_APPLICATION_CREDENTIALS=/home/you/.config/louiselm/firebase-sender.json
+   LOUISELM_FIREBASE_APP_CONFIG=/home/you/.config/louiselm/google-services.json
+   ```
+
+6. Restart the service: `systemctl --user restart louiselm-capture.service`.
+   If something is wrong with the files, its log says which one to check.
+7. On the phone, open **Settings → Notifications** and tap **Enable
+   notifications**.
+
+The sender key can send to your phones. Never share it. It stays on the laptop.
+The phone receives only the values from `google-services.json`, which Google
+[does not treat as secret](https://firebase.google.com/docs/projects/api-keys).
+
+If the app says **Set up your laptop first**, the laptop has no usable settings
+or runs an older Capture. Fix it and tap **Try again**.
+
+If you limit the Firebase API key to certain Android apps, allow the package
+`dev.louiselm.capture` with the SHA-1 of the published signing certificate,
+`DF:26:A4:90:73:E7:14:4D:1A:64:A6:CF:FA:68:17:3E:84:3C:45:A1`. An app you built yourself has
+another certificate.
+
+The QA app `dev.louiselm.capture.qa` needs its own Android app in the project.
+One `google-services.json` can hold both. Follow the [reviewed QA provisioning
+procedure](https://github.com/euri10/louiselm/blob/main/infra/firebase/README.md#side-by-side-android-notification-qa)
+for the maintainer's project.
+
+### How it works
 
 1. Pair the app to the private receiver, with its notification endpoints enabled.
 2. Tap **Enable notifications**, allow Android notification permission (API 33+),
    and allow Nearby devices access when required (API 37+).
-3. Keep Tailscale connected while registration reaches the receiver. The receiver
-   also needs its configured FCM sender credential; the APK contains no sender key.
+3. Keep Tailscale connected while registration reaches the receiver. The app asks
+   it for the Firebase settings of its own package, starts Firebase with them
+   and saves them, so Android can later start the app for a message.
    Settings then says **Notifications are on**. Use **Open notification settings**
    to change the sound or turn them off. If Android blocks them, Settings says so.
 4. Trigger a real eligible Attention transition, then background the app. Expect
@@ -859,7 +887,9 @@ required to register and resolve notification taps.
    access to that project and Agent. Reading never authorizes acting.
 
 Firebase auto-registration is initially off. Only a successful in-app opt-in and
-paired installation registration enable SDK background maintenance. A registration refresh updates
+paired installation registration enable SDK background maintenance. When the
+laptop moves to another Firebase project, the app first leaves the old one. If
+that project no longer answers, it moves on after five tries. A registration refresh updates
 that paired device via authenticated `PUT /v1/attention/installation` with `{"fid":"..."}`; pairing changes
 unregister messaging, delete the old Firebase Installation ID (FID), and invalidate old wake references. WorkManager performs
 network-constrained registration and wake retries with backoff. It fetches

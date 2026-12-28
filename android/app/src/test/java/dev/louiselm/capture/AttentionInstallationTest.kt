@@ -6,6 +6,7 @@ import com.google.android.gms.tasks.Tasks
 import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -31,12 +32,23 @@ class AttentionInstallationTest {
     fun resetSdkFixtures() {
         MessagingRegistrationShadow.reset()
         InstallationShadow.reset()
+        useFirebaseSettings(context, firebaseFixture())
     }
 
-    private fun prepare(reset: Boolean, callback: String? = null): String {
+    @After
+    fun stopFirebase() { activeFirebase(context)?.delete() }
+
+    private val context get() = RuntimeEnvironment.getApplication()
+
+    private fun prepare(
+        reset: Boolean,
+        callback: String? = null,
+        settings: FirebaseSettings = firebaseFixture(),
+        lastTry: Boolean = false,
+    ): String {
         val executor = Executors.newSingleThreadExecutor()
         try {
-            return executor.submit<String> { currentReceiverInstallation(reset, callback) }.get()
+            return executor.submit<String> { currentReceiverInstallation(context, settings, reset, callback, lastTry) }.get()
         } finally {
             executor.shutdownNow()
         }
@@ -72,6 +84,39 @@ class AttentionInstallationTest {
     }
 
     @Test
+    fun firstRegistrationHasNoOldIdentityToRemove() {
+        checkNotNull(activeFirebase(context)).delete()
+        prepare(true)
+        assertEquals(listOf("id", "register", "id"), InstallationShadow.calls)
+        assertEquals("fixture-project", activeFirebase(context)?.options?.projectId)
+    }
+
+    @Test
+    fun changedProjectLeavesTheOldOneFirstAndSurvivesAnInterruptedMove() {
+        val next = firebaseFixture("other-project")
+        MessagingRegistrationShadow.failUnregister = true
+        assertThrows(ExecutionException::class.java) { prepare(false, InstallationShadow.OLD_FID, next) }
+        // Still the old project, so a retry in a new process removes it again.
+        assertEquals(firebaseFixture(), savedFirebaseSettings(context))
+        assertEquals("fixture-project", activeFirebase(context)?.options?.projectId)
+        InstallationShadow.calls.clear()
+        MessagingRegistrationShadow.failUnregister = false
+        assertEquals(InstallationShadow.NEW_FID, prepare(false, InstallationShadow.NEW_FID, next))
+        assertEquals(listOf("auto:false", "unregister", "delete", "id", "register", "id"), InstallationShadow.calls)
+        assertEquals(next, savedFirebaseSettings(context))
+        assertEquals("other-project", activeFirebase(context)?.options?.projectId)
+    }
+
+    @Test
+    fun deletedOldProjectCannotBlockTheNewOneForeverButAPairingChangeStillWaits() {
+        MessagingRegistrationShadow.failUnregister = true
+        assertThrows(ExecutionException::class.java) { prepare(true, lastTry = true) }
+        val next = firebaseFixture("other-project")
+        prepare(true, settings = next, lastTry = true)
+        assertEquals(next, savedFirebaseSettings(context))
+    }
+
+    @Test
     fun wireBodyIsExactlyFidAndManifestEnablesInstallationModeWithoutStartupRegistration() {
         val json = JSONObject(String(attentionInstallationBody(InstallationShadow.OLD_FID), Charsets.UTF_8))
         assertEquals(setOf("fid"), json.keys().asSequence().toSet())
@@ -86,7 +131,7 @@ class AttentionInstallationTest {
     }
 }
 
-/** Test-only SDK boundary: no Firebase app, credentials or network are initialized. */
+/** Test-only SDK boundary: no registration reaches Google and no network is used. */
 @Implements(FirebaseMessaging::class)
 class MessagingRegistrationShadow {
     @Implementation

@@ -676,13 +676,8 @@ class MainActivityTest {
     fun notificationConfigurationAndPermissionNeverPreventRecording() {
         settings()
         button(R.string.setup_notify).performClick()
-        if (BuildConfig.FIREBASE_ENABLED) button(R.string.attention_enable).performClick()
-        if (!BuildConfig.FIREBASE_ENABLED) {
-            assertFalse(activity.capture.notificationButton.isShown)
-            assertEquals(null, shadowOf(activity).lastRequestedPermission)
-            assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
-                .any { it.isShown && it.text.toString() == activity.getString(R.string.setup_no_alerts) })
-        } else if (android.os.Build.VERSION.SDK_INT >= 33) {
+        button(R.string.attention_enable).performClick()
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
             val request = shadowOf(activity).lastRequestedPermission
             assertEquals(listOf(Manifest.permission.POST_NOTIFICATIONS), request.requestedPermissions.toList())
             activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(-1))
@@ -701,7 +696,6 @@ class MainActivityTest {
     @Config(sdk = [34], shadows = [UpdatePairingKey::class], instrumentedPackages = ["dev.louiselm.capture"])
     fun notificationPageFollowsRegistrationAndAndroidSettings() {
         pairedHome()
-        activity.capture.alertsAvailable = true
         val application = shadowOf(RuntimeEnvironment.getApplication())
         val state = AttentionState(activity)
         fun open(page: String, action: Int) {
@@ -726,6 +720,11 @@ class MainActivityTest {
         assertEquals(activity.packageName, opened.getStringExtra(android.provider.Settings.EXTRA_APP_PACKAGE))
         application.grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         open("Get notifications", R.string.attention_enable)
+        assertTrue(state.enable())
+        open("Turning on notifications", R.string.setup_retry)
+        // The laptop answered that it has no push settings. Trying again asks it again.
+        assertTrue(state.unconfigured(checkNotNull(state.owner())))
+        open("Set up your laptop first", R.string.setup_retry)
         assertTrue(state.enable())
         open("Turning on notifications", R.string.setup_retry)
         assertTrue(state.registered(checkNotNull(state.owner())))
