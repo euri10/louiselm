@@ -30,11 +30,13 @@ T["a late phone read follows the desktop permission responder"] = function()
         "--headless",
         "--noplugin",
         "-u",
-        root .. "/tests/mock/init.lua",
+        "NONE",
+        "-c",
+        "lua vim.opt.rtp:prepend(vim.env.LOUISELM_TEST_PROJECT)",
         "-c",
         "lua require('louiselm.dev.mock_agent').run()",
       },
-      env = { LOUISELM_MOCK_MODE = "permission" },
+      env = { LOUISELM_MOCK_MODE = "permission", LOUISELM_TEST_PROJECT = root },
     },
   }, nil, { usage_directory = directory }))
   local controller = Controller.new({ service = { root .. "/tests/fixtures/phone_control_verify_stub.sh" } })
@@ -50,9 +52,13 @@ T["a late phone read follows the desktop permission responder"] = function()
     end))
     nvim.fn.delete(directory, "rf")
   end)
+  local workspace = directory .. "/project"
+  assert(nvim.fn.mkdir(workspace, "p", 448) == 1)
+  local path = workspace .. "/mock.txt"
+  assert(nvim.fn.writefile({ "old" }, path) == 0)
   local permission
   local session = assert(api:create_session("mock", {
-    cwd = root,
+    cwd = workspace,
     on_event = function(event)
       if event.type == "permission_requested" then
         permission = event
@@ -74,7 +80,7 @@ T["a late phone read follows the desktop permission responder"] = function()
     v = 1,
     type = "read_session",
     controller_id = controller_id,
-    grant = { projects = { assert(nvim.uv.fs_realpath(root)) }, agents = { "mock" }, groups = { "read" } },
+    grant = { projects = { assert(nvim.uv.fs_realpath(workspace)) }, agents = { "mock" }, groups = { "read" } },
     proof = {},
     period = {},
     request = {
@@ -107,16 +113,11 @@ T["a late phone read follows the desktop permission responder"] = function()
   MiniTest.expect.equality(encoded:find("mock.txt", 1, true), nil)
   MiniTest.expect.equality(encoded:find("allow-once", 1, true), nil)
   local id = observer.pending()
-  -- Diff reads the file relative to the editor's current directory.
-  assert(nvim.fn.writefile({ "old" }, directory .. "/mock.txt") == 0)
-  MiniTest.finally(function()
-    nvim.fn.chdir(root)
-  end)
-  nvim.fn.chdir(directory)
   assert(chat:switch(session:inspect().id))
   assert(nvim.wait(6000, function()
     return nvim.bo.filetype == "diff"
   end))
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(0, 0, 1, false), { "louiselm diff: " .. path })
   nvim.api.nvim_feedkeys("a", "mx!", false)
   observer.resolved(id)
   MiniTest.expect.equality(read(page.revision).code, "stale_subject")
@@ -135,9 +136,9 @@ T["a late phone read follows the desktop permission responder"] = function()
   MiniTest.expect.equality(read(waiting.revision).code, "stale_subject")
   MiniTest.expect.equality(read().current_permission, nil)
   local automatic, completed = false, false
-  local policy = assert(Permission.policy("auto-approve-scoped", { paths = { "mock.txt" } }))
+  local policy = assert(Permission.policy("auto-approve-scoped", { paths = { path } }))
   local auto_session = assert(api:create_session("mock", {
-    cwd = root,
+    cwd = workspace,
     permission_policy = policy,
     on_event = function(event)
       if event.type == "permission_requested" then
