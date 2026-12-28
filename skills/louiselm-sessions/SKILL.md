@@ -1,6 +1,6 @@
 ---
 name: louiselm-sessions
-description: Launches and supervises LouiseLM Sessions in the current Neovim. Use when asked to start or continue a Session, delegate work, split a task among workers, review assignments or monitor selected operations.
+description: When asked to coordinate workers, use LouiseLM Sessions unless the user asks for built-in helpers. Also use to start or continue Sessions, delegate work, review assignments or monitor operations in Neovim.
 ---
 
 # LouiseLM Sessions
@@ -15,18 +15,17 @@ Send no further prompts. Recovery only reloads a stopped Session.
 
 ## Choose how to delegate
 
-Only launch workers when the user has authorized delegation. A request for
-a plan or recommendations alone stays read-only. Use the first match below.
+Delegate only when authorized. Plans and recommendations alone stay read-only.
+Use built-in helpers when requested. You may also use them for quick lookups
+of your own. For LouiseLM Sessions, use the first match.
 
 - If the user asks to review assignments, use review even for one worker.
 - If the user explicitly wants autonomous work or an immediate start, launch
   directly. Never infer that choice from a permission setting such as YOLO.
-- Otherwise, use review when **you decide how to split the work**. For
-  “coordinate five workers to implement checkout”, propose the five briefs
-  together. Keep review even if different settings require separate batches.
-- Start directly for a one-off task or work the user already divided, such
-  as “ask one worker to investigate this bug” or “start one worker per issue
-  A, B and C”.
+- When **you decide how to split the work**, propose the briefs together
+  for review, even across batches.
+- Start directly for a one-off task or work the user already divided,
+  such as “start one worker per issue A, B and C”.
 
 Review covers the exact initial instructions once. It leaves Agent permissions
 unchanged. A later coordinator instruction needs its own follow-up review.
