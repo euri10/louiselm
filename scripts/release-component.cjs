@@ -1,6 +1,7 @@
 // The pinned action ignores path in manifest mode. Use its locked library so
 // component selection retains the repository's version, history and file rules.
 const {execFileSync} = require('node:child_process');
+const {isDeepStrictEqual} = require('node:util');
 const {GitHub, Manifest} = require('release-please');
 
 // One API request per commit since the last release exhausts GitHub's hourly
@@ -34,6 +35,18 @@ function describeFailure(error) {
 
 const PATHS = {plugin: '.', capture: 'capture-service', android: 'android'};
 
+const MANIFEST = '.release-please-manifest.json';
+
+// Release Please keeps an open proposal when its notes are unchanged. All
+// proposals share one version file, so a merged peer makes that copy conflict.
+async function holdsOldPeerVersion(github, path, branch) {
+  let open = false;
+  for await (const pr of github.pullRequestIterator('main', 'OPEN')) open ||= pr.headBranchName === branch;
+  if (!open) return false;
+  const peers = async ref => ({...await github.getFileJson(MANIFEST, ref), [path]: null});
+  return !isDeepStrictEqual(await peers('main'), await peers(branch));
+}
+
 async function runComponent(github, component, operation, sha) {
   if (!Object.hasOwn(PATHS, component) || !['draft', 'propose'].includes(operation)
       || !/^[0-9a-f]{40}$/.test(sha)) throw new Error('Invalid release selection');
@@ -56,7 +69,8 @@ async function runComponent(github, component, operation, sha) {
       return github[method](...args);
     };
   }
-  const manifest = await Manifest.fromManifest(scoped, 'main', undefined, undefined, {}, path);
+  const alwaysUpdate = operation === 'propose' && await holdsOldPeerVersion(github, path, branch);
+  const manifest = await Manifest.fromManifest(scoped, 'main', undefined, undefined, {alwaysUpdate}, path);
   const config = manifest.repositoryConfig[path];
   if (config?.component !== component || config.draft !== true || config.forceTag) {
     throw new Error('Expected a non-forcing component draft');

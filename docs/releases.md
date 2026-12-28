@@ -69,7 +69,9 @@ at `45996ed1f6d02564a971a2fa1b5860e934307cf7`. In manifest mode the action
 ignores its path input. `scripts/release-component.cjs` calls the same library
 with one manifest path and filters release PRs to that component’s branch.
 This keeps a merged pending Capture PR from suppressing plugin proposals and
-vice versa. Both jobs use the same release manifest and target `main`.
+vice versa. All jobs use the same release manifest and target `main`.
+After one component merges, the next checked push refreshes any open proposal
+that still holds the old version of that component, even with unchanged notes.
 
 | Change | Plugin release effect |
 | --- | --- |

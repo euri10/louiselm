@@ -630,6 +630,74 @@ test('a pending peer PR cannot suppress a checked proposal or become its draft',
   }
 });
 
+test('unchanged notes still refresh a proposal that holds another component\'s old version', async () => {
+  const {runComponent} = require('./release-component.cjs');
+  const sha = 'a'.repeat(40);
+  const manifestFile = '.release-please-manifest.json';
+  const released = {'.': '0.4.2', 'capture-service': '0.2.0', android: '0.1.0'};
+  for (const [component, path, file, next] of [
+    ['plugin', '.', 'lua/x.lua', '0.4.3'], ['capture', 'capture-service', 'capture-service/src/lib.rs', '0.2.1'],
+    ['android', 'android', 'android/app/src/main/AndroidManifest.xml', '0.1.1'],
+  ]) {
+    const branch = 'release-please--branches--main--components--' + component;
+    const peer = component === 'capture' ? '.' : 'capture-service';
+    const body = (await proposal('fix: shared', [file], '0.4.2', [], '0.2.0', '0.1.0'))[0].body.toString();
+    // The peer merged after this proposal: main has its new version, the proposal its old one.
+    const current = {...released, [peer]: '0.9.0'};
+    const withoutPeer = {...released, [path]: next};
+    delete withoutPeer[peer];
+    for (const [held, notes, writes] of [
+      [{...released, [path]: next}, body, 1], [withoutPeer, body, 1],
+      [{...current, [path]: next}, body, 0], [{...current, [path]: next}, body + 'older notes', 1], [null, body, 1],
+    ]) {
+      let main = sha;
+      let advance = false;
+      const updates = [];
+      const created = [];
+      const github = {
+        repository: {owner: 'fixture', repo: 'plugin'},
+        octokit: {git: {async getRef() { return {data: {object: {sha: main}}}; }}},
+        async getFileJson(name, ref) {
+          if (name === 'release-please-config.json') return config;
+          assert.equal(name, manifestFile);
+          if (ref === 'main') return current;
+          assert.equal(ref, branch);
+          if (advance) main = releaseSha; // Another merge lands while this refresh runs.
+          return held;
+        },
+        async getFileContentsOnBranch(name) { return {parsedContent: readFileSync(name, 'utf8')}; },
+        async *releaseIterator() {
+          for (const [key, name] of [['.', 'plugin'], ['capture-service', 'capture'], ['android', 'android']])
+            yield {tagName: `${name}-v${current[key]}`, sha: releaseSha};
+        },
+        async *tagIterator() {},
+        async *mergeCommitIterator() {
+          yield {sha, message: 'fix: shared', files: [file]};
+          yield {sha: releaseSha, message: 'chore: release', files: ['VERSION']};
+        },
+        async *pullRequestIterator(base, status) {
+          if (status === 'OPEN' && held) yield {number: 5, sha: 'd'.repeat(40), title: 'open', body: notes,
+            headBranchName: branch, baseBranchName: 'main', labels: ['autorelease: pending']};
+        },
+        async updatePullRequest(number, pr) { assert.equal(number, 5); updates.push(pr); return pr; },
+        async createPullRequest(pr, base, message, changes) { created.push({updates: changes}); return pr; },
+      };
+      await runComponent(github, component, 'propose', sha);
+      assert.equal(updates.length, held ? writes : 0, `${component} ${JSON.stringify(held)}`);
+      assert.equal(created.length, held ? 0 : 1);
+      for (const pr of [...updates, ...created]) {
+        const change = pr.updates.find(update => update.path === manifestFile);
+        assert.deepEqual(JSON.parse(change.updater.updateContent(JSON.stringify(current))), {...current, [path]: next});
+      }
+      if (held && writes) {
+        advance = true;
+        await assert.rejects(runComponent(github, component, 'propose', sha), /main advanced/);
+        assert.equal(updates.length, 1);
+      }
+    }
+  }
+});
+
 test('commit files come from local history, with the API only for an unknown commit', async () => {
   const {readFilesLocally} = require('./release-component.cjs');
   const directory = mkdtempSync(join(tmpdir(), 'release-files-'));
