@@ -204,7 +204,7 @@ class VoiceScreenAuthenticator {
     }
 }
 
-private class VoiceBackground : AbstractExecutorService() {
+internal class VoiceBackground : AbstractExecutorService() {
     private val queue = ConcurrentLinkedQueue<Runnable>()
     private var stopped = false
     override fun execute(command: Runnable) { check(!stopped); queue.add(command) }

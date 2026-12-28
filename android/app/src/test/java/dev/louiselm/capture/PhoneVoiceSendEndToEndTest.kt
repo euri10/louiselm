@@ -16,8 +16,6 @@ import java.nio.file.Files
 import java.nio.file.Paths
 import java.nio.file.StandardWatchEventKinds
 import java.time.Duration
-import java.util.concurrent.AbstractExecutorService
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 import javax.crypto.spec.SecretKeySpec
@@ -36,27 +34,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.util.ReflectionHelpers
-
-private class VoiceSendBackground : AbstractExecutorService() {
-    private val tasks = ConcurrentLinkedQueue<Runnable>()
-    private var stopped = false
-    override fun execute(command: Runnable) { check(!stopped); tasks.add(command) }
-    override fun shutdown() { stopped = true }
-    override fun shutdownNow(): MutableList<Runnable> { stopped = true; return mutableListOf() }
-    override fun isShutdown() = stopped
-    override fun isTerminated() = stopped && tasks.isEmpty()
-    override fun awaitTermination(timeout: Long, unit: TimeUnit) = isTerminated
-    fun runQueued() {
-        while (true) {
-            val task = tasks.poll() ?: return
-            var failure: Throwable? = null
-            val thread = Thread { try { task.run() } catch (error: Throwable) { failure = error } }
-            thread.start()
-            thread.join()
-            failure?.let { throw AssertionError(it) }
-        }
-    }
-}
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], shadows = [EndToEndPairingFixture::class, EndToEndKeysFixture::class,
@@ -119,7 +96,7 @@ class PhoneVoiceSendEndToEndTest {
         val screen = Robolectric.buildActivity(PhoneControlActivity::class.java)
         val activity = screen.get()
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
-        val executor = VoiceSendBackground()
+        val executor = VoiceBackground()
         ReflectionHelpers.setField(activity, "networkExecutor", executor)
         fun drain() = repeat(12) { executor.runQueued(); shadowOf(Looper.getMainLooper()).idle() }
         fun controls() = views(activity.window.decorView).filter { it.isShown }
@@ -180,7 +157,7 @@ class PhoneVoiceSendEndToEndTest {
         val reopened = Robolectric.buildActivity(PhoneControlActivity::class.java)
         val next = reopened.get()
         ReflectionHelpers.getField<ExecutorService>(next, "networkExecutor").shutdown()
-        val nextExecutor = VoiceSendBackground()
+        val nextExecutor = VoiceBackground()
         ReflectionHelpers.setField(next, "networkExecutor", nextExecutor)
         next.removalExecutor.shutdown()
         ReflectionHelpers.setField(next, "removalExecutor", nextExecutor)

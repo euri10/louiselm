@@ -11,10 +11,7 @@ import android.widget.TextView
 import java.io.File
 import java.net.Socket
 import java.security.MessageDigest
-import java.util.concurrent.AbstractExecutorService
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.TimeUnit
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -29,27 +26,6 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 import org.robolectric.util.ReflectionHelpers
-
-private class ArchiveBackground : AbstractExecutorService() {
-    private val tasks = ConcurrentLinkedQueue<Runnable>()
-    private var stopped = false
-    override fun execute(command: Runnable) { check(!stopped); tasks.add(command) }
-    override fun shutdown() { stopped = true }
-    override fun shutdownNow(): MutableList<Runnable> { stopped = true; return mutableListOf() }
-    override fun isShutdown() = stopped
-    override fun isTerminated() = stopped && tasks.isEmpty()
-    override fun awaitTermination(timeout: Long, unit: TimeUnit) = isTerminated
-    fun runQueued() {
-        while (true) {
-            val task = tasks.poll() ?: return
-            var failure: Throwable? = null
-            val thread = Thread { try { task.run() } catch (error: Throwable) { failure = error } }
-            thread.start()
-            thread.join()
-            failure?.let { throw AssertionError(it) }
-        }
-    }
-}
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], shadows = [EndToEndPairingFixture::class, EndToEndKeysFixture::class,
@@ -71,7 +47,7 @@ class PhoneVoiceArchiveEndToEndTest {
         val screen = Robolectric.buildActivity(PhoneControlActivity::class.java)
         val activity = screen.get()
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
-        val executor = ArchiveBackground()
+        val executor = VoiceBackground()
         ReflectionHelpers.setField(activity, "networkExecutor", executor)
         activity.removalExecutor.shutdown()
         ReflectionHelpers.setField(activity, "removalExecutor", executor)
