@@ -659,6 +659,44 @@ T["sidebar"]["jump keymap reuses a numbered file window below the sidebar with c
   nvim.fn.delete(tmp_file)
 end
 
+T["sidebar"]["opens literal names in both new and reused file windows"] = function()
+  local root, cwd = nvim.fn.tempname(), nvim.fn.getcwd()
+  local chat = new_chat()
+  local buffers = {}
+  MiniTest.finally(function()
+    chat:dispose()
+    nvim.api.nvim_set_current_dir(cwd)
+    for _, buffer in ipairs(buffers) do
+      if nvim.api.nvim_buf_is_valid(buffer) then
+        nvim.api.nvim_buf_delete(buffer, { force = true })
+      end
+    end
+    nvim.fn.delete(root, "rf")
+  end)
+  assert(nvim.fn.mkdir(root) == 1)
+  nvim.api.nvim_set_current_dir(root)
+  local session = fake_session("overview-paths", "mock", root)
+  session.edits = {}
+  local names = { "first file.txt", "notes`touch marker`.md", "$HOME #%.txt" }
+  for _, name in ipairs(names) do
+    local path = nvim.fs.joinpath(root, name)
+    assert(nvim.fn.writefile({ name }, path) == 0)
+    table.insert(session.edits, { rawInput = { path = path, start_line = 1 } })
+  end
+  assert(chat:attach(session))
+  assert(chat:session_overview())
+  local sidebar = nvim.api.nvim_get_current_win()
+  for _, name in ipairs(names) do
+    nvim.api.nvim_set_current_win(sidebar)
+    assert(nvim.fn.search("\\V" .. name, "w") > 0)
+    nvim.api.nvim_feedkeys(nvim.keycode("<CR>"), "mx", false)
+    table.insert(buffers, nvim.api.nvim_get_current_buf())
+    MiniTest.expect.equality(nvim.fn.filereadable("marker"), 0)
+    MiniTest.expect.equality(nvim.api.nvim_buf_get_name(0), nvim.fs.joinpath(root, name))
+    MiniTest.expect.equality(nvim.api.nvim_get_current_line(), name)
+  end
+end
+
 T["sidebar"]["file navigation preserves unrelated edits and a repurposed destination"] = function()
   local tmp_file = nvim.fn.tempname() .. ".lua"
   nvim.fn.writefile({ "return true" }, tmp_file)

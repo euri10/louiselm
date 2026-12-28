@@ -153,9 +153,9 @@ end
 ---@return string normalized
 ---@return string display
 local function normalize_and_display_path(path, cwd)
-  local normalized = nvim.fs.normalize(nvim.fn.fnamemodify(path, ":p"))
+  local normalized = nvim.fs.normalize(nvim.fn.fnamemodify(path, ":p"), { plain = true })
   local base = cwd or nvim.fn.getcwd()
-  local normalized_base = nvim.fs.normalize(nvim.fn.fnamemodify(base, ":p"))
+  local normalized_base = nvim.fs.normalize(nvim.fn.fnamemodify(base, ":p"), { plain = true })
   if normalized:sub(1, #normalized_base) == normalized_base then
     local rel = normalized:sub(#normalized_base + 1)
     if rel:sub(1, 1) == "/" then
@@ -687,7 +687,7 @@ local function jump_to_file(current)
       and nvim.api.nvim_win_get_config(destination).relative == ""
     then
       nvim.api.nvim_set_current_win(destination)
-      nvim.api.nvim_cmd({ cmd = "edit", args = { target.path } }, {})
+      nvim.api.nvim_cmd({ cmd = "edit", args = { target.path }, magic = { file = false, bar = false } }, {})
     else
       local buffer = nvim.fn.bufadd(target.path)
       nvim.fn.bufload(buffer)
