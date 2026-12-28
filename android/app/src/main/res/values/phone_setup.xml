@@ -154,6 +154,8 @@
     <string name="setup_retry_note">Temporary connection errors retry automatically.</string>
     <string name="setup_old_code">QR code expired</string>
     <string name="setup_fresh">Make a new QR code in Neovim on your laptop.</string>
+    <string name="setup_update">Update needed</string>
+    <string name="setup_version">Version %1$s</string>
     <string name="setup_unverified">Laptop not verified</string>
     <string name="setup_verify">Check the laptop before scanning a new code.</string>
     <string name="setup_back_pair">Back to Pairing</string>

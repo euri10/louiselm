@@ -59,6 +59,8 @@ class SetupReceiverFixture {
         var code = 200
         var reply = "unknown_pairing"
         var failure: java.io.IOException? = null
+        var receiver = 2
+        var paired = 0
 
         @JvmStatic
         @Implementation(methodName = "connection")
@@ -66,7 +68,8 @@ class SetupReceiverFixture {
             assertFalse(Looper.getMainLooper().isCurrentThread)
             val pairing = url.endsWith("/v1/pair")
             val upload = url.contains("/v1/captures/")
-            assertTrue(pairing || upload || url.endsWith("/v1/pairing-status"))
+            val health = url.endsWith("/v1/health")
+            assertTrue(pairing || upload || health || url.endsWith("/v1/pairing-status"))
             assertTrue(pin == "ab".repeat(32))
             if (failure != null) throw checkNotNull(failure)
             return object : javax.net.ssl.HttpsURLConnection(java.net.URL(url)) {
@@ -78,7 +81,9 @@ class SetupReceiverFixture {
                     return code
                 }
                 override fun getInputStream(): java.io.InputStream {
+                    if (health) return receiverHealth(receiver, identity = pin).toString().byteInputStream()
                     if (!pairing) return reply.byteInputStream()
+                    paired++
                     reply = "paired"
                     return org.json.JSONObject().put("device_id", java.util.UUID.randomUUID().toString())
                         .put("credential", "be".repeat(32)).toString().byteInputStream()
@@ -435,6 +440,36 @@ class MainActivityTest {
         assertEquals("https://laptop.example:7391", paired.receiverUrl)
         assertEquals("ab".repeat(32), paired.receiverIdentitySha256)
         assertTrue(shown("Step 2 of 4"))
+    }
+
+    @Test
+    @Config(shadows = [UpdatePairingKey::class, SetupReceiverFixture::class, CameraFixture::class],
+        instrumentedPackages = ["dev.louiselm.capture"])
+    fun unsupportedReceiverIsRefusedBeforePairingAndNamesTheUpdate() {
+        settleSetup()
+        shadowOf(activity).grantPermissions(Manifest.permission.CAMERA)
+        button(R.string.home_setup).performClick()
+        SetupReceiverFixture.paired = 0
+        try {
+            for ((offered, message) in listOf(1 to R.string.receiver_too_old, 3 to R.string.app_too_old, 2 to 0)) {
+                SetupReceiverFixture.receiver = offered
+                button(R.string.pair_receiver).performClick()
+                settleSetup()
+                CameraFixture.frame(listOf(offer()))
+                settleSetup()
+                views(activity.setup.panel).filterIsInstance<Button>().single { it.isShown && it.text == "Pair phone" }.performClick()
+                settleSetup()
+                // The code is still valid after the update: the receiver never saw it.
+                assertEquals(if (message == 0) 1 else 0, SetupReceiverFixture.paired)
+                assertEquals(message == 0, PairingStore(activity).load() != null)
+                if (message != 0) {
+                    assertTrue(shown("Update needed"))
+                    assertTrue(shown(activity.getString(message)))
+                }
+            }
+        } finally {
+            SetupReceiverFixture.receiver = 2
+        }
     }
 
     @Test

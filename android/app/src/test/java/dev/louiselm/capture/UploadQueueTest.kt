@@ -2,6 +2,7 @@ package dev.louiselm.capture
 
 import android.os.Looper
 import androidx.work.ListenableWorker.Result
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -12,6 +13,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.net.URL
@@ -36,6 +38,7 @@ class UploadQueueTest {
     @After
     fun clearEndpoint() {
         UploadEndpoint.respond = { error("unexpected upload") }
+        UploadEndpoint.health = { receiverHealth() }
     }
 
     private fun queue(firstBytes: Long = 1): Pair<CaptureRecord, CaptureRecord> {
@@ -129,6 +132,46 @@ class UploadQueueTest {
         assertEquals(0, store.queueStatus().pending)
     }
 
+    @Test
+    fun unsupportedReceiverNeverSeesARecordingAndSaysWhatToUpdate() {
+        val (a, b) = queue()
+        UploadEndpoint.respond = { id -> 201.also { sent.add(id) } }
+        for ((health, message) in listOf(
+            receiverHealth(receiver = 1) to R.string.receiver_too_old,
+            receiverHealth().apply { remove("service") } to R.string.receiver_too_old,
+            receiverHealth(receiver = 3) to R.string.app_too_old,
+        )) {
+            UploadEndpoint.health = { health }
+            assertTrue(sync() is Result.Failure)
+            assertTrue(sent.isEmpty())
+            assertEquals(listOf(a, b), store.uploadableFor(owner))
+            assertTrue(store.queueStatus().latestFailure.orEmpty().contains(application.getString(message)))
+        }
+
+        // Another package version with the same interface is fine. The same recordings then arrive.
+        UploadEndpoint.health = { receiverHealth(version = "0.99.0") }
+        assertEquals(Result.success(), sync())
+        assertEquals(listOf(a.id, b.id), sent)
+        assertEquals(0, store.queueStatus().pending)
+        assertEquals(0, store.queueStatus().attention)
+    }
+
+    @Test
+    fun unreachableReceiverRetriesWithoutAskingForAnUpdate() {
+        val (a, b) = queue()
+        UploadEndpoint.health = { throw java.net.ConnectException() }
+        assertEquals(Result.retry(), sync())
+        UploadEndpoint.health = { receiverHealth(identity = "bb".repeat(32)) }
+        assertTrue(sync() is Result.Failure)
+        assertEquals(listOf(a, b), store.uploadableFor(owner))
+    }
+
+    @Test
+    fun emptyQueueDoesNotContactTheReceiver() {
+        UploadEndpoint.health = { error("unexpected check") }
+        assertEquals(Result.success(), sync())
+    }
+
     private fun sync(): Result {
         val executor = Executors.newSingleThreadExecutor()
         return try {
@@ -139,11 +182,17 @@ class UploadQueueTest {
     }
 }
 
+internal fun receiverHealth(receiver: Int = 2, version: String = "0.2.1", identity: String = "aa".repeat(32)): JSONObject =
+    JSONObject().put("status", "ok").put("receiver_identity_sha256", identity).put("service", JSONObject()
+        .put("component", "capture").put("version", version)
+        .put("interfaces", JSONObject().put("capture", 1).put("attention", 3).put("receiver", receiver)))
+
 // Exercise the real PUT and response handling without opening a socket.
 @Implements(PinnedHttps::class, isInAndroidSdk = false)
 class UploadEndpoint {
     companion object {
         var respond: (String) -> Int = { error("unexpected upload") }
+        var health: () -> JSONObject = { receiverHealth() }
 
         @JvmStatic
         @Implementation
@@ -152,7 +201,9 @@ class UploadEndpoint {
             check(receiverIdentitySha256 == "aa".repeat(32))
             return object : HttpsURLConnection(URL(value)) {
                 override fun getOutputStream(): OutputStream = OutputStream.nullOutputStream()
-                override fun getResponseCode(): Int = respond(url.path.substringAfterLast('/'))
+                override fun getResponseCode(): Int =
+                    if (url.path == "/v1/health") 200 else respond(url.path.substringAfterLast('/'))
+                override fun getInputStream(): InputStream = health().toString().byteInputStream()
                 override fun connect() = Unit
                 override fun disconnect() = Unit
                 override fun usingProxy() = false

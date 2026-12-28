@@ -594,6 +594,7 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
 internal fun pairingFailure(error: Throwable, scanning: Boolean): Int = when {
     error is ExpiredPairingOffer -> R.string.setup_old_code
     scanning -> R.string.setup_bad_qr
+    error is UnsupportedReceiver -> error.explanation
     PinnedHttps.hasCertificateCause(error) || error is SecurityException -> R.string.setup_unverified
     else -> R.string.setup_pair_failed
 }

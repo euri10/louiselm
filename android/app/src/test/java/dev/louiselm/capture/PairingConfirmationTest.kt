@@ -65,6 +65,8 @@ class PairingConfirmationTest {
         }
         assertEquals(R.string.setup_unverified, pairingFailure(certificate, scanning = false))
         assertEquals(R.string.setup_pair_failed, pairingFailure(java.io.IOException(), scanning = false))
+        assertEquals(R.string.receiver_too_old, pairingFailure(UnsupportedReceiver(receiverTooOld = true), scanning = false))
+        assertEquals(R.string.app_too_old, pairingFailure(UnsupportedReceiver(receiverTooOld = false), scanning = false))
     }
 
     @Test

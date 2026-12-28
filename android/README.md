@@ -31,6 +31,29 @@ Recents previews stay disabled. Android 11 and 12 keep screenshots blocked
 because the separate [Recents control](https://developer.android.com/reference/android/app/Activity#setRecentsScreenshotEnabled(boolean))
 requires Android 13.
 
+## Install a release
+
+Signed apps are published as `android-v…` on the
+[releases page](https://github.com/euri10/louiselm/releases). If there is none
+yet, [build the app](#build). You need Android 11 or newer.
+
+1. On the phone, download `louiselm-android-VERSION.apk` and open it.
+2. Android asks you to allow installs from your browser. Allow it for this
+   installation, then turn it off again.
+3. To update, open the newer file. Recordings, drafts and pairing stay.
+
+To check the file on a computer first, download all three files and run
+`sha256sum --check louiselm-android-VERSION.sha256`.
+
+A release cannot replace an app you built yourself, because the signatures
+differ. Uninstalling the old app deletes its recordings and pairing, so upload
+your recordings first. Then install the release and pair again. Releases have
+no push notifications. For those, [build the app](#attention-notifications)
+with your own Firebase project.
+
+If the app says **Update needed**, update the part it names. Your recordings
+stay on the phone until they can be sent.
+
 ## Build
 
 Use JDK 25 as in CI. Install Android SDK Platform 37.0, Build Tools 36.0.0

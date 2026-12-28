@@ -8,6 +8,13 @@ require(firebaseChoice in setOf("true", "false")) { "louiselmFirebase must be tr
 val firebaseEnabled = firebaseChoice == "true"
 if (firebaseEnabled) apply(plugin = "com.google.gms.google-services")
 
+// Release Please writes this file. Each number has room for 1000 values, so a
+// later version always gets a higher code. 0.0.0 is an unreleased checkout.
+val appVersion = providers.fileContents(rootProject.layout.projectDirectory.file("VERSION")).asText.get().trim()
+val appVersionCode = requireNotNull(Regex("(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})").matchEntire(appVersion)) {
+    "android/VERSION must be x.y.z with numbers up to 999"
+}.destructured.let { (major, minor, patch) -> (major.toInt() * 1000 + minor.toInt()) * 1000 + patch.toInt() + 1 }
+
 android {
     namespace = "dev.louiselm.capture"
     compileSdk = 37
@@ -16,12 +23,15 @@ android {
         applicationId = "dev.louiselm.capture"
         minSdk = 30
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersion
         buildConfigField("boolean", "FIREBASE_ENABLED", firebaseEnabled.toString())
     }
 
     buildFeatures { buildConfig = true }
+
+    // Google encrypts this block with a random key. Without it the same source gives the same APK.
+    dependenciesInfo { includeInApk = false }
 
     buildTypes {
         create("qa") {

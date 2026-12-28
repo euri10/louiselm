@@ -24,11 +24,16 @@ internal class UploadWorker(context: Context, parameters: WorkerParameters) : Wo
             store.recover(receiver)
             store.uploadableFor(receiver)
         }.getOrElse { return Result.failure(workDataOf("error" to "capture queue needs attention")) }
+        val problem = if (captures.isEmpty()) null else try {
+            PinnedHttps.receiverProblem(pairing)
+        } catch (error: UnsupportedReceiver) {
+            UploadAttempt.OperatorAction(applicationContext.getString(error.explanation))
+        }
         for (capture in captures) {
             if (!hasReceiverNetworkAccess(applicationContext)) {
                 return Result.failure(workDataOf("error" to applicationContext.getString(R.string.local_network_denied)))
             }
-            when (val attempt = PinnedHttps.upload(pairing, capture)) {
+            when (val attempt = problem ?: PinnedHttps.upload(pairing, capture)) {
                 CaptureUpload.TooLarge -> {
                     val message = applicationContext.getString(R.string.capture_too_large, capture.id)
                     if (!store.markUploadError(capture.id, receiver, message, tooLarge = true)) {

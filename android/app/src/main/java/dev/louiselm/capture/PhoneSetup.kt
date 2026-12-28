@@ -153,6 +153,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
             menu.section(R.string.setup_phone)
             menu.row(screenshots, "")
         }
+        menu.label(activity.getString(R.string.setup_version, BuildConfig.VERSION_NAME), 16).pad(0, 12, 0, 0)
         section.addView(menu)
         section.addView(details)
     }
@@ -611,6 +612,8 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
                 action(text(R.string.setup_back_pair)) { pairing() }
                 return
             }
+            R.string.receiver_too_old, R.string.app_too_old ->
+                hero(R.drawable.ic_session_warning, R.string.setup_update, message)
             R.string.local_network_denied -> return blocked()
             else -> hero(R.drawable.ic_scan, message, R.string.setup_scan_again)
         }

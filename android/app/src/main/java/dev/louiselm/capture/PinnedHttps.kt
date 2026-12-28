@@ -1,6 +1,7 @@
 package dev.louiselm.capture
 
 import android.annotation.SuppressLint
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.FileInputStream
@@ -19,6 +20,11 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
 internal class ExpiredPairingOffer : IllegalArgumentException("pairing QR has expired")
+
+/** The phone and the receiver speak different versions of the paired HTTPS interface. */
+internal class UnsupportedReceiver(receiverTooOld: Boolean) : Exception("receiver interface is unsupported") {
+    val explanation = if (receiverTooOld) R.string.receiver_too_old else R.string.app_too_old
+}
 
 internal data class PairingOffer(
     val receiverUrl: String,
@@ -220,9 +226,11 @@ internal object PinnedHttps {
         }
     }
 
+    /** Check the pinned identity and interface before anything can change on either side. */
     fun verifyEndpoint(receiverUrl: String, receiverIdentitySha256: String) {
         val connection = connection("${receiverUrl.trimEnd('/')}/v1/health", receiverIdentitySha256).apply {
             requestMethod = "GET"
+            readTimeout = CONNECT_TIMEOUT_MS
         }
         val status = connection.responseCode
         if (status !in 200..299) {
@@ -239,6 +247,29 @@ internal object PinnedHttps {
         if (response.getString("status") != "ok" || !MessageDigest.isEqual(expected, reported)) {
             throw SecurityException("receiver health identity does not match pairing")
         }
+        // Package versions may differ. Receivers older than this field cannot be supported.
+        val offered = response.optJSONObject("service")?.optJSONObject("interfaces")?.opt("receiver") as? Int ?: 0
+        if (offered != RECEIVER_INTERFACE) throw UnsupportedReceiver(receiverTooOld = offered < RECEIVER_INTERFACE)
+    }
+
+    /** Returns the reason not to upload now, or null. */
+    fun receiverProblem(config: PairingConfig): UploadAttempt? = try {
+        verifyEndpoint(config.receiverUrl, config.receiverIdentitySha256)
+        null
+    } catch (error: IOException) {
+        uploadFailure(error)
+    } catch (_: SecurityException) {
+        UploadAttempt.OperatorAction("receiver identity does not match pairing")
+    } catch (_: JSONException) {
+        UploadAttempt.OperatorAction("receiver sent an unreadable health reply")
+    } catch (_: IllegalArgumentException) {
+        UploadAttempt.OperatorAction("receiver sent an unreadable health reply")
+    }
+
+    private fun uploadFailure(error: IOException): UploadAttempt = when {
+        error !is SSLHandshakeException -> UploadAttempt.Retry("receiver is unreachable")
+        hasCertificateCause(error) -> UploadAttempt.OperatorAction("receiver identity does not match pairing")
+        else -> UploadAttempt.Retry("secure connection failed")
     }
 
     /** Fetch opaque delivery references only. Never fetch an inbox or open a read period here. */
@@ -314,6 +345,7 @@ internal object PinnedHttps {
     }
 
     fun pair(offer: PairingOffer, deviceName: String): PairingConfig {
+        verifyEndpoint(offer.receiverUrl, offer.receiverIdentitySha256)
         val body = JSONObject()
             .put("token", offer.token)
             .put("device_name", deviceName.take(80))
@@ -376,14 +408,8 @@ internal object PinnedHttps {
             UploadDisposition.RETRY -> UploadAttempt.Retry("receiver is temporarily unavailable ($status)")
             UploadDisposition.OPERATOR_ACTION -> UploadAttempt.OperatorAction("receiver rejected capture ($status)")
         }
-    } catch (error: SSLHandshakeException) {
-        if (hasCertificateCause(error)) {
-            UploadAttempt.OperatorAction("receiver identity does not match pairing")
-        } else {
-            UploadAttempt.Retry("secure connection failed")
-        }
-    } catch (_: IOException) {
-        UploadAttempt.Retry("receiver is unreachable")
+    } catch (error: IOException) {
+        uploadFailure(error)
     } catch (_: SecurityException) {
         UploadAttempt.OperatorAction("receiver security configuration is invalid")
     }
@@ -453,6 +479,8 @@ internal object PinnedHttps {
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
     }
 
+    // capture-service/src/compatibility.rs Interfaces.receiver
+    internal const val RECEIVER_INTERFACE = 2
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 180_000
     private const val MAX_RESPONSE_BYTES = 64 * 1024
