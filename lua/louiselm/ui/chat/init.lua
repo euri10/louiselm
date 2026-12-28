@@ -1520,6 +1520,8 @@ local function handle_event(self, view, event, completed_state)
       view.renderer:append({ "Proposed plan:" })
       view.renderer:append(nvim.split(event.data.plan_content, "\n", { plain = true }))
     end
+  elseif event.type == "permission_invalid" then
+    view.renderer:append({ "Warning: " .. event.data.message })
   elseif event.type == "permission_requested" then
     local data = event.data
     local state = view.session:inspect()

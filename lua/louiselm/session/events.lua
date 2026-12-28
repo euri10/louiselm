@@ -5,6 +5,7 @@
 ---| "tool_call_started"
 ---| "tool_call_finished"
 ---| "permission_requested"
+---| "permission_invalid"
 ---| "permission_cancelled"
 ---| "permission_resolved"
 ---| "interaction_requested"
@@ -174,16 +175,20 @@
 ---@field request_id string|number ACP request identifier.
 ---@field operation louiselm.permission.Request Normalized requested operation.
 ---@field policy_decision louiselm.permission.Decision Evaluated policy decision.
----@field remembered_decision? "allow"|"deny" A matching rule that could not be replayed through the offered option kinds.
+---@field remembered_decision? "allow" A saved approval that needs review because the Agent offered no one-time grant.
 ---@field permission_error? string Non-fatal remembered-permission lookup failure.
----@field options? unknown[] Agent-advertised response options.
+---@field options unknown[] Agent-advertised response options with distinct, non-empty IDs.
 ---@field toolCall? table Agent tool call payload.
 ---@field tool_call? table Alternate Agent tool call spelling.
 
 ---@class louiselm.session.PermissionEvent: louiselm.session.EventBase
 ---@field type "permission_requested"
 ---@field data louiselm.session.PermissionData
----@field respond fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string? Permission response callback.
+---@field respond fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string? Select one offered ID or cancel. An invalid selection cancels the request and returns false with a reason.
+
+---@class louiselm.session.PermissionInvalidEvent: louiselm.session.EventBase
+---@field type "permission_invalid"
+---@field data { request_id: louiselm.acp.JsonRpcId, message: string } The Session cancelled an invalid offer before policy or review. The turn continues.
 
 ---@class louiselm.session.PermissionCancelledData
 ---@field request_ids (string|number)[] Exact ACP request IDs retired by the Session.
@@ -282,7 +287,7 @@
 ---`can_continue: boolean`: true permits separately authorized queued work to continue;
 ---false requires operator recovery of the Agent/Session. No failed prompt is replayed.
 
----@alias louiselm.session.Event louiselm.session.RewoundEvent|louiselm.session.AnswerSeenEvent|louiselm.session.StateChangedEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.ReaderChangedEvent|louiselm.session.ConfigOptionsChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.UsageUpdatedEvent|louiselm.session.CompactionUpdatedEvent|louiselm.session.RecordingChangedEvent|louiselm.session.PromptRejectedEvent|louiselm.session.PromptDispatchedEvent|louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.QueueChangedEvent|louiselm.session.PermissionEvent|louiselm.session.PermissionCancelledEvent|louiselm.session.PermissionResolvedEvent|louiselm.session.InteractionRequestedEvent|louiselm.session.InteractionCancelledEvent|louiselm.session.InteractionRetiredEvent|louiselm.session.ErrorEvent|louiselm.session.GenericEvent
+---@alias louiselm.session.Event louiselm.session.RewoundEvent|louiselm.session.AnswerSeenEvent|louiselm.session.StateChangedEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.ReaderChangedEvent|louiselm.session.ConfigOptionsChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.UsageUpdatedEvent|louiselm.session.CompactionUpdatedEvent|louiselm.session.RecordingChangedEvent|louiselm.session.PromptRejectedEvent|louiselm.session.PromptDispatchedEvent|louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.QueueChangedEvent|louiselm.session.PermissionEvent|louiselm.session.PermissionInvalidEvent|louiselm.session.PermissionCancelledEvent|louiselm.session.PermissionResolvedEvent|louiselm.session.InteractionRequestedEvent|louiselm.session.InteractionCancelledEvent|louiselm.session.InteractionRetiredEvent|louiselm.session.ErrorEvent|louiselm.session.GenericEvent
 
 ---@alias louiselm.session.EventCallback fun(event: louiselm.session.Event)
 

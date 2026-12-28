@@ -334,22 +334,6 @@ local function prompt_permission(self, decision, prompt, respond)
   end)
 end
 
--- An unseen edit may only be rejected once. A duplicate ID can name a different
--- lifetime or even an approval when the Session reads the answer back.
-local function reject_once(data)
-  local deny = Gates.remembered_response(data, "deny")
-  if deny == nil then
-    return nil
-  end
-  local matches = 0
-  for _, option in ipairs(data.options) do
-    if permission_option(option) == deny.outcome.optionId then
-      matches = matches + 1
-    end
-  end
-  return matches == 1 and deny or nil
-end
-
 ---@param self louiselm.ui.Decisions
 ---@param decision louiselm.ui.ChatDecision
 ---@param respond fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string?
@@ -370,7 +354,8 @@ local function open_edit(self, decision, respond)
 
   local prompt = DecisionPrompt.new(can_show)
   decision.ui = prompt
-  local deny = reject_once(decision.data)
+  -- An unseen edit may only be rejected once.
+  local deny = Gates.remembered_response(decision.data, "deny")
   local reasons = {
     missing = "The target file is missing.",
     mismatch = "The edit does not match the current file.",

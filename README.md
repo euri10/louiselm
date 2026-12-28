@@ -253,7 +253,14 @@ Session creation/loading options when an operation needs no supplied servers.
   Inline uses the same permission review as chat; `:LouiselmCancel` from its
   source buffer or permission review cancels that inline turn.
 - **Control side effects.** Permission requests require a human decision by
-  default. Review a patch, a whole file or an exact text replacement in a diff.
+  default. Each option needs a distinct, non-empty ID. Labels and kinds can
+  repeat. If IDs are missing, invalid or repeated, LouiseLM cancels the request
+  before review or automatic approval and explains why. It saves no rule.
+  Automatic answers use only an explicit one-time option. If none matches,
+  an automatic denial cancels the request and an automatic approval asks you
+  to choose. The Agent's own auto-approval settings still apply.
+
+  Review a patch, a whole file or an exact text replacement in a diff.
   Replacement previews preserve the rest of the file. If an edit needs text
   that is missing or different, or LouiseLM cannot read the file, the
   permission view explains why it cannot show a preview. You cannot approve

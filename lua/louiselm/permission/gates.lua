@@ -49,17 +49,38 @@ end
 
 local function option_identifier(option)
   if type(option) == "string" then
-    return option, lower(option)
+    return option ~= "" and option or nil
   end
   if type(option) ~= "table" then
-    return nil, ""
+    return nil
+  end
+  if option.optionId ~= nil and option.option_id ~= nil and option.optionId ~= option.option_id then
+    return nil
   end
   local identifier = option.optionId or option.option_id
-  local label = option.kind or option.name or identifier
-  if type(identifier) ~= "string" or identifier == "" then
-    return nil, lower(label)
+  return type(identifier) == "string" and identifier ~= "" and identifier or nil
+end
+
+---ACP sends back only the ID. Every offered option must have its own exact ID.
+---@param options unknown Agent-advertised options.
+---@return table<string, unknown>? by_id Original options by ID, or nil for an invalid offer.
+---@return string? error_message Safe reason without Agent-provided text.
+function M.index_options(options)
+  if type(options) ~= "table" or not nvim.islist(options) or #options == 0 then
+    return nil, "the Agent did not offer a non-empty list of options"
   end
-  return identifier, lower(label)
+  local by_id = {}
+  for _, option in ipairs(options) do
+    local id = option_identifier(option)
+    if id == nil then
+      return nil, "the Agent did not give each option a valid ID"
+    end
+    if by_id[id] ~= nil then
+      return nil, "the Agent sent duplicate option IDs"
+    end
+    by_id[id] = option
+  end
+  return by_id
 end
 
 ---@param option unknown
@@ -87,42 +108,49 @@ local function remembered_kind(option)
   return mapped[1], mapped[2]
 end
 
----Classify a selected ACP option for remembered-permission handling.
+---Validate an ACP answer and classify it for remembered-permission handling.
 ---Only exact option kinds carry lifetime semantics; labels are never interpreted.
 ---@param data table ACP permission request parameters.
----@param result unknown Selected ACP response.
+---@param result unknown Selected or cancelled ACP response.
 ---@return louiselm.permission.Decision? decision
 ---@return louiselm.permission.Lifetime? lifetime Nil for once-only or unknown choices.
+---@return string? error_message Invalid answer or ambiguous offer.
 function M.remembered_choice(data, result)
-  if type(result) ~= "table" or type(result.outcome) ~= "table" or result.outcome.outcome ~= "selected" then
+  local outcome = type(result) == "table" and result.outcome
+  if
+    type(outcome) == "table"
+    and outcome.outcome == "cancelled"
+    and outcome.optionId == nil
+    and outcome.option_id == nil
+  then
     return nil, nil
   end
-  local selected = result.outcome.optionId
-  if type(selected) ~= "string" or type(data.options) ~= "table" then
-    return nil, nil
+  local by_id, err = M.index_options(data.options)
+  if by_id == nil then
+    return nil, nil, err
   end
-  for _, option in ipairs(data.options) do
-    local identifier = option_identifier(option)
-    if identifier == selected then
-      return remembered_kind(option)
-    end
+  local selected = type(outcome) == "table"
+    and outcome.outcome == "selected"
+    and outcome.optionId ~= nil
+    and option_identifier(outcome)
+  if not selected or by_id[selected] == nil then
+    return nil, nil, "the answer did not identify an offered option"
   end
-  return nil, nil
+  return remembered_kind(by_id[selected])
 end
 
----Build an automatic response for a remembered decision using an exact once-only ACP option kind.
+---Build a once-only response for a remembered decision or permission policy.
 ---@param data table ACP permission request parameters.
 ---@param decision louiselm.permission.Decision Remembered decision.
 ---@return table? result Nil when the adapter offers no compatible option kind.
 function M.remembered_response(data, decision)
-  if decision ~= "allow" and decision ~= "deny" or type(data.options) ~= "table" then
+  if decision ~= "allow" and decision ~= "deny" or not M.index_options(data.options) then
     return nil
   end
   for _, option in ipairs(data.options) do
-    local identifier = option_identifier(option)
     local option_decision, lifetime = remembered_kind(option)
-    if identifier ~= nil and option_decision == decision and lifetime == nil then
-      return { outcome = { outcome = "selected", optionId = identifier } }
+    if option_decision == decision and lifetime == nil then
+      return M.select_response(option)
     end
   end
   return nil
@@ -134,13 +162,11 @@ end
 ---@return unknown[] options Empty when no typed option matches.
 function M.decision_options(data, decision)
   local matches = {}
-  if decision ~= "allow" and decision ~= "deny" or type(data.options) ~= "table" then
+  if decision ~= "allow" and decision ~= "deny" or not M.index_options(data.options) then
     return matches
   end
   for _, option in ipairs(data.options) do
-    local identifier = option_identifier(option)
-    local option_decision = remembered_kind(option)
-    if identifier ~= nil and option_decision == decision then
+    if remembered_kind(option) == decision then
       matches[#matches + 1] = option
     end
   end
@@ -262,35 +288,17 @@ function M.from_acp(data, workspace)
   return { kind = "unknown" }
 end
 
----Build the standard ACP result for an automatic permission decision.
+---An automatic decision covers only this operation. Without a matching once-only
+---kind, cancel a denial and leave an approval for explicit review.
 ---@param data table ACP permission request parameters.
 ---@param decision louiselm.permission.Decision Automatic decision.
----@return table? result Result when a matching ACP option exists.
+---@return table? result Selected option or cancellation. Nil requires review.
 function M.response(data, decision)
-  if decision == "ask" then
-    return nil
-  end
-  if decision == "deny" and type(data.options) ~= "table" then
+  local response = M.remembered_response(data, decision)
+  if response == nil and decision == "deny" then
     return { outcome = { outcome = "cancelled" } }
   end
-  if type(data.options) ~= "table" then
-    return nil
-  end
-  local wanted = decision == "allow" and { "allow", "approve", "yes" } or { "deny", "reject", "no", "cancel" }
-  for _, option in ipairs(data.options) do
-    local identifier, label = option_identifier(option)
-    if identifier ~= nil then
-      for _, word in ipairs(wanted) do
-        if label:find(word, 1, true) ~= nil then
-          return { outcome = { outcome = "selected", optionId = identifier } }
-        end
-      end
-    end
-  end
-  if decision == "deny" then
-    return { outcome = { outcome = "cancelled" } }
-  end
-  return nil
+  return response
 end
 
 ---Evaluate a normalized permission request.

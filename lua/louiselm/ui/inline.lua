@@ -154,6 +154,8 @@ local function handle_event(self, session, event)
       release(self)
       nvim.notify("louiselm: " .. err, nvim.log.levels.WARN)
     end
+  elseif event.type == "permission_invalid" then
+    nvim.notify("louiselm: " .. event.data.message, nvim.log.levels.WARN)
   elseif event.type == "turn_done" or event.type == "error" or event.type == "prompt_rejected" then
     finish(self)
   end

@@ -1222,13 +1222,23 @@ end
 ---@param result unknown ACP permission result.
 ---@param rpc_error? louiselm.acp.JsonRpcError Protocol error returned instead of a result.
 ---@return boolean sent
----@return string? error_message Duplicate response, remembered-permission, or ACP write failure.
+---@return string? error_message Duplicate or invalid response, remembered-permission, or ACP write failure.
 local function respond_permission(self, entry, result, rpc_error)
   if entry.answered then
     return false, "permission request was already answered"
   end
+  if rpc_error ~= nil then
+    return send_permission(self, entry, nil, rpc_error)
+  end
   local data = entry.data
-  local selected_decision, lifetime = Permission.gates.remembered_choice(data, result)
+  local selected_decision, lifetime, choice_error = Permission.gates.remembered_choice(data, result)
+  if choice_error ~= nil then
+    local sent, err = send_permission(self, entry, { outcome = { outcome = "cancelled" } })
+    if not sent then
+      return false, err
+    end
+    return false, "Permission request cancelled because " .. choice_error .. "."
+  end
   -- Without a command/file scope, only the Agent can remember this choice.
   if selected_decision ~= nil and lifetime ~= nil and data.operation.kind ~= "unknown" then
     local _, remember_error = self.permission_store:remember({
@@ -1246,7 +1256,7 @@ local function respond_permission(self, entry, result, rpc_error)
       return false, message
     end
   end
-  return send_permission(self, entry, result, rpc_error)
+  return send_permission(self, entry, result)
 end
 
 ---Automatic replies have no caller to receive a write failure or retry the request.
@@ -1254,11 +1264,13 @@ end
 ---@param respond fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string?
 ---@param result unknown
 ---@param rpc_error? louiselm.acp.JsonRpcError
+---@return boolean sent
 local function send_automatic_permission(self, respond, result, rpc_error)
   local sent, err = respond(result, rpc_error)
   if not sent then
     fail(self, err or "could not send ACP permission response")
   end
+  return sent
 end
 
 ---Answer a queued request from remembered permissions, or annotate it for a human decision.
@@ -1285,7 +1297,7 @@ local function apply_remembered_permission(self, entry)
   if remembered == "ask" then
     return false
   end
-  local response = Permission.gates.remembered_response(data, remembered)
+  local response = Permission.gates.response(data, remembered)
   if response == nil then
     data.remembered_decision = remembered
     return false
@@ -1419,6 +1431,16 @@ local function handle_request(self, request, respond)
   end
   if late then
     send_automatic_permission(self, respond, { outcome = { outcome = "cancelled" } })
+    return
+  end
+  local _, options_error = Permission.gates.index_options(request.params.options)
+  if options_error ~= nil then
+    if send_automatic_permission(self, respond, { outcome = { outcome = "cancelled" } }) then
+      emit(self, "permission_invalid", {
+        request_id = request.id,
+        message = "Permission request cancelled because " .. options_error .. ".",
+      })
+    end
     return
   end
   local data = {}

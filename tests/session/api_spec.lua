@@ -184,12 +184,12 @@ local function limits_capabilities()
   }
 end
 
-local function permission_request(process, acp_session_id, id, options)
+local function permission_request(process, acp_session_id, id, options, tool)
   local message = {
     jsonrpc = "2.0",
     id = id,
     method = "session/request_permission",
-    params = { sessionId = acp_session_id, options = options },
+    params = { sessionId = acp_session_id, options = options, toolCall = tool },
   }
   process.options.stdout(nil, assert(Protocol.encode(message)) .. "\n")
 end
@@ -5389,6 +5389,139 @@ T["new"]["publishes permission requests with a response function"] = function()
   restore_processes(original_system)
 end
 
+local function permission_session(policy)
+  local processes = fake_processes()
+  local root = nvim.fn.tempname()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }, nil, {
+    usage_directory = root,
+    permission_store = assert(Permission.store(nvim.fs.joinpath(root, "permissions.json"))),
+  }))
+  local session = assert(api:create_session("agent", { cwd = nvim.fn.getcwd(), permission_policy = policy }))
+  local process = processes[1]
+  respond(process, 1, { protocolVersion = 1, agentCapabilities = {} })
+  respond(process, 2, { sessionId = "agent-acp" })
+  local permissions = {}
+  session:on(function(event)
+    if event.type == "permission_requested" then
+      permissions[#permissions + 1] = event
+    end
+  end)
+  return session, process, api, permissions
+end
+
+-- Synthetic malformed offers (louiselm-uyhlv). Exercise the actual ACP replies
+-- and store even if an interactive client would choose the ambiguous ID.
+T["new"]["cancels duplicate permission IDs before a client can remember either decision"] = function()
+  local session, process, api, permissions = permission_session()
+  session:on(function(event)
+    if event.type == "permission_requested" then
+      assert(event.respond({ outcome = { outcome = "selected", optionId = "shared" } }))
+    end
+  end)
+  local allow = { optionId = "shared", kind = "allow_always" }
+  local deny = { optionId = "shared", kind = "reject_once" }
+  local reject = { option_id = "shared", kind = "reject_always" }
+  for id, options in ipairs({
+    { allow, deny },
+    { deny, allow },
+    { reject, allow },
+    { allow, reject },
+    { reject, "shared" },
+    { allow, "other", allow },
+  }) do
+    local writes = #process.writes
+    permission_request(process, "agent-acp", id, options, { kind = "execute", rawInput = { command = "private" } })
+    MiniTest.expect.equality(#process.writes, writes + 1)
+    MiniTest.expect.equality(assert(Protocol.decode(process.writes[writes + 1]:sub(1, -2))), {
+      jsonrpc = "2.0",
+      id = id,
+      result = { outcome = { outcome = "cancelled" } },
+    })
+    MiniTest.expect.equality(assert(api:list_permissions()), {})
+  end
+  MiniTest.expect.equality({ #permissions, session:inspect().status }, { 0, "ready" })
+end
+
+T["new"]["explains duplicate IDs before edit review without exposing tool data or creating Attention"] = function()
+  local session, process, api = permission_session()
+  local chat = assert(require("louiselm.ui.chat").new(api, { start_insert_on_switch = false }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  require("permission_attention")(chat)
+  assert(chat:attach(session))
+  local turn = assert(submit(session, "review an edit"))
+  local buffer = assert(chat:buffer())
+  local timer = assert(nvim.uv.new_timer())
+  MiniTest.finally(function()
+    timer:stop()
+    timer:close()
+  end)
+  local path = nvim.fn.tempname()
+  local warnings = {}
+  session:on(function(event)
+    if event.type == "permission_invalid" then
+      warnings[#warnings + 1] = event.data
+    end
+  end)
+  timer:start(0, 0, function()
+    permission_request(process, "agent-acp", 9, {
+      { optionId = "private-id", kind = "allow_always" },
+      { optionId = "private-id", kind = "reject_once" },
+    }, { kind = "edit", rawInput = { path = path, old_text = "private old", new_text = "private new" } })
+  end)
+  assert(nvim.wait(1000, function()
+    return #permission_outcomes(process) > 0 or session:inspect().status == "waiting_permission"
+  end))
+  MiniTest.expect.equality(permission_outcomes(process), { { id = 9, outcome = "cancelled" } })
+  local message = "Permission request cancelled because the Agent sent duplicate option IDs."
+  MiniTest.expect.equality(warnings, { { request_id = 9, message = message } })
+  assert(nvim.wait(1000, function()
+    return nvim.tbl_contains(nvim.api.nvim_buf_get_lines(buffer, 0, -1, false), "Warning: " .. message)
+  end))
+  local text = table.concat(nvim.api.nvim_buf_get_lines(buffer, 0, -1, false), "\n")
+  assert(not text:find("private", 1, true) and not text:find(path, 1, true))
+  MiniTest.expect.equality(chat.decisions:is_active(), false)
+  MiniTest.expect.equality(assert(chat.attention).entries, {})
+  MiniTest.expect.equality(session:inspect().status, "prompting")
+  MiniTest.expect.equality(session:queue_inspect().paused, false)
+  respond(process, turn, { stopReason = "end_turn" })
+  wait_ready(session)
+end
+
+T["new"]["unoffered permission selections cancel once and unblock the next decision"] = function()
+  local _, process, api, permissions = permission_session()
+  local options = { { optionId = "custom", kind = "agent_choice" }, { optionId = "yes", kind = "allow_always" } }
+  for id = 9, 14 do
+    permission_request(process, "agent-acp", id, options, { kind = "execute", rawInput = { command = "test" } })
+  end
+  for index, outcome in ipairs({
+    { outcome = "selected", optionId = "elsewhere" },
+    { outcome = "selected", optionId = false },
+    { outcome = "selected", optionId = "yes", option_id = "custom" },
+    { outcome = "cancelled", optionId = "yes" },
+  }) do
+    local event = assert(permissions[index])
+    MiniTest.expect.equality({ event.respond({ outcome = outcome }) }, {
+      false,
+      "Permission request cancelled because the answer did not identify an offered option.",
+    })
+    MiniTest.expect.equality(event.respond({ outcome = { outcome = "cancelled" } }), false)
+  end
+  local rpc_error = { code = -32602, message = "invalid request" }
+  assert(permissions[5].respond({ outcome = { outcome = "selected", optionId = "yes" } }, rpc_error))
+  MiniTest.expect.equality(assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2))).error, rpc_error)
+  assert(permissions[6].respond({ outcome = { outcome = "selected", optionId = "custom" } }))
+  MiniTest.expect.equality(permission_outcomes(process), {
+    { id = 9, outcome = "cancelled" },
+    { id = 10, outcome = "cancelled" },
+    { id = 11, outcome = "cancelled" },
+    { id = 12, outcome = "cancelled" },
+    { id = 14, outcome = "selected" },
+  })
+  MiniTest.expect.equality(assert(api:list_permissions()), {})
+end
+
 T["new"]["publishes overlapping permission requests one at a time"] = function()
   local processes, original_system = fake_processes()
   local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
@@ -5572,7 +5705,7 @@ T["new"]["reports failed cancellation and still retires every permission once"] 
   MiniTest.expect.equality(completions, { err })
 end
 
-for _, kind in ipairs({ "malformed", "invalid policy", "automatic" }) do
+for _, kind in ipairs({ "malformed", "invalid policy", "automatic", "duplicate option ID" }) do
   T["new"]["reports failed permission reply for " .. kind] = function()
     local processes = fake_processes()
     local api = assert(new_api({ agent = { provider = "test", command = "agent" } }))
@@ -5600,10 +5733,13 @@ for _, kind in ipairs({ "malformed", "invalid policy", "automatic" }) do
     local attempts = fail_permission_write(process, 9)
     permission_request(process, kind == "malformed" and "other" or "agent-acp", 9, {
       { optionId = "once", kind = "allow_once" },
+      kind == "duplicate option ID" and { optionId = "once", kind = "reject_once" } or nil,
     })
     MiniTest.expect.equality(#attempts, 1)
     if kind == "automatic" then
       MiniTest.expect.equality(attempts[1].result, { outcome = { outcome = "selected", optionId = "once" } })
+    elseif kind == "duplicate option ID" then
+      MiniTest.expect.equality(attempts[1].result, { outcome = { outcome = "cancelled" } })
     else
       MiniTest.expect.equality(attempts[1].error, {
         code = -32602,
@@ -5725,6 +5861,60 @@ T["new"]["attributes only matching sent permission rejections to failed tools"] 
   end
 end
 
+T["new"]["rejects malformed option lists before automatic approval or denial"] = function()
+  local policy = assert(Permission.auto_approve_scoped({ commands = { { "allowed" } } }))
+  local session, process = permission_session(policy)
+  local allow = { optionId = "yes", kind = "allow_once" }
+  local deny = { optionId = "no", kind = "reject_once" }
+  local invalid = {
+    { allow, deny, { option_id = "yes", kind = "reject_once" } },
+    { allow, deny, { optionId = "no", kind = "reject_once" } },
+    { allow, deny, { optionId = "other", option_id = "no" } },
+    { allow, deny, { optionId = 1 } },
+    { allow, deny, { optionId = "" } },
+    { allow, deny, "" },
+    { allow, deny, { name = "No ID" } },
+    {},
+    false,
+  }
+  for _, command in ipairs({ "allowed", "denied" }) do
+    local tool = { kind = "execute", rawInput = { command = command } }
+    for id, options in ipairs(invalid) do
+      local writes = #process.writes
+      permission_request(process, "agent-acp", id, options, tool)
+      MiniTest.expect.equality(#process.writes, writes + 1)
+      MiniTest.expect.equality(assert(Protocol.decode(process.writes[writes + 1]:sub(1, -2))).result, {
+        outcome = { outcome = "cancelled" },
+      })
+    end
+    permission_request(process, "agent-acp", 10, { allow, deny }, tool)
+    MiniTest.expect.equality(assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2))).result, {
+      outcome = { outcome = "selected", optionId = command == "allowed" and "yes" or "no" },
+    })
+  end
+  MiniTest.expect.equality(session:inspect().status, "ready")
+end
+
+T["new"]["automatic approval asks before a lasting grant and denial cancels without a one-time refusal"] = function()
+  local policy = assert(Permission.auto_approve_scoped({ commands = { { "allowed" } } }))
+  local session, process, api, permissions = permission_session(policy)
+  local tool = { kind = "execute", rawInput = { command = "allowed" } }
+  local always = { optionId = "a", kind = "allow_always" }
+  permission_request(process, "agent-acp", 9, { always }, tool)
+  MiniTest.expect.equality(permission_outcomes(process), {})
+  MiniTest.expect.equality(session:inspect().status, "waiting_permission")
+  MiniTest.expect.equality(permissions[1].data.options, { always })
+  assert(permissions[1].respond({ outcome = { outcome = "cancelled" } }))
+  tool.rawInput.command = "denied"
+  permission_request(process, "agent-acp", 10, { always, { optionId = "d", kind = "reject_always" } }, tool)
+  MiniTest.expect.equality(#permissions, 1)
+  MiniTest.expect.equality(permission_outcomes(process), {
+    { id = 9, outcome = "cancelled" },
+    { id = 10, outcome = "cancelled" },
+  })
+  MiniTest.expect.equality(assert(api:list_permissions()), {})
+end
+
 T["new"]["automatically responds only to explicitly scoped permission requests"] = function()
   local processes, original_system = fake_processes()
   local policy = assert(Permission.policy("auto-approve-scoped", { paths = { "/tmp/project" } }))
@@ -5815,6 +6005,9 @@ T["new"]["history follows queued permission replacement"] = function()
   local first = assert(read())
   MiniTest.expect.equality(first.current_permission.title, "First")
   MiniTest.expect.equality(first.current_permission.command, '["make","test"]')
+  permission_request(process, "agent-acp", 11, { "shared", { option_id = "shared", kind = "reject_once" } })
+  MiniTest.expect.equality(permission_outcomes(process), { { id = 11, outcome = "cancelled" } })
+  MiniTest.expect.equality(assert(read(first.revision, first.subject)).current_permission, first.current_permission)
   assert(events[1].respond({ outcome = { outcome = "selected", optionId = "allow" } }))
   local _, stale = read(first.revision, first.subject)
   MiniTest.expect.equality(stale, "stale_subject")
@@ -5824,9 +6017,59 @@ T["new"]["history follows queued permission replacement"] = function()
   local result, reason = session:answer_phone(second.subject, second.revision, second.revision, 1, {})
   MiniTest.expect.equality({ result, reason }, { "not_sent", "stale_subject" })
   assert(events[2].respond({ outcome = { outcome = "selected", optionId = "allow" } }))
-  MiniTest.expect.equality(assert(read()).current_permission, nil)
+  local page = assert(read())
+  MiniTest.expect.equality(page.current_permission, nil)
+  MiniTest.expect.equality(
+    { session:answer_phone(page.subject, page.revision, page.revision, 1, {}) },
+    { "not_sent", "stale_subject" }
+  )
+  MiniTest.expect.equality(#events, 2)
   api:dispose()
   restore_processes(original_system)
+end
+
+T["new"]["replays explicit lifetimes only through unique IDs even when labels and kinds repeat"] = function()
+  local _, process, api, permissions = permission_session()
+  for index, choice in ipairs({ { "reject", "deny", "session" }, { "allow", "allow", "always" } }) do
+    local kind, decision, lifetime = unpack(choice)
+    local tool = { kind = "execute", rawInput = { command = kind } }
+    local once = { optionId = "once", kind = kind .. "_once", name = "Same" }
+    local remember = { option_id = "Grant", kind = kind .. "_" .. lifetime, name = "Same" }
+    permission_request(process, "agent-acp", 9, {
+      once,
+      { optionId = "grant", kind = remember.kind, name = "Same" },
+      remember,
+    }, tool)
+    local answer = { outcome = { outcome = "selected", optionId = "Grant" } }
+    assert(permissions[index].respond(answer))
+    MiniTest.expect.equality(assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2))).result, answer)
+    local rules = assert(api:list_permissions())
+    MiniTest.expect.equality(#rules, index)
+    local rule = assert(nvim.tbl_filter(function(item)
+      return item.command[1] == kind
+    end, rules)[1])
+    MiniTest.expect.equality({ rule.decision, rule.lifetime }, { decision, lifetime })
+    permission_request(process, "agent-acp", 10, { once, { optionId = "once", kind = "allow_always" } }, tool)
+    MiniTest.expect.equality(assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2))).result, {
+      outcome = { outcome = "cancelled" },
+    })
+    permission_request(process, "agent-acp", 11, { remember, once }, tool)
+    MiniTest.expect.equality(assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2))).result, {
+      outcome = { outcome = "selected", optionId = "once" },
+    })
+    MiniTest.expect.equality(#permissions, index)
+    permission_request(process, "agent-acp", 12, { remember }, tool)
+    if decision == "deny" then
+      MiniTest.expect.equality(#permissions, index)
+    else
+      MiniTest.expect.equality(permissions[index + 1].data.remembered_decision, "allow")
+      assert(permissions[index + 1].respond({ outcome = { outcome = "cancelled" } }))
+    end
+    MiniTest.expect.equality(assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2))).result, {
+      outcome = { outcome = "cancelled" },
+    })
+    MiniTest.expect.equality(assert(api:list_permissions()), rules)
+  end
 end
 
 T["new"]["remembers one whole shell string when the Agent omits the tool kind"] = function()

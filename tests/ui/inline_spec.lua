@@ -402,6 +402,38 @@ T["inline"]["cancellation drops late chunks and permits another invocation after
   end, 1))
 end
 
+T["inline"]["an invalid permission warns without ending inline output or editing the source"] = function()
+  local buffer = new_buffer({ "old" })
+  local session = fake_session()
+  local inline = assert(Inline.new(fake_api(session), { agents = { "claude" } }))
+  MiniTest.finally(function()
+    inline:dispose()
+  end)
+  assert(inline:run("rewrite"))
+  local function warn(message)
+    session:emit({ type = "permission_invalid", session_id = "inline-1", data = { request_id = 9, message = message } })
+  end
+  local function messages()
+    return nvim.api.nvim_exec2("messages", { output = true }).output
+  end
+  warn("Cancelled inline permission with duplicate option IDs.")
+  session:emit({ type = "chunk", session_id = "inline-1", data = { text = "next" } })
+  assert(nvim.wait(1000, function()
+    return nvim.api.nvim_buf_get_lines(buffer, 0, -1, false)[1] == "nextold"
+  end))
+  assert(messages():find("Cancelled inline permission with duplicate option IDs.", 1, true))
+  warn("Late inline permission warning")
+  inline:dispose()
+  local drained = false
+  nvim.schedule(function()
+    drained = true
+  end)
+  assert(nvim.wait(1000, function()
+    return drained
+  end))
+  MiniTest.expect.equality(messages():find("Late inline permission warning", 1, true), nil)
+end
+
 T["inline"]["disposal cancels queued permissions and cannot revive the source buffer"] = function()
   local buffer = new_buffer({ "old" })
   local session = fake_session()

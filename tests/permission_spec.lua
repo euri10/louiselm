@@ -297,4 +297,57 @@ T["remembered"]["uses exact ACP option kinds instead of labels"] = function()
   MiniTest.expect.equality(Permission.gates.remembered_response({ options = { "allow" } }, "allow"), nil)
 end
 
+T["remembered"]["a repeated ID never identifies a decision or lifetime"] = function()
+  local gates = Permission.gates
+  local allow = { optionId = "shared", kind = "allow_always" }
+  local deny = { optionId = "shared", kind = "reject_once" }
+  local selected = { outcome = { outcome = "selected", optionId = "shared" } }
+  for _, options in ipairs({ { allow, deny }, { deny, allow } }) do
+    local data = { options = options }
+    local decision, lifetime, err = gates.remembered_choice(data, selected)
+    MiniTest.expect.equality({ decision, lifetime }, {})
+    MiniTest.expect.equality(err, "the Agent sent duplicate option IDs")
+    MiniTest.expect.equality(gates.remembered_response(data, "deny"), nil)
+    MiniTest.expect.equality(gates.decision_options(data, "deny"), {})
+    MiniTest.expect.equality(gates.response(data, "allow"), nil)
+    MiniTest.expect.equality(gates.response(data, "deny"), { outcome = { outcome = "cancelled" } })
+  end
+end
+
+T["policy"]["automatic answers use only the exact once-only kind in either order"] = function()
+  -- Antigravity 1.1.1 offered allow_always before allow_once and reject_once
+  -- (louiselm-ubqr2, ~/.local/state/acp-llm-adapter/proxy/sessions/
+  -- d04b77b3-6061-4a74-9f01-8a3f9ef67155/log.jsonl). IDs and other orders are synthetic.
+  local always = { optionId = "a", kind = "allow_always" }
+  local allow = { optionId = "b", kind = "allow_once" }
+  local reject = { optionId = "c", kind = "reject_once" }
+  local never = { optionId = "d", kind = "reject_always" }
+  for _, options in ipairs({
+    { always, allow, reject },
+    { never, reject, always, allow },
+    { allow, always, reject, never },
+    { { optionId = "e", kind = "allow_session" }, allow, { optionId = "c", kind = "deny_once" } },
+  }) do
+    for decision, id in pairs({ allow = "b", deny = "c" }) do
+      MiniTest.expect.equality(Permission.gates.response({ options = options }, decision), {
+        outcome = { outcome = "selected", optionId = id },
+      })
+    end
+  end
+end
+
+T["policy"]["names, IDs and unfamiliar kinds never decide automatic permission"] = function()
+  for _, options in ipairs({
+    { { optionId = "a", name = "Allow and do not ask again" }, { optionId = "b", name = "Reject" } },
+    { { optionId = "a", name = "Don't allow" }, { optionId = "b", name = "Allow" } },
+    { { optionId = "a", kind = "disallow" }, { optionId = "b", kind = "unknown" } },
+    { "yes", "no", "allow_once", "reject_once" },
+  }) do
+    MiniTest.expect.equality(Permission.gates.response({ options = options }, "deny"), {
+      outcome = { outcome = "cancelled" },
+    })
+    MiniTest.expect.equality(Permission.gates.response({ options = options }, "allow"), nil)
+  end
+end
+
 return T

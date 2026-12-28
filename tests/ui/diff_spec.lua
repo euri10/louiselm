@@ -423,6 +423,31 @@ T["review"]["shows an edit and sends an allow response"] = function()
   nvim.fn.delete(path)
 end
 
+T["review"]["a name alone cannot authorize an edit or turn refusal into approval"] = function()
+  local path = temp_file({ "before" })
+  local diff = Diff.new()
+  MiniTest.finally(function()
+    diff:dispose()
+    nvim.fn.delete(path)
+  end)
+  local responses = {}
+  assert(diff:open({
+    operation = { kind = "file_edit", path = path },
+    toolCall = { rawInput = { content = "after\n" } },
+    options = {
+      { optionId = "yes", name = "Allow and do not ask again" },
+      { optionId = "no", name = "Reject" },
+    },
+  }, function(result)
+    responses[#responses + 1] = result
+    return true
+  end))
+  MiniTest.expect.equality({ diff:accept() }, { false, "permission request has no matching allow option" })
+  MiniTest.expect.equality(responses, {})
+  assert(diff:reject())
+  MiniTest.expect.equality(responses, { { outcome = { outcome = "cancelled" } } })
+end
+
 T["review"]["rejects through d q and Escape"] = function()
   local path = temp_file({ "before" })
   for _, key in ipairs({ "d", "q", "<Esc>" }) do
@@ -715,7 +740,7 @@ T["review"]["restored preview rejects saved custom mappings from before it was h
   assert(diff:open({
     operation = { kind = "file_edit", path = path },
     toolCall = { rawInput = { content = "after\n" } },
-    options = { "allow", "deny" },
+    options = { { optionId = "allow", kind = "allow_once" }, { optionId = "deny", kind = "reject_once" } },
   }, function(result)
     responses[#responses + 1] = result
     return true

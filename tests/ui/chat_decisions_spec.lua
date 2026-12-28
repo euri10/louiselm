@@ -334,7 +334,7 @@ T["interaction and Diff response failures are reported once by their decision ow
         request_id = "failed",
         operation = { kind = "file_edit", path = path },
         toolCall = { rawInput = { content = "after\n" } },
-        options = { "allow", "deny" },
+        options = { { optionId = "allow", kind = "allow_once" }, { optionId = "deny", kind = "reject_once" } },
       }, failed_response)
       key(nvim.api.nvim_get_current_buf(), "a")()
     end
