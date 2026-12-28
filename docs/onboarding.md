@@ -27,9 +27,7 @@ sqlite3 :memory: "SELECT sqlite_version(), json_valid('{}');"
 ## Quick start: Codex
 
 Install [`codex-acp`](https://github.com/agentclientprotocol/codex-acp#installation)
-if you need it.
-It brings its own copy of Codex. Sign in with ChatGPT or use the adapter's
-`CODEX_API_KEY` or `OPENAI_API_KEY` option.
+if you need it. It includes Codex.
 
 ```sh
 npm install --global @agentclientprotocol/codex-acp
@@ -40,9 +38,32 @@ If npm stops with `EACCES`, your system owns its global folder. Follow
 [npm's steps for this error](https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally)
 instead of using `sudo`.
 
-Open a terminal in your project. These commands create a fresh folder in
-your home directory, even if your project already has a `quickstart.lua`.
-Save the path they print for [cleanup](#remove-it).
+Check whether you're already signed in. By default, `cli` runs the copy
+of Codex that comes with the adapter.
+
+```sh
+codex-acp cli login status
+```
+
+If you're signed in, skip to the download. If you see `Not logged in`,
+run this command and finish signing in with ChatGPT in your browser.
+
+```sh
+codex-acp cli login
+```
+
+For [API key login](https://developers.openai.com/codex/auth/), skip browser
+sign-in. With the key already in your environment, run the whole line below.
+Use `CODEX_API_KEY` in place of `OPENAI_API_KEY` if that's your variable.
+Keep the key out of your Neovim configuration.
+
+```sh
+printenv OPENAI_API_KEY | codex-acp cli login --with-api-key
+```
+
+**Download the example** from a terminal in your project. These commands
+create a fresh folder in your home directory, even if your project already
+has a `quickstart.lua`. Save the path they print for [cleanup](#remove-it).
 
 ```sh
 trial=$(mktemp -d "$HOME/louiselm-trial.XXXXXXXX") &&
@@ -72,8 +93,9 @@ test -f "${trial:?}/quickstart.lua" &&
   nvim -u "$trial/quickstart.lua"
 ```
 
-Check that health finds `codex-acp`. Open the [Tutor](tutorial.md) for a
-first task, then start the chat.
+Run these commands in Neovim. The health check reports the `codex-acp`
+version in `:messages` when it finishes. The [Tutor](tutorial.md) gives
+you a first task.
 
 ```vim
 :checkhealth louiselm
@@ -81,9 +103,11 @@ first task, then start the chat.
 :LouiselmChat
 ```
 
-You can read the Tutor without an Agent. Finding an executable or completing
-the ACP handshake does not prove that login, prompts, permissions or
-cancellation work.
+Type a short question at the `>` prompt and press Enter to send it.
+If you're in Normal mode, press Enter first to move to the prompt.
+If Codex asks you to sign in, close the trial, check `codex-acp cli login status`
+in the same terminal and finish signing in before starting Neovim again.
+You can read the Tutor without an Agent.
 
 Neovim tries to connect to the local phone-control service after setup.
 Phone Session actions are off by default. An unlocked phone with **Read content**

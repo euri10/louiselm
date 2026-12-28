@@ -94,6 +94,13 @@ Open a terminal in your project. Install Codex ACP if you need it.
 npm install --global @agentclientprotocol/codex-acp
 ```
 
+If you haven't signed in to Codex on this computer, run this command
+and finish signing in with ChatGPT in your browser.
+
+```sh
+codex-acp cli login
+```
+
 Download the example into a new folder. Save the path it prints for cleanup.
 
 ```sh
@@ -114,14 +121,17 @@ test -f "${trial:?}/quickstart.lua" &&
   nvim -u "$trial/quickstart.lua"
 ```
 
-Then, inside Neovim:
+Run these commands in Neovim. The adapter version appears in `:messages`
+when the health check finishes.
 
 ```vim
 :checkhealth louiselm
 :LouiselmChat
 ```
 
-While the first Agent works, open a second Session with `:LouiselmSessionNew`.
+Type a short question at the `>` prompt and press Enter to send it.
+If you're in Normal mode, press Enter first to move to the prompt.
+While the Agent works, open a second Session with `:LouiselmSessionNew`.
 
 The [install guide](docs/onboarding.md) shows how to sign in, use another
 Agent, move the setup to your own configuration, or
