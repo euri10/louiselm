@@ -6,7 +6,30 @@ keeps the original audio and metadata in private storage. This works before
 pairing, offline, with Neovim stopped and with Session control disabled.
 A note never enters a Session draft. Open the **⋮** menu for **Saved** or
 **Settings**. Settings holds pairing, recording uploads, notifications,
-Session access, Action history and the offline storage limit.
+Session access, Action history, the offline storage limit and
+[temporary screenshots](#temporary-screenshots).
+
+## Temporary screenshots
+
+LouiseLM blocks screenshots and screen recording by default where Android
+supports it. On Android 13 or later, open **⋮ → Settings → Screenshots**.
+Read the warning and tap **Allow screenshots** to return to Sessions. Use
+the usual Android buttons, such as **Power + Volume down** on a Pixel.
+Tap **Screenshots on · Turn off** at the top to stop.
+
+While this is on, screen recording and screen sharing can also show messages,
+drafts and other visible information. Use sample text for feedback. Android
+saves the pictures. They can stay on your phone or sync to a photo service
+after you turn screenshots off. LouiseLM never sends them. Check each image
+before you share it.
+
+Leaving the app, locking the phone or rotating it ends the permission.
+Opening a Settings detail page or a private dialog such as Send review also
+turns it off before showing the content. Pairing and approval codes stay
+protected. Returning to the previous screen never turns screenshots back on.
+Recents previews stay disabled. Android 11 and 12 keep screenshots blocked
+because the separate [Recents control](https://developer.android.com/reference/android/app/Activity#setRecentsScreenshotEnabled(boolean))
+requires Android 13.
 
 ## Build
 
@@ -490,6 +513,8 @@ the replacement finished.
 
 Waiting messages appear in dashed bubbles below the work status. The heading
 names the Agent and shows the count. The first message says **Runs next**.
+Once the Agent gets a message, its queue bubble disappears. You can still
+see the message in the conversation when its history is available.
 For a longer list, tap a two-line preview to read more or **Show … more**
 to reveal the remaining messages. Tap the three dots on a waiting message to
 cancel, move or replace it. A read-only Session shows the messages without
@@ -722,8 +747,8 @@ timer and decrypted presentation is cleared on screen lock or Activity
 destruction. Screen-off also drops the local and read keys. Unlocking the phone
 silently reloads the selected Session, offline copy or detached draft and
 restores its scroll position, including loaded conversation history when still
-available. Brief app switching hides protected content; screenshots and
-recording are blocked where the system supports it. Text explicitly copied out
+available. Brief app switching hides protected content and turns off
+[temporary screenshots](#temporary-screenshots). Text explicitly copied out
 cannot be recalled. The upgrade discards old-format downloaded copies, including
 pins, and saves them again from current authorized reads.
 

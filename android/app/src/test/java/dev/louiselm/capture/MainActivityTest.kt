@@ -231,24 +231,30 @@ class MainActivityTest {
     @Test
     @Config(sdk = [30, 34, 37])
     fun recordingStaysAboveSystemInsetsWhileSessionsAreStillLoading() {
-        val page = activity.scroll.parent as ViewGroup
+        val content = activity.findViewById<ViewGroup>(android.R.id.content)
         val insets = WindowInsetsCompat.Builder()
             .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 24, 0, 48))
             .setInsets(WindowInsetsCompat.Type.displayCutout(), Insets.of(12, 32, 0, 0))
             .build()
-        repeat(2) { ViewCompat.dispatchApplyWindowInsets(page, insets) }
-        assertEquals(12, page.paddingLeft)
-        assertEquals(32, page.paddingTop)
-        assertEquals(48, page.paddingBottom)
-        page.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
+        repeat(2) { ViewCompat.dispatchApplyWindowInsets(content, insets) }
+        content.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY))
-        page.layout(0, 0, 400, 600)
-        val button = button(R.string.start_capture)
-        val bounds = Rect()
-        button.getDrawingRect(bounds)
-        page.offsetDescendantRectToMyCoords(button, bounds)
-        assertTrue(bounds.top >= activity.scroll.bottom)
-        assertTrue(bounds.bottom <= page.height - page.paddingBottom)
+        content.layout(0, 0, 400, 600)
+        fun bounds(view: View) = Rect().apply {
+            view.getDrawingRect(this)
+            content.offsetDescendantRectToMyCoords(view, this)
+        }
+        val page = activity.scroll.parent as ViewGroup
+        val viewport = bounds(page).apply {
+            left += page.paddingLeft
+            top += page.paddingTop
+            right -= page.paddingRight
+            bottom -= page.paddingBottom
+        }
+        assertEquals(Rect(12, 32, 400, 552), viewport)
+        val record = bounds(button(R.string.start_capture))
+        assertTrue(record.top >= bounds(activity.scroll).bottom)
+        assertTrue(viewport.contains(record))
         val id = startFixture()
         val timer = views(page).filterIsInstance<android.widget.Chronometer>().single()
         assertTrue(timer.isShown)

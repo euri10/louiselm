@@ -154,7 +154,7 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
         } else if (!stopped) queue.stop?.let { stop ->
             line(section, activity.getString(R.string.phone_stop_outcome, queueCancellation(stop.status)))
         }
-        queue.active?.let { active ->
+        queue.active?.takeUnless { it.status == "dispatched" }?.let { active ->
             if (active.status == "uncertain") uncertain(active.entry)
             else {
                 val row = bubble()
@@ -162,7 +162,7 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
                 message(row, active.entry)
             }
         }
-        queue.replacement?.let { replacement ->
+        queue.replacement?.takeUnless { it.status == "dispatched" }?.let { replacement ->
             when (replacement.status) {
                 "uncertain" -> uncertain(replacement.entry)
                 "cancelling" -> {
@@ -236,7 +236,6 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
 
     private fun queueState(status: String): String = activity.getString(when (status) {
         "admitting" -> R.string.phone_queue_state_admitting
-        "dispatched" -> R.string.phone_queue_state_dispatched
         "not_sent" -> R.string.phone_queue_state_not_sent
         "uncertain" -> R.string.phone_queue_state_uncertain
         "cancelling" -> R.string.phone_queue_state_cancelling

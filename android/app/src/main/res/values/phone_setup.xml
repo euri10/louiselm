@@ -47,6 +47,15 @@
     <string name="setup_uploads">Recording uploads</string>
     <string name="setup_notify">Notifications</string>
     <string name="setup_storage">Offline storage</string>
+    <string name="setup_screenshots">Screenshots</string>
+    <string name="setup_screenshots_disabled">Off · Allow temporarily</string>
+    <string name="setup_screenshots_enabled">On · Tap to turn off</string>
+    <string name="setup_screenshots_warning">Your private text may be visible</string>
+    <string name="setup_screenshots_risk">Screen recording and screen sharing can also show messages and drafts. Saved images remain after you turn this off.</string>
+    <string name="setup_screenshots_lifetime">Screenshots turn off when you leave the app, lock or rotate your phone, open a Settings detail page or open a private dialog.</string>
+    <string name="setup_screenshots_how">Use your usual screenshot buttons. LouiseLM sends no images.</string>
+    <string name="setup_screenshots_allow">Allow screenshots</string>
+    <string name="setup_screenshots_stop">Screenshots on · Turn off</string>
     <string name="setup_paired">Paired with my laptop</string>
     <string name="setup_not_paired">Not paired</string>
     <string name="setup_on">On</string>

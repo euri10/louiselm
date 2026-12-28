@@ -3859,6 +3859,9 @@ class PhoneControlActivityTest {
         display("stopping", queue.copy(paused = true, entries = queue.entries.take(1), replacement = replacement))
         assertTrue(visibleText("Stopping Codex to send this"))
         assertFalse(shownButtonText("Continue").isEnabled)
+        display("unsent", queue.copy(paused = true, replacement = replacement.copy(status = "unsent", cancellation = "not_sent")))
+        assertTrue(visibleText("Stop and send replacement · unsent"))
+        assertTrue(visibleText(replacement.entry.text))
         display("uncertain", queue.copy(uncertain = true, entries = queue.entries.drop(1),
             active = PhoneQueueActive(queue.entries.first(), "uncertain")))
         assertTrue(visibleText("We do not know if Codex got it. Check in Neovim before you send it again."))
@@ -3890,6 +3893,36 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w392dp-h800dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun waitingMessageLeavesTheQueueWhenDispatchedButStaysInTheConversation() {
+        openQueueExample()
+        val queue = requireNotNull(PhoneScreenFixture.sessionQueue)
+        val (first, second) = queue.entries
+        assertWaitingBlocks(queue.entries, paused = false)
+        fun refresh(active: PhoneQueueActive, waiting: List<PhoneQueueEntry>) {
+            PhoneScreenFixture.sessionQueue = queue.copy(revision = ++PhoneScreenFixture.revision,
+                entries = waiting, active = active)
+            button(R.string.phone_refresh).performClick()
+            repeat(8) { drainBackground() }
+        }
+        refresh(PhoneQueueActive(first, "admitting"), listOf(second))
+        assertTrue(visibleText("Active · admission in progress"))
+        assertTrue(visibleText(first.text))
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(3, "user", first.text, false))
+        refresh(PhoneQueueActive(first, "dispatched"), listOf(second))
+        assertFalse(visibleText("Active · dispatched"))
+        val sent = shownText(first.text)
+        assertEquals(activity.getString(R.string.phone_user_message, first.text), sent.contentDescription)
+        assertWaitingBlocks(listOf(second), paused = false)
+        activity.savedPicture("dispatched", bottom = true)
+        refresh(PhoneQueueActive(second, "dispatched"), emptyList())
+        assertFalse(visibleText(second.text))
+        assertFalse(visibleLabels(activity.conversation).any { it.startsWith("Waiting for ") || it == "Active · dispatched" })
+        assertEquals(0, PhoneScreenFixture.queueCalls + PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
     fun groupedQueueManagementFollowsTheDisplayedOrderAndRevision() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
@@ -3904,12 +3937,9 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, false, false, entries, active, null)
         val store = openTextDraftSession(fixtureTarget())
         openFixtureAccess()
-        val initialRows = assertWaitingBlocks(entries, paused = false)
-        val activeBlock = shownText("Active · dispatched").parent as ViewGroup
-        assertEquals(listOf("Active · dispatched", active.entry.text),
-            views(activeBlock).filterIsInstance<TextView>().map { it.text.toString() }.toList())
-        val section = activeBlock.parent as ViewGroup
-        assertTrue(section.indexOfChild(activeBlock) < section.indexOfChild(initialRows.first()))
+        assertWaitingBlocks(entries, paused = false)
+        assertFalse(visibleText("Active · dispatched"))
+        assertFalse(visibleText(active.entry.text))
         assertFalse(visibleText("Continue"))
 
         val reordered = listOf(entries[2], entries[0], entries[1])
@@ -5924,15 +5954,10 @@ class PhoneControlActivityTest {
         assertTrue(visibleText("Paused · 2"))
         val rows = assertWaitingBlocks(queue.entries, paused = true)
         assertTrue(rows.all { views(it).filterIsInstance<Button>().single().isEnabled })
-        val replacementHeading = shownText("Stop and send replacement · dispatched")
-        val replacement = replacementHeading.parent as ViewGroup
-        assertTrue(replacementHeading.createAccessibilityNodeInfo().isHeading)
-        assertSame(rows.last().parent, replacement.parent)
-        assertTrue(replacement !in rows && replacement.background != null)
-        val section = replacement.parent as ViewGroup
-        assertTrue(section.indexOfChild(replacement) < section.indexOfChild(rows.first()))
-        assertEquals(listOf("Stop and send replacement · dispatched", "reviewed replacement", "Target cancellation: acknowledged"),
-            views(replacement).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }.toList())
+        val labels = visibleLabels(rows.first().parent as ViewGroup)
+        assertFalse("Stop and send replacement · dispatched" in labels)
+        assertFalse("reviewed replacement" in labels)
+        assertFalse("Target cancellation: acknowledged" in labels)
         assertTrue(visibleText("Stop: acknowledged"))
         assertTrue(queue.paused)
         assertEquals(0, PhoneScreenFixture.queueCalls)
@@ -10216,7 +10241,7 @@ class PhoneControlActivityTest {
     @Test
     @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h860dp-port-xhdpi")
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
-    fun settingsGroupsSixNamedRowsAtBothTextSizes() {
+    fun settingsGroupsNamedRowsAtBothTextSizes() {
         for (scale in listOf(1f, 2f)) {
             controller.close()
             RuntimeEnvironment.setFontScale(scale)
@@ -10224,7 +10249,7 @@ class PhoneControlActivityTest {
             openWorkspaceTool("Settings")
             repeat(3) { drainBackground() }
             val labels = listOf("Pairing", "Recording uploads", "Notifications", "Phone access",
-                "Action history", "Offline storage")
+                "Action history", "Offline storage", "Screenshots")
             val rows = views(activity.setup.panel).filterIsInstance<Button>().filter { it.isShown }.toList()
             assertEquals(labels, rows.map { it.text.toString() })
             for (button in rows) {
@@ -10237,6 +10262,54 @@ class PhoneControlActivityTest {
             activity.savedPicture("settings")
             activity.savedPicture("settings-end", bottom = true)
         }
+    }
+
+    private fun openScreenshotSession(): PendingPhoneActionStore {
+        val store = openBusyFixture(fromSessionList = true)
+        openWorkspaceTool("Settings")
+        shownButtonText("Screenshots").performClick()
+        shownButtonText("Allow screenshots").performClick()
+        repeat(5) { drainBackground() }
+        assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE == 0)
+        card("Selected Session").performClick()
+        repeat(6) { drainBackground() }
+        replyInput().setText("Sample draft")
+        repeat(5) { drainBackground() }
+        assertTrue(visibleText("Sample draft"))
+        assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE == 0)
+        assertTrue(shownButtonText("Screenshots on · Turn off").isEnabled)
+        return store
+    }
+
+    @Test
+    @Config(sdk = [34, 37])
+    fun screenshotsEndBeforeSendReviewAndStayOffAfterCancel() {
+        openScreenshotSession()
+        val dialog = openBusySendReview()
+        assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        repeat(4) { drainBackground() }
+        assertFalse(dialog.isShowing)
+        assertFalse(visibleText("Screenshots on · Turn off"))
+        assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        assertEquals("Sample draft", replyInput().text.toString())
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun screenshotsStayOffAcrossRotationAndRestart() {
+        val store = openScreenshotSession()
+        val saved = rotateSession(Configuration.ORIENTATION_LANDSCAPE, store)
+        assertNoSavedContent(saved, "Screenshots on", "Sample draft")
+        repeat(10) { drainBackground() }
+        assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        assertFalse(visibleText("Screenshots on · Turn off"))
+        controller.close()
+        create()
+        openFixtureAccess(act = false)
+        assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        assertFalse(visibleText("Screenshots on · Turn off"))
     }
 
     @Test

@@ -78,7 +78,7 @@ class PhoneSetupActivityTest {
     fun prepare() {
         PhoneScreenFixture.reset()
         val app = RuntimeEnvironment.getApplication()
-        shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
+        shadowOf(app).grantPermissions(Manifest.permission.CAMERA, "${app.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
         shadowOf(app.getSystemService(KeyguardManager::class.java)).setIsDeviceLocked(false)
         shadowOf(app.getSystemService(PowerManager::class.java)).turnScreenOn(true)
         controller = Robolectric.buildActivity(SetupWindow::class.java)
@@ -113,10 +113,9 @@ class PhoneSetupActivityTest {
         inspectOutputs()
     }
 
-    private fun click(id: Int) {
-        val label = activity.getString(id)
-        labels.filterIsInstance<Button>().single { it.isShown && it.text.toString() == label }.performClick()
-    }
+    private fun button(label: String) = labels.filterIsInstance<Button>().single { it.isShown && it.text.toString() == label }
+
+    private fun click(id: Int) = button(activity.getString(id)).performClick()
 
     private fun clean(value: String) {
         val text = value.replace("\u0000", "")
@@ -253,6 +252,123 @@ class PhoneSetupActivityTest {
     fun protectedActivityDeclinesRecentsSnapshots() {
         start(PhoneControlStatus.Disabled)
         assertFalse(activity.recentsEnabled)
+    }
+
+    private fun settings() {
+        click(R.string.phone_tools_more)
+        click(R.string.home_settings)
+    }
+
+    private fun checkScreenshots(allowed: Boolean) {
+        assertEquals(allowed, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE == 0)
+        assertEquals(allowed, labels.any { it.isShown && it.text == "Screenshots on · Turn off" })
+        assertFalse(activity.recentsEnabled)
+    }
+
+    private fun askForScreenshots(): Button {
+        settings()
+        button("Screenshots").performClick()
+        checkScreenshots(false)
+        val warning = labels.filter { it.isShown }.joinToString(" ") { it.text }
+        for (phrase in listOf("recording", "screen sharing", "saved", "leave")) {
+            assertTrue(phrase, warning.contains(phrase, ignoreCase = true))
+        }
+        return button("Allow screenshots")
+    }
+
+    private fun enableScreenshots() {
+        askForScreenshots().performClick()
+        checkScreenshots(true)
+        assertTrue(button(activity.getString(R.string.phone_tools_more)).isShown)
+    }
+
+    @Test
+    @Config(sdk = [30])
+    fun screenshotsStayBlockedWithoutSeparateRecentsProtection() {
+        start(PhoneControlStatus.Disabled, openSetup = false)
+        settings()
+        assertFalse(labels.any { it.isShown && it.text == "Screenshots" })
+        audit()
+    }
+
+    @Test
+    fun screenshotsRequireConsentAndTurnOffWithoutLeavingSessions() {
+        start(PhoneControlStatus.Disabled, openSetup = false)
+        checkScreenshots(false)
+        val stale = askForScreenshots()
+        click(android.R.string.cancel)
+        stale.performClick()
+        checkScreenshots(false)
+        click(R.string.phone_sessions)
+        enableScreenshots()
+        button("Screenshots on · Turn off").performClick()
+        checkScreenshots(false)
+        assertEquals(0, PhoneScreenFixture.sends)
+        assertNull(shadowOf(activity).nextStartedActivity)
+    }
+
+    @Test
+    fun screenshotsEndOnPauseOrScreenOffAndNeverResumeSilently() {
+        start(PhoneControlStatus.Disabled, openSetup = false)
+        enableScreenshots()
+        controller.pause()
+        checkScreenshots(false)
+        controller.resume()
+        checkScreenshots(false)
+        enableScreenshots()
+        val power = shadowOf(activity.getSystemService(PowerManager::class.java))
+        power.turnScreenOn(false)
+        main.idle()
+        checkScreenshots(false)
+        power.turnScreenOn(true)
+        main.idle()
+        repeat(4) { drain() }
+        checkScreenshots(false)
+    }
+
+    @Test
+    fun screenshotsEndWhenSwitchingAppsInSplitScreenWithoutPausing() {
+        start(PhoneControlStatus.Disabled, openSetup = false)
+        enableScreenshots()
+        controller.topActivityResumed(false)
+        checkScreenshots(false)
+        controller.topActivityResumed(true)
+        checkScreenshots(false)
+        val allow = askForScreenshots()
+        controller.topActivityResumed(false)
+        allow.performClick()
+        checkScreenshots(false)
+        controller.topActivityResumed(true)
+        checkScreenshots(false)
+    }
+
+    @Test
+    fun screenshotsEndBeforePairingAndStayBlockedThroughConfirmationAndReturn() {
+        start(PhoneControlStatus.Unpaired, openSetup = false)
+        enableScreenshots()
+        settings()
+        checkScreenshots(true)
+        click(R.string.setup_pairing)
+        checkScreenshots(false)
+        scan()
+        frame()
+        click(R.string.phone_sessions)
+        checkScreenshots(false)
+    }
+
+    @Test
+    fun screenshotsEndBeforePhoneAccessAndStayBlockedThroughCodeAndReturn() {
+        start(PhoneControlStatus.Disabled, openSetup = false)
+        enableScreenshots()
+        settings()
+        click(R.string.phone_enable)
+        checkScreenshots(false)
+        click(R.string.setup_continue)
+        drain()
+        audit(comparing = true)
+        click(R.string.phone_sessions)
+        checkScreenshots(false)
+        audit()
     }
 
     private fun scan() {

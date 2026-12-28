@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.Build
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
@@ -87,6 +88,12 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
         setText(R.string.setup_storage)
         setOnClickListener { storage() }
     }
+    private val screenshots = Button(activity).apply {
+        setText(R.string.setup_screenshots)
+        setOnClickListener {
+            if (activity.screenshotsAllowed) activity.blockScreenshots() else screenshotWarning()
+        }
+    }
     private lateinit var history: Button
     private val summaries = mutableMapOf<Button, TextView>()
 
@@ -141,6 +148,11 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
         menu.row(phone, "", last = false)
         menu.row(button, "", false, false)
         menu.row(storage, text(R.string.setup_copies), first = false)
+        // Earlier Android versions cannot protect Recents separately from screenshots.
+        if (Build.VERSION.SDK_INT >= 33) {
+            menu.section(R.string.setup_phone)
+            menu.row(screenshots, "")
+        }
         section.addView(menu)
         section.addView(details)
     }
@@ -165,9 +177,11 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
                 else -> R.string.home_setup
             }),
             history to text(if (unlocked) R.string.setup_history else R.string.setup_need_read),
+            screenshots to text(if (activity.screenshotsAllowed) R.string.setup_screenshots_enabled else R.string.setup_screenshots_disabled),
         )
         for ((key, note) in states) {
-            summaries[key]?.text = note
+            val summary = summaries[key] ?: continue
+            summary.text = note
             (key.parent as View).contentDescription = activity.getString(R.string.setup_row, key.text, note)
         }
     }
@@ -177,6 +191,8 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
     }
 
     private fun reset(id: Int, step: Int = 0) {
+        // Pairing and approval can also arrive from a camera, permission or network callback.
+        if (id != R.string.home_settings) activity.blockScreenshots()
         stopCamera()
         countdown = null
         page = id
@@ -272,6 +288,15 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
     fun settings() {
         fromHome = false
         reset(R.string.home_settings)
+    }
+
+    private fun screenshotWarning() {
+        reset(R.string.setup_screenshots)
+        banner(R.string.setup_screenshots_warning, text(R.string.setup_screenshots_risk), warning = true)
+        details.label(text(R.string.setup_screenshots_lifetime))
+        details.label(text(R.string.setup_screenshots_how))
+        action(text(R.string.setup_screenshots_allow)) { activity.allowScreenshots() }
+        action(text(android.R.string.cancel), outline = true) { settings() }
     }
 
     fun forgotten() {
@@ -860,7 +885,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
         capture.cancelScan()
         panel.visibility = View.GONE
         activity.handler.removeCallbacks(check)
-        if (cancel != null && !access) {
+        if (page == R.string.setup_screenshots || cancel != null && !access) {
             actions.removeAllViews()
             details.removeAllViews()
             page = R.string.home_settings

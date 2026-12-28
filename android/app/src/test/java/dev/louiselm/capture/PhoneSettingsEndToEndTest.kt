@@ -12,6 +12,7 @@ import java.time.Duration
 import java.util.concurrent.ExecutorService
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -70,6 +71,12 @@ class PhoneSettingsEndToEndTest {
                         views(row).filterIsInstance<TextView>().any { it.isShown && it.text.toString() == status }
                     } == true
             }
+        fun assertDispatchedOnlyInConversation() {
+            assertFalse(visible("Active · dispatched"))
+            val sent = views(activity.conversation).filterIsInstance<TextView>()
+                .single { it.isShown && it.text.toString() == "Desktop active" }
+            assertEquals(activity.getString(R.string.phone_user_message, sent.text), sent.contentDescription)
+        }
         fun select(subject: String) {
             views(activity.window.decorView).filterIsInstance<PhoneSessionCard>().single { it.target.subjectId == subject }.performClick()
             repeat(3) { drain() }
@@ -101,7 +108,7 @@ class PhoneSettingsEndToEndTest {
             button(activity.getString(R.string.phone_sessions)).performClick()
             repeat(3) { drain() }
             select(requireNotNull(System.getenv("LOUISELM_E2E_QUEUE_SUBJECT")))
-            assertTrue(queueEntry("Desktop active", "Active · dispatched"))
+            assertDispatchedOnlyInConversation()
             assertTrue(queueEntry("Desktop first", "Runs next"))
             assertTrue(queueEntry("Desktop second", "Runs after that"))
             assertFalse(visible(activity.getString(R.string.phone_queue_unavailable)))
@@ -123,12 +130,7 @@ class PhoneSettingsEndToEndTest {
             assertTrue(queueEntry("Desktop second", "Runs next, when you continue"))
             assertTrue(queueEntry("Desktop first", "Runs after that"))
             assertFalse(visible(activity.getString(R.string.phone_queue_unavailable)))
-            // The dispatched text also appears in the transcript. Only history may retain it.
-            assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any {
-                it.isShown && it.text.toString() == "Desktop active" &&
-                    it.contentDescription != activity.getString(R.string.phone_user_message, it.text)
-            })
-            assertFalse(queueEntry("Desktop active", "Active · dispatched"))
+            assertDispatchedOnlyInConversation()
             button(activity.getString(R.string.phone_sessions)).performClick()
             repeat(3) { drain() }
             select(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT")))

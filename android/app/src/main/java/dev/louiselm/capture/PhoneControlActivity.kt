@@ -49,6 +49,8 @@ open class PhoneControlActivity : Activity() {
     internal val captureExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     internal lateinit var capture: HomeCapture
         private set
+    private lateinit var safeArea: LinearLayout
+    private lateinit var screenshotOff: Button
     private lateinit var root: FrameLayout
     private lateinit var bar: LinearLayout
     private lateinit var body: LinearLayout
@@ -128,6 +130,7 @@ open class PhoneControlActivity : Activity() {
     private var pendingNetworkAction: (() -> Unit)? = null
     internal var busy = false
     @Volatile internal var foreground = false
+    private var topResumed = false
     private var voicePermission: PendingVoicePermission? = null
     private var sendReview: AlertDialog? = null
     private val screenResumeCheck = Runnable { resumeScreenIfReady() }
@@ -153,8 +156,28 @@ open class PhoneControlActivity : Activity() {
         }
     }
 
+    internal val screenshotsAllowed get() = window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE == 0
+
+    /** Only the visible Settings confirmation can relax this Activity's window, never its Recents preview. */
+    internal fun allowScreenshots() {
+        if (Build.VERSION.SDK_INT < 33 || screenshotsAllowed || !showingSettings ||
+            !foreground || !topResumed || !deviceUsable() || isFinishing || isDestroyed) return
+        safeArea.addView(screenshotOff, 0, LinearLayout.LayoutParams(-1, -2))
+        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        returnToSessions()
+    }
+
+    /** End consent before private content is drawn. Returning to the previous screen never renews it. */
+    internal fun blockScreenshots() {
+        if (!screenshotsAllowed) return
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        safeArea.removeView(screenshotOff)
+        if (showingSettings) setup.refresh(authority.period != null)
+    }
+
     /** Protect the dialog's independent window before showing it on the main thread. */
     internal fun showSecureDialog(dialog: AlertDialog) {
+        blockScreenshots()
         val window = checkNotNull(dialog.window)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.setBackgroundDrawable(window.decorView.shape(PAPER, 24))
@@ -252,10 +275,7 @@ open class PhoneControlActivity : Activity() {
         draftStore = PhoneDraftStore(draftRoot)
         draftKeyStore = PhoneLocalKeyStore(applicationContext, draftRoot, "phone-draft-key-v1", draft = true)
         voiceStore = PhoneVoiceStore(applicationContext)
-        root = FrameLayout(this).apply {
-            isSaveFromParentEnabled = false
-            setBackgroundColor(android.graphics.Color.BLACK or PAPER)
-        }
+        root = FrameLayout(this)
         shade = FrameLayout(this).apply {
             setBackgroundColor(0x55071521)
             visibility = View.GONE
@@ -269,23 +289,39 @@ open class PhoneControlActivity : Activity() {
         val page = contentView()
         scroll = page
         // Resize the actual scroll viewport so native focus scrolling keeps the editor above the IME.
-        val safeArea = LinearLayout(this).apply {
+        root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            // Never let Android serialize or restore the protected View hierarchy.
-            isSaveFromParentEnabled = false
             addView(bar)
             addView(page, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(setup.panel, LinearLayout.LayoutParams(-1, 0, 1f))
             addView(sendDock)
             addView(sessionScreen.results.bar)
             addView(capture.footer)
+        })
+        root.addView(shade)
+        // Keep the off button above scrolling content and menu sheets, including their touch and accessibility bounds.
+        screenshotOff = Button(this).apply {
+            setText(R.string.setup_screenshots_stop)
+            isAllCaps = false
+            label(16, true, 0x714600)
+            background = shape(0xFFF0B6, 0)
+            pad(12, 6)
+            minHeight = dp(48)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setOnClickListener { blockScreenshots() }
+        }
+        safeArea = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            // Never let Android serialize or restore the protected View hierarchy.
+            isSaveFromParentEnabled = false
+            setBackgroundColor(android.graphics.Color.BLACK or PAPER)
+            addView(root, LinearLayout.LayoutParams(-1, 0, 1f))
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         ViewCompat.setOnApplyWindowInsetsListener(safeArea) { view, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
                 WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
-            shade.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             // With a keyboard, wrapped notices must scroll instead of squeezing out the editor.
             val parent = if (insets.getInsets(WindowInsetsCompat.Type.ime()).bottom > 0) workspaceContent else sendDock
             if (sessionNotices.parent !== parent) {
@@ -294,9 +330,7 @@ open class PhoneControlActivity : Activity() {
             }
             insets
         }
-        root.addView(safeArea)
-        root.addView(shade)
-        setContentView(root)
+        setContentView(safeArea)
         configureSessionBack()
         val lockEvents = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
             addAction(Intent.ACTION_SCREEN_ON)
@@ -503,7 +537,15 @@ open class PhoneControlActivity : Activity() {
         if (handlesBack()) goBack() else super.onBackPressed()
     }
 
+    // Both apps can stay resumed when the user switches windows in split screen.
+    override fun onTopResumedActivityChanged(isTopResumed: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumed)
+        topResumed = isTopResumed
+        if (!isTopResumed) blockScreenshots()
+    }
+
     override fun onPause() {
+        blockScreenshots()
         saved.pause()
         if (!screenSuspended) pausedScroll = sessionScreen.readingPosition()
         closeMenu()
@@ -1170,6 +1212,7 @@ open class PhoneControlActivity : Activity() {
     }
 
     internal fun lockWorkspace(reopenLocal: Boolean = true, screenOff: Boolean = false, preserveAct: Boolean = true) {
+        blockScreenshots()
         saved.leave()
         closeMenu()
         if (showingSettings) setup.pause()
