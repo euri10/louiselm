@@ -65,7 +65,7 @@ return function(initialized)
   require("needs_linux")("Capture and isolated namespaces")
   local binary = nvim.env.LOUISELM_TEST_CAPTURE
   if binary == nil or binary == "" then
-    MiniTest.skip("set LOUISELM_TEST_CAPTURE to the built capture executable")
+    MiniTest.skip("Skipped. Set LOUISELM_TEST_CAPTURE to the built capture executable.")
   end
   binary = nvim.fn.fnamemodify(binary, ":p")
   local journal = Journal.new({ service = { binary } })

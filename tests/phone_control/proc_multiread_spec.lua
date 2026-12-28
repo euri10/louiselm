@@ -9,7 +9,7 @@ local T = MiniTest.new_set()
 T["process and clock open when the proc mount appears after a short read"] = function()
   require("needs_linux")("mount namespaces and /proc")
   if nvim.env.LOUISELM_TEST_PROC_MULTIREAD ~= "1" then
-    MiniTest.skip("requires the isolated multi-read proc mount fixture")
+    MiniTest.skip("Skipped. This test needs the isolated multi-read proc mount fixture.")
   end
   local binary = assert(nvim.env.LOUISELM_TEST_CAPTURE)
   local uv = nvim.uv

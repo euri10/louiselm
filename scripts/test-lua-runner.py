@@ -65,6 +65,8 @@ class TestLuaRunner(unittest.TestCase):
             shutil.copyfile(ROOT / "tests" / name, self.root / "tests" / name)
         (self.root / "lua").symlink_to(ROOT / "lua", target_is_directory=True)
         self.env = os.environ.copy()
+        # A killed Neovim cannot clean its own temporary directory or socket.
+        self.env.update(TMPDIR=str(self.root), XDG_RUNTIME_DIR=str(self.root))
         self.env["MINI_NVIM_PATH"] = str(Path(self.env.get("MINI_NVIM_PATH", ROOT / ".deps/mini.nvim")).resolve())
 
     def run_fixture(self, file=None):
@@ -142,6 +144,99 @@ class TestLuaRunner(unittest.TestCase):
         status, output = self.run_fixture("")
         self.assertEqual(status, 2, output)
         self.assertFalse((self.root / "completed").exists())
+
+    def test_isolated_crash_and_early_exit_keep_failures_and_run_later_files(self):
+        (self.root / "tests/a_spec.lua").write_text('''local T = MiniTest.new_set()
+T.first = function() error("before the crash") end
+T.crash = function() vim.uv.kill(vim.uv.os_getpid(), 9) end
+T.unreached = function() error("never ran") end
+return T''')
+        (self.root / "tests/b_spec.lua").write_text('''local T = MiniTest.new_set()
+T.early = function() vim.cmd("qa!") end
+return T''')
+        (self.root / "tests/c_spec.lua").write_text('''local T = MiniTest.new_set()
+T.one = function() error("first assertion") end
+T.two = function() error("second assertion") end
+return T''')
+        (self.root / "tests/z_spec.lua").write_text(PASS)
+        status, output = self.run_fixture("--isolate")
+        self.assertEqual(status, 1, output)
+        for diagnostic in ("before the crash", "tests/a_spec.lua | crash", "signal 9",
+                           "tests/b_spec.lua | early", "exited before the test report",
+                           "first assertion", "second assertion", "tests/z_spec.lua"):
+            self.assertIn(diagnostic, output)
+        self.assertNotIn("never ran", output)
+        self.assertIn("run 7, passed 2, skipped 0, failed 5", output)
+        self.assertTrue((self.root / "completed").is_file())
+
+    def test_isolated_counts_skips_separately_from_notes_and_uses_fresh_editors(self):
+        self.env.pop("LOUISELM_TEST_NO_NOTES", None)
+        (self.root / "tests/a_spec.lua").write_text('''local T = MiniTest.new_set()
+T.timing = function()
+  vim.fn.writefile({ tostring(vim.uv.os_getpid()) }, "first-pid")
+  MiniTest.add_note("elapsed time")
+end
+T.native = function() MiniTest.skip("Skipped. This test needs Linux sockets.") end
+return T''')
+        (self.root / "tests/nested").mkdir()
+        (self.root / "tests/nested/b 'quoted'_spec.lua").write_text('''local T = MiniTest.new_set()
+T.fresh = function() assert(vim.fn.readfile("first-pid")[1] ~= tostring(vim.uv.os_getpid())) end
+return T''')
+        status, output = self.run_fixture("--isolate")
+        self.assertEqual(status, 0, output)
+        self.assertIn("tests/a_spec.lua | native: Skipped. This test needs Linux sockets.", output)
+        self.assertIn("elapsed time", output)
+        self.assertIn("run 3, passed 2, skipped 1, failed 0", output)
+        self.env["LOUISELM_TEST_NO_NOTES"] = "1"
+        status, output = self.run_fixture("--isolate")
+        self.assertEqual(status, 1, output)
+        self.assertIn("elapsed time", output)
+
+    def test_isolated_requires_a_report_even_if_collection_exits_successfully(self):
+        status, output = self.run_fixture("--isolate")
+        self.assertEqual(status, 1, output)
+        self.assertIn("No specs found", output)
+        (self.root / "tests/a_spec.lua").write_text(PASS)
+        (self.root / "tests/b_spec.lua").write_text('vim.cmd("qa!")')
+        (self.root / "tests/c_spec.lua").write_text('return MiniTest.new_set()')
+        (self.root / "tests/d_spec.lua").write_text('error("bad collection")')
+        status, output = self.run_fixture("--isolate")
+        self.assertEqual(status, 1, output)
+        self.assertIn("tests/b_spec.lua", output)
+        self.assertIn("exited before the test report", output)
+        self.assertIn("Empty spec: tests/c_spec.lua", output)
+        self.assertIn("bad collection", output)
+        self.assertIn("file failures 3", output)
+
+    def test_isolated_missing_case_results_cannot_pass_with_a_final_marker(self):
+        (self.root / "tests/partial_spec.lua").write_text('''local T = MiniTest.new_set()
+T.first = function() end
+T.second = function() assert(vim.fn.delete(vim.env.LOUISELM_TEST_RESULT) == 0) end
+return T''')
+        status, output = self.run_fixture("--isolate")
+        self.assertEqual(status, 1, output)
+        self.assertIn("inconsistent test report", output)
+        self.assertIn("file failures 1", output)
+
+    def test_isolated_reports_unfinished_cases_and_editor_errors(self):
+        (self.root / "tests/a_spec.lua").write_text('''local T = MiniTest.new_set()
+T.first = function() error("ordinary failure") end
+T.stop = function() MiniTest.stop() end
+T.missing = function() end
+return T''')
+        (self.root / "tests/b_spec.lua").write_text('''local T = MiniTest.new_set()
+T.timer = function()
+  vim.schedule(function() error("outside the test") end)
+end
+return T''')
+        (self.root / "tests/z_spec.lua").write_text(PASS)
+        status, output = self.run_fixture("--isolate")
+        self.assertEqual(status, 1, output)
+        self.assertIn("ordinary failure", output)
+        self.assertIn("Incomplete test: tests/a_spec.lua | missing", output)
+        self.assertIn("outside the test", output)
+        self.assertIn("file failures 2", output)
+        self.assertTrue((self.root / "completed").is_file())
 
 
 if __name__ == "__main__":

@@ -2,15 +2,21 @@
 set -eu
 
 if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ -z "$1" ]; }; then
-  echo "usage: $0 [test-file]" >&2
+  echo "usage: $0 [--isolate | test-file]" >&2
   exit 2
+fi
+
+isolate=0
+if [ "${1-}" = --isolate ]; then
+  isolate=1
+  shift
 fi
 
 # A spec or a scheduled callback can quit Neovim successfully before MiniTest
 # finishes. Only the reporter can confirm that all collected cases ran.
 result=$(mktemp -d)
 trap 'rm -f "$result/passed"; rmdir "$result"' EXIT
-LOUISELM_TEST_FILE="${1-}" LOUISELM_TEST_RESULT="$result/passed" \
+LOUISELM_TEST_ISOLATE="$isolate" LOUISELM_TEST_FILE="${1-}" LOUISELM_TEST_RESULT="$result/passed" \
   nvim --headless --noplugin -i NONE -u ./tests/minimal_init.lua -c 'luafile tests/run.lua' -c '1cquit'
 if [ ! -f "$result/passed" ]; then
   echo "Neovim exited before the test report" >&2

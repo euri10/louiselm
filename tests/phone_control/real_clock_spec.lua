@@ -9,7 +9,7 @@ T["the real capture executable verifies the editor's retained clock"] = function
   require("needs_linux")("Capture")
   local binary = nvim.env.LOUISELM_TEST_CAPTURE
   if binary == nil or binary == "" then
-    MiniTest.skip("set LOUISELM_TEST_CAPTURE to the built capture executable")
+    MiniTest.skip("Skipped. Set LOUISELM_TEST_CAPTURE to the built capture executable.")
   end
   local clock = Clock.new({ nvim.fn.fnamemodify(binary, ":p") })
   MiniTest.finally(function()
