@@ -1,4 +1,4 @@
-//! Fixed first-store transaction for managed and personal receivers.
+//! Fixed first-store transaction for a receiver with an existing key.
 
 use std::{
     collections::BTreeMap,
@@ -11,7 +11,7 @@ use std::{
 use rustix::fs::{
     Gid, Mode, OFlags, RenameFlags, Uid, fchmod, fchown, mkdirat, openat, renameat_with,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -30,12 +30,8 @@ use crate::{
     phone_lock::FileIdentity,
 };
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct FirstStoresReceipt {
-    v: u8,
-    receiver_identity: String,
-    generation: String,
+/// What was just written, for the read-back check before commit.
+struct CreatedStores {
     barrier: BarrierBinding,
     owner_guard_sha256: String,
     archive_guard_sha256: String,
@@ -47,8 +43,7 @@ pub(crate) struct FirstStoresReceipt {
     archive_guard_lock: FileIdentity,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 pub(crate) struct FirstBarrierReceipt {
     v: u8,
     receiver_identity: String,
@@ -71,8 +66,6 @@ pub(crate) struct FirstStoreInput<'a> {
     pub(crate) receiver: &'a str,
     pub(crate) generation: &'a str,
     pub(crate) owner: StoreOwner,
-    /// The personal installation may already have a trusted receiver key.
-    pub(crate) existing_identity: bool,
     pub(crate) _startup: &'a Startup,
     pub(crate) _registrar: &'a Registrar,
 }
@@ -82,8 +75,8 @@ pub(crate) struct FirstStoreInput<'a> {
 pub(crate) fn initialize_first_stores(
     input: &FirstStoreInput<'_>,
     persist_barrier: impl FnOnce(&FirstBarrierReceipt) -> io::Result<()>,
-    commit_stores: impl FnOnce(&FirstStoresReceipt) -> io::Result<()>,
-) -> Result<FirstStoresReceipt, ActionEvidenceError> {
+    commit_stores: impl FnOnce() -> io::Result<()>,
+) -> Result<(), ActionEvidenceError> {
     fixed::<32>(input.receiver).map_err(|_| ActionEvidenceError::Unavailable)?;
     fixed::<16>(input.generation).map_err(|_| ActionEvidenceError::Unavailable)?;
     if input.owner.uid == 0 || input.owner.gid == 0 {
@@ -92,49 +85,11 @@ pub(crate) fn initialize_first_stores(
     initialize(input, persist_barrier, commit_stores).map_err(|_| ActionEvidenceError::Unavailable)
 }
 
-pub(crate) fn verify_first_stores(
-    input: &FirstStoreInput<'_>,
-    receipt: &FirstStoresReceipt,
-) -> Result<File, ActionEvidenceError> {
-    verify_receipt(input, receipt).map_err(|_| ActionEvidenceError::Unavailable)
-}
-
-fn verify_receipt(input: &FirstStoreInput<'_>, receipt: &FirstStoresReceipt) -> io::Result<File> {
-    if receipt.v != 1
-        || receipt.receiver_identity != input.receiver
-        || receipt.generation != input.generation
-    {
-        return Err(io::Error::other("first-store receipt changed"));
-    }
-    verify_parent(input.parent, input.capture)?;
-    let tls = optional_dir(input.capture, "tls")?
-        .ok_or_else(|| io::Error::other("TLS directory unavailable"))?;
-    let archive_parent = optional_dir(input.capture, "phone-control")?
-        .ok_or_else(|| io::Error::other("archive directory unavailable"))?;
-    let workflow = optional_dir(input.parent, "workflow")?
-        .ok_or_else(|| io::Error::other("owner directory unavailable"))?;
-    validate_stage(input.private_state, input.capture_stage, &tls)?;
-    validate_stage(input.private_state, input.capture_stage, &archive_parent)?;
-    validate_stage(input.private_state, input.parent_stage, &workflow)?;
-    verify_identity(input, &tls)?;
-    let tls_path = fd_path(&tls);
-    let barrier = Barrier::existing(&tls_path, input.receiver, receipt.barrier.clone())?;
-    barrier.with_generation(input.generation, || {
-        verify_stores(&tls, &workflow, &archive_parent, input, receipt)
-    })??;
-    verify_parent(input.parent, input.capture)?;
-    verify_child(input.capture, "tls", &tls)?;
-    verify_child(input.capture, "phone-control", &archive_parent)?;
-    verify_child(input.parent, "workflow", &workflow)?;
-    verify_identity(input, &tls)?;
-    Ok(tls)
-}
-
 fn initialize(
     input: &FirstStoreInput<'_>,
     persist_barrier: impl FnOnce(&FirstBarrierReceipt) -> io::Result<()>,
-    commit_stores: impl FnOnce(&FirstStoresReceipt) -> io::Result<()>,
-) -> io::Result<FirstStoresReceipt> {
+    commit_stores: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let FirstStoreInput {
         parent,
         capture,
@@ -149,26 +104,25 @@ fn initialize(
     verify_parent(parent, capture)?;
     validate_stage(private_state, parent_stage, parent)?;
     validate_stage(private_state, capture_stage, capture)?;
-    let tls_existing = optional_dir(capture, "tls")?;
+    let tls = optional_dir(capture, "tls")?
+        .ok_or_else(|| io::Error::other("receiver identity unavailable"))?;
     let archive_existing = optional_dir(capture, "phone-control")?;
     let workflow_existing = optional_dir(parent, "workflow")?;
-    if let Some(tls) = &tls_existing {
-        validate_stage(private_state, capture_stage, tls)?;
-        verify_identity(input, tls)?;
-        require_absent(
-            tls,
-            &[
-                "phone-admission-barrier.json",
-                "phone-admission-barrier.lock",
-                "phone-admission-registrar.lock",
-                "phone-admission-cutoff.json",
-                "phone-action-owner.json",
-                "phone-action-owner.json.lock",
-                "phone-action-evidence.json",
-                "phone-action-evidence.json.lock",
-            ],
-        )?;
-    }
+    validate_stage(private_state, capture_stage, &tls)?;
+    verify_identity(input, &tls)?;
+    require_absent(
+        &tls,
+        &[
+            "phone-admission-barrier.json",
+            "phone-admission-barrier.lock",
+            "phone-admission-registrar.lock",
+            "phone-admission-cutoff.json",
+            "phone-action-owner.json",
+            "phone-action-owner.json.lock",
+            "phone-action-evidence.json",
+            "phone-action-evidence.json.lock",
+        ],
+    )?;
     if let Some(archive) = &archive_existing {
         validate_stage(private_state, capture_stage, archive)?;
         require_absent(archive, &["action-evidence", "action-evidence.lock"])?;
@@ -177,7 +131,6 @@ fn initialize(
         validate_stage(private_state, parent_stage, workflow)?;
         require_absent(workflow, &["phone-action-owner", "phone-action-owner.lock"])?;
     }
-    let tls = ensure_dir(capture, capture_stage, "tls", tls_existing, owner)?;
     let archive_parent = ensure_dir(
         capture,
         capture_stage,
@@ -186,7 +139,6 @@ fn initialize(
         owner,
     )?;
     let workflow = ensure_dir(parent, parent_stage, "workflow", workflow_existing, owner)?;
-    validate_stage(private_state, capture_stage, &tls)?;
     validate_stage(private_state, capture_stage, &archive_parent)?;
     validate_stage(private_state, parent_stage, &workflow)?;
     let binding = create_barrier(&tls, receiver, generation, owner)?;
@@ -199,35 +151,28 @@ fn initialize(
     })?;
     let tls_path = fd_path(&tls);
     let barrier = Barrier::existing(&tls_path, receiver, binding.clone())?;
-    let receipt = barrier.with_generation(generation, || {
-        let receipt = create_stores(&tls, &workflow, &archive_parent, input, &binding)?;
+    barrier.with_generation(generation, || {
+        create_stores(&tls, &workflow, &archive_parent, input, &binding)?;
         verify_parent(parent, capture)?;
         verify_child(capture, "tls", &tls)?;
         verify_child(capture, "phone-control", &archive_parent)?;
         verify_child(parent, "workflow", &workflow)?;
         verify_identity(input, &tls)?;
-        commit_stores(&receipt)?;
-        Ok::<_, io::Error>(receipt)
+        commit_stores()
     })??;
     verify_parent(parent, capture)?;
     verify_child(capture, "tls", &tls)?;
     verify_child(capture, "phone-control", &archive_parent)?;
     verify_child(parent, "workflow", &workflow)?;
-    verify_identity(input, &tls)?;
-    Ok(receipt)
+    verify_identity(input, &tls)
 }
 
 fn verify_identity(input: &FirstStoreInput<'_>, tls: &File) -> io::Result<()> {
-    if input.existing_identity {
-        let identity =
-            crate::TlsIdentity::load_existing(&fd_path(tls)).map_err(io::Error::other)?;
-        if identity.public_key_sha256() != input.receiver {
-            return Err(io::Error::other("receiver identity changed"));
-        }
-        Ok(())
-    } else {
-        require_absent(tls, &["receiver-key.pem", "receiver-cert.pem"])
+    let identity = crate::TlsIdentity::load_existing(&fd_path(tls)).map_err(io::Error::other)?;
+    if identity.public_key_sha256() != input.receiver {
+        return Err(io::Error::other("receiver identity changed"));
     }
+    Ok(())
 }
 
 fn create_barrier(
@@ -274,7 +219,7 @@ fn create_stores(
     archive_parent: &File,
     input: &FirstStoreInput<'_>,
     binding: &BarrierBinding,
-) -> io::Result<FirstStoresReceipt> {
+) -> io::Result<()> {
     let FirstStoreInput {
         receiver,
         generation,
@@ -326,10 +271,7 @@ fn create_stores(
     let archive_guard = guard(ActionEvidenceKind::Archive)?;
     create_file(tls, "phone-action-owner.json", &owner_guard, owner)?;
     create_file(tls, "phone-action-evidence.json", &archive_guard, owner)?;
-    let receipt = FirstStoresReceipt {
-        v: 1,
-        receiver_identity: receiver.to_owned(),
-        generation: generation.to_owned(),
+    let created = CreatedStores {
         barrier: binding.clone(),
         owner_guard_sha256: lower_hex(&Sha256::digest(&owner_guard)),
         archive_guard_sha256: lower_hex(&Sha256::digest(&archive_guard)),
@@ -340,10 +282,9 @@ fn create_stores(
         owner_guard_lock,
         archive_guard_lock,
     };
-    verify_stores(tls, workflow, archive_parent, input, &receipt)?;
+    verify_stores(tls, workflow, archive_parent, input, &created)?;
     verify_child(workflow, "phone-action-owner", &owner_store)?;
-    verify_child(archive_parent, "action-evidence", &archive_store)?;
-    Ok(receipt)
+    verify_child(archive_parent, "action-evidence", &archive_store)
 }
 
 fn verify_stores(
@@ -351,7 +292,7 @@ fn verify_stores(
     workflow: &File,
     archive_parent: &File,
     input: &FirstStoreInput<'_>,
-    receipt: &FirstStoresReceipt,
+    created: &CreatedStores,
 ) -> io::Result<()> {
     let tls_path = fd_path(tls);
     let owner_path = fd_path(workflow).join("phone-action-owner");
@@ -364,7 +305,7 @@ fn verify_stores(
         input.receiver,
         ActionEvidenceKind::Owner,
         input.generation,
-        &receipt.barrier,
+        &created.barrier,
     )
     .map_err(|_| io::Error::other("owner evidence unavailable"))?;
     let archive = ActionEvidenceStore::open_bound_under_barrier(
@@ -373,7 +314,7 @@ fn verify_stores(
         input.receiver,
         ActionEvidenceKind::Archive,
         input.generation,
-        &receipt.barrier,
+        &created.barrier,
     )
     .map_err(|_| io::Error::other("archive evidence unavailable"))?;
     let digest = |path: &std::path::Path| -> io::Result<String> {
@@ -381,16 +322,16 @@ fn verify_stores(
             .map_err(|_| io::Error::other("created evidence unavailable"))?;
         Ok(lower_hex(&Sha256::digest(bytes)))
     };
-    if digest(&owner_guard_path)? != receipt.owner_guard_sha256
-        || digest(&archive_guard_path)? != receipt.archive_guard_sha256
-        || digest(&owner_path.join("actions.json"))? != receipt.owner_snapshot_sha256
-        || digest(&archive_path.join("actions.json"))? != receipt.archive_snapshot_sha256
-        || FileIdentity::at(&owner_path.with_extension("lock"))? != receipt.owner_lock
-        || FileIdentity::at(&archive_path.with_extension("lock"))? != receipt.archive_lock
+    if digest(&owner_guard_path)? != created.owner_guard_sha256
+        || digest(&archive_guard_path)? != created.archive_guard_sha256
+        || digest(&owner_path.join("actions.json"))? != created.owner_snapshot_sha256
+        || digest(&archive_path.join("actions.json"))? != created.archive_snapshot_sha256
+        || FileIdentity::at(&owner_path.with_extension("lock"))? != created.owner_lock
+        || FileIdentity::at(&archive_path.with_extension("lock"))? != created.archive_lock
         || FileIdentity::at(&tls_path.join("phone-action-owner.json.lock"))?
-            != receipt.owner_guard_lock
+            != created.owner_guard_lock
         || FileIdentity::at(&tls_path.join("phone-action-evidence.json.lock"))?
-            != receipt.archive_guard_lock
+            != created.archive_guard_lock
     {
         return Err(io::Error::other("created evidence changed"));
     }

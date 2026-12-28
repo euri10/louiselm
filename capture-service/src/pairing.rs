@@ -188,7 +188,7 @@ impl PairingRegistry {
         Self::open_inner(directory.as_ref(), true)
     }
 
-    // A managed query must never initialize missing pairing evidence.
+    // Offline revocation must never initialize missing pairing evidence.
     pub(crate) fn open_existing(directory: &Path) -> Result<Self, PairingError> {
         Self::open_inner(directory, false)
     }

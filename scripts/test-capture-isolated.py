@@ -93,11 +93,6 @@ GROUPS = {
             "missing_transcription_configuration_preserves_real_capture_upload",
         ],
     },
-    "registration": {
-        "managed_registration_cli": [
-            "pair_and_serve_consume_registration_without_granting_authority",
-        ],
-    },
     "roster": {
         "lib": [
             "phone_control::http::roster_tests::signed_editor_roster",
@@ -155,7 +150,7 @@ def main():
             raise SystemExit(f"{group} requires LOUISELM_TEST_ANDROID={expected}")
 
     # Fixed abstract socket names must never contend with a live receiver.
-    if group in {"exclusion", "startup", "voice", "registration", "pending"}:
+    if group in {"exclusion", "startup", "voice", "pending"}:
         outer = os.environ.get("LOUISELM_HOST_NET")
         if not outer or outer == os.readlink("/proc/self/ns/net"):
             raise SystemExit("Run this group in the private network namespace prepared by CI")

@@ -44,7 +44,7 @@ pub use pairing::{
 pub use phone_control::{
     ActionEvidence, ActionEvidenceError, ActionEvidenceKind, ActionEvidenceStore, ActionIdentity,
     ActionOutcome, ActionReservation, PhoneControlError, ReplacementLink,
-    run_managed_registration_writer, verify_phone_control_frame,
+    verify_phone_control_frame,
 };
 pub use phone_projects::{
     PhoneProjectError, PhoneProjectIdentity, PhoneProjectPage, PhoneProjectRoot,

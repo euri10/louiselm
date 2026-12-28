@@ -588,7 +588,7 @@ fn gate_authorization_cannot_move_to_a_replacement_connection() {
 async fn ordinary_service_reads_and_reconnects_after_shutdown() {
     let root = tempfile::tempdir().unwrap();
     let pairing = Arc::new(crate::PairingRegistry::open(root.path().join("pairing")).unwrap());
-    // This capture-only fixture has no separately provisioned managed authority.
+    // This capture-only fixture has no phone Send evidence.
     let service = super::super::Service::open(
         &root.path().join("phone-control/grants"),
         &"02".repeat(32),

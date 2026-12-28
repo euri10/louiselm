@@ -14,7 +14,7 @@ use crate::hex::lower_hex;
 use crate::permissions::set_private_permissions;
 use crate::phone_lock::PHONE_LOCKS;
 
-const MAX_MANAGED_IDENTITY_BYTES: u64 = 65_536;
+const MAX_IDENTITY_BYTES: u64 = 65_536;
 
 /// TLS identity generation or persistence failure.
 #[derive(Debug, Error)]
@@ -46,9 +46,9 @@ impl TlsIdentity {
     pub(crate) fn load_existing(directory: &Path) -> Result<Self, IdentityError> {
         let certificate_path = directory.join("receiver-cert.pem");
         let private_key_path = directory.join("receiver-key.pem");
-        let certificate_pem = read_managed_identity_file(&certificate_path, false)?;
+        let certificate_pem = read_identity_file(&certificate_path, false)?;
         pem::parse(certificate_pem)?;
-        let private_key_pem = read_managed_identity_file(&private_key_path, true)?;
+        let private_key_pem = read_identity_file(&private_key_path, true)?;
         let private_key_pem = std::str::from_utf8(&private_key_pem)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "receiver key is not UTF-8"))?;
         let key_pair = KeyPair::from_pem(private_key_pem)?;
@@ -136,18 +136,18 @@ impl TlsIdentity {
     }
 }
 
-fn read_managed_identity_file(path: &Path, private: bool) -> io::Result<Vec<u8>> {
+fn read_identity_file(path: &Path, private: bool) -> io::Result<Vec<u8>> {
     let mut file = PHONE_LOCKS.open_read(path)?;
     let metadata = file.file()?.metadata()?;
-    if metadata.len() > MAX_MANAGED_IDENTITY_BYTES || (private && metadata.mode() & 0o077 != 0) {
-        return Err(io::Error::other("managed receiver identity is unavailable"));
+    if metadata.len() > MAX_IDENTITY_BYTES || (private && metadata.mode() & 0o077 != 0) {
+        return Err(io::Error::other("receiver identity is unavailable"));
     }
     let mut contents = Vec::new();
     file.file_mut()?
-        .take(MAX_MANAGED_IDENTITY_BYTES + 1)
+        .take(MAX_IDENTITY_BYTES + 1)
         .read_to_end(&mut contents)?;
-    if contents.len() as u64 > MAX_MANAGED_IDENTITY_BYTES {
-        return Err(io::Error::other("managed receiver identity is unavailable"));
+    if contents.len() as u64 > MAX_IDENTITY_BYTES {
+        return Err(io::Error::other("receiver identity is unavailable"));
     }
     Ok(contents)
 }

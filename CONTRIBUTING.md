@@ -35,8 +35,7 @@ the merge policy can change too.
 - Check the [Lua API](doc/api.md) for types and method signatures.
 - For adapters, see [Session activity](https://github.com/euri10/louiselm/blob/main/docs/acp-session-activity.md)
   and [Grok questions and plans](https://github.com/euri10/louiselm/blob/main/docs/grok-interactions.md).
-- For phone control, see [signed requests](https://github.com/euri10/louiselm/blob/main/docs/phone-control-wire.md#signed-request-and-first-payload)
-  and [managed hosts](https://github.com/euri10/louiselm/blob/main/docs/phone-host-reference.md).
+- For phone control, see [signed requests](https://github.com/euri10/louiselm/blob/main/docs/phone-control-wire.md#signed-request-and-first-payload).
 - Before publishing, check [component releases](https://github.com/euri10/louiselm/blob/main/docs/releases.md)
   or [demo promotion](https://github.com/euri10/louiselm/blob/main/demo/promotion.md).
 

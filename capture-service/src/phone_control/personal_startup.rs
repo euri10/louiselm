@@ -20,8 +20,8 @@ use crate::PairingRegistry;
 // Only explicit recovery may clear it.
 const UNAVAILABLE: &str = "phone-send-unavailable";
 
-// Managed initialization verifies private, descriptor-relative candidates.
-// Only published personal records share this refusal across the two stores.
+// First-store setup reads its candidates through descriptor paths. Only
+// published records share this refusal across the two stores.
 pub(super) fn capture_for_record(path: &Path) -> Option<&Path> {
     let tls = path.parent()?;
     if !tls.ends_with("louiselm/capture/tls") {
@@ -186,7 +186,6 @@ pub(crate) fn prepare(
                 uid: metadata.uid(),
                 gid: metadata.gid(),
             },
-            existing_identity: true,
             _startup: &startup,
             _registrar: &registrar,
         };
@@ -203,7 +202,7 @@ pub(crate) fn prepare(
                 file.sync_all()?;
                 stage.sync_all()
             },
-            |_| {
+            || {
                 pairing
                     .finish_personal_send(receiver, &generation)
                     .map_err(io::Error::other)

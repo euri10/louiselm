@@ -160,7 +160,7 @@ fn prepare(paths: Paths, features: Features) -> Result<Prepared, CliError> {
             })
             .transpose()?;
         let (identity, personal) = match super::select_receiver_identity(&paths, pairing) {
-            Ok(selected) => selected,
+            Ok(identity) => (identity, true),
             Err(error) => {
                 eprintln!(
                     "phone-control registration unavailable; starting without registrar: {error}"

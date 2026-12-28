@@ -20,8 +20,6 @@ use thiserror::Error;
 mod arguments;
 use arguments::{Attention, Cli, Command, PhoneControl};
 
-mod managed_pairings;
-mod managed_registration;
 #[path = "notification_worker.rs"]
 mod notification_worker;
 mod service;
@@ -131,12 +129,6 @@ pub async fn run() -> Result<(), CliError> {
         );
         return Ok(());
     }
-    if matches!(command, Command::ManagedPairingStatus) {
-        return tokio::task::spawn_blocking(managed_pairings::serve)
-            .await
-            .map_err(std::io::Error::other)?
-            .map_err(CliError::from);
-    }
     if matches!(
         command,
         Command::PhoneControl {
@@ -211,14 +203,6 @@ async fn execute(command: Command, paths: Paths) -> Result<(), CliError> {
                 CliError::Pairing(source @ PairingError::Lock) => CliError::StatusLocked(source),
                 other => other,
             }),
-        Command::PairingStatus => {
-            let root = paths.state.join("louiselm/capture");
-            let status = tokio::task::spawn_blocking(move || managed_pairings::query(&root))
-                .await
-                .map_err(std::io::Error::other)??;
-            println!("{}", serde_json::to_string(&status)?);
-            Ok(())
-        }
         Command::Attention { command } => attention_command(&attention_store(&paths)?, command),
         Command::PhoneControl {
             command: PhoneControl::Verify,
@@ -255,7 +239,7 @@ async fn execute(command: Command, paths: Paths) -> Result<(), CliError> {
             Ok(())
         }
         Command::Serve => service::serve(paths).await,
-        Command::Metadata | Command::ManagedPairingStatus => Ok(()),
+        Command::Metadata => Ok(()),
     }
 }
 
@@ -799,7 +783,7 @@ fn pair(paths: &Paths, svg_path: Option<&Path>) -> Result<(), CliError> {
         )
     })?;
     let registry = PairingRegistry::open(paths.pairing())?;
-    let (identity, _) = select_receiver_identity(paths, &registry)?;
+    let identity = select_receiver_identity(paths, &registry)?;
     let offer = registry.issue(
         receiver_url,
         identity.public_key_sha256(),
@@ -830,7 +814,7 @@ fn fresh_receiver_identity(paths: &Paths) -> Result<bool, std::io::Error> {
 fn select_receiver_identity(
     paths: &Paths,
     pairing: &PairingRegistry,
-) -> Result<(TlsIdentity, bool), CliError> {
+) -> Result<TlsIdentity, CliError> {
     pairing.with_personal_receiver(|unbound| {
         let fresh = fresh_receiver_identity(paths)?;
         if fresh {
@@ -843,11 +827,9 @@ fn select_receiver_identity(
                 ));
             }
         }
-        let registration = managed_registration::query(&paths.state.join("louiselm/capture"))?;
-        let identity = managed_registration::select_identity(&paths.tls(), &registration)?;
-        let personal = registration == managed_registration::Registration::Absent;
-        let created = (fresh && personal).then(|| identity.public_key_sha256().to_owned());
-        Ok(((identity, personal), created))
+        let identity = TlsIdentity::load_or_create(paths.tls())?;
+        let created = fresh.then(|| identity.public_key_sha256().to_owned());
+        Ok((identity, created))
     })
 }
 

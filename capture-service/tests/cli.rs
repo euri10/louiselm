@@ -49,6 +49,27 @@ fn argument_errors_are_redacted_and_do_not_create_storage() {
 }
 
 #[test]
+fn removed_managed_commands_are_ordinary_unknown_commands() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let state = root.path().join("state");
+    let run = |arg: &str| command(&data, &state).arg(arg).output().unwrap();
+    let unknown = run("never-a-command");
+    assert_eq!(unknown.status.code(), Some(1));
+    for name in ["pairing-status", "managed-pairing-status"] {
+        let removed = run(name);
+        assert_eq!(removed.status.code(), Some(1));
+        assert_eq!(removed.stdout, [] as [u8; 0]);
+        assert_eq!(removed.stderr, unknown.stderr, "{name}");
+    }
+    let help = String::from_utf8(run("--help").stdout).unwrap();
+    assert!(help.contains("Usage:"));
+    assert!(!help.contains("pairing-status"));
+    assert!(!data.exists());
+    assert!(!state.exists());
+}
+
+#[test]
 fn nested_help_succeeds_without_creating_storage() {
     for args in [vec!["--help"], vec!["pair", "--help"]] {
         let root = tempfile::tempdir().unwrap();

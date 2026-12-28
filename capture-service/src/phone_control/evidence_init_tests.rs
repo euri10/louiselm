@@ -1,18 +1,15 @@
 //! Disposable first-store initialization and publication ordering.
 
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Write},
+    fs::{self, File},
+    io,
     os::unix::fs::{MetadataExt, PermissionsExt},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
-use serde::Serialize;
 use tempfile::TempDir;
 
-use super::{
-    FirstStoreInput, FirstStoresReceipt, StoreOwner, initialize_first_stores, verify_first_stores,
-};
+use super::{FirstStoreInput, StoreOwner, initialize_first_stores};
 use crate::phone_control::{
     ActionEvidenceError, ActionEvidenceKind, ActionEvidenceStore,
     barrier::{
@@ -44,6 +41,7 @@ impl Fixture {
         let capture = parent.join("capture");
         let stage_path = root.path().join("private-staging");
         fs::create_dir_all(&capture).unwrap();
+        let identity = crate::TlsIdentity::load_or_create(capture.join("tls")).unwrap();
         fs::create_dir(&stage_path).unwrap();
         fs::set_permissions(&stage_path, fs::Permissions::from_mode(0o700)).unwrap();
         let parent_fd = File::open(&parent).unwrap();
@@ -75,7 +73,7 @@ impl Fixture {
             stage,
             registrar,
             startup,
-            receiver: "02".repeat(32),
+            receiver: identity.public_key_sha256().to_owned(),
             generation: "09".repeat(16),
             owner,
         }
@@ -91,7 +89,6 @@ impl Fixture {
             receiver: &self.receiver,
             generation: &self.generation,
             owner: self.owner,
-            existing_identity: false,
             _startup: &self.startup,
             _registrar: &self.registrar,
         }
@@ -100,17 +97,15 @@ impl Fixture {
     fn tls(&self) -> PathBuf {
         self.capture.join("tls")
     }
-}
 
-fn persist_private(path: &Path, value: &impl Serialize, parent: &Path) -> io::Result<()> {
-    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    if fs::read(path)? != bytes {
-        return Err(io::Error::other("private record changed"));
+    fn assert_no_phone_records(&self) {
+        let names: Vec<_> = fs::read_dir(self.tls())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("phone-"))
+            .collect();
+        assert_eq!(names, Vec::<String>::new());
     }
-    File::open(parent)?.sync_all()
 }
 
 fn assert_owned_artifacts(fixture: &Fixture) {
@@ -192,14 +187,14 @@ fn assert_reopened_store_bindings(fixture: &Fixture) {
 }
 
 #[test]
-fn both_production_stores_are_committed_before_receiver_publication() {
+fn both_production_stores_exist_before_commit_and_reopen_after_it() {
     let fixture = Fixture::new();
     let input = fixture.input();
-    let staged = fixture.root.path().join("private-barrier.json");
-    let committed = fixture.root.path().join("private-committed.json");
-    let receipt = initialize_first_stores(
+    let binding = std::cell::RefCell::new(None);
+    let mut committed = false;
+    initialize_first_stores(
         &input,
-        |binding| {
+        |receipt| {
             assert!(!fixture.parent.join("workflow/phone-action-owner").exists());
             assert!(
                 !fixture
@@ -207,11 +202,10 @@ fn both_production_stores_are_committed_before_receiver_publication() {
                     .join("phone-control/action-evidence")
                     .exists()
             );
-            assert!(!fixture.tls().join("receiver-key.pem").exists());
-            persist_private(&staged, binding, fixture.root.path())
+            *binding.borrow_mut() = Some(receipt.barrier.clone());
+            Ok(())
         },
-        |receipt| {
-            assert!(staged.exists());
+        || {
             assert!(
                 fixture
                     .parent
@@ -226,56 +220,95 @@ fn both_production_stores_are_committed_before_receiver_publication() {
             );
             assert!(fixture.tls().join("phone-action-owner.json").exists());
             assert!(fixture.tls().join("phone-action-evidence.json").exists());
-            assert!(!fixture.tls().join("receiver-key.pem").exists());
-            assert!(!fixture.tls().join("receiver-cert.pem").exists());
             let barrier =
-                Barrier::existing(&fixture.tls(), &fixture.receiver, receipt.barrier.clone())?;
+                Barrier::existing(&fixture.tls(), &fixture.receiver, binding.take().unwrap())?;
             assert!(matches!(
                 barrier.with_generation(&fixture.generation, || ()),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock
             ));
-            persist_private(&committed, receipt, fixture.root.path())
+            committed = true;
+            Ok(())
         },
     )
     .unwrap();
-    assert!(staged.exists());
-    assert!(committed.exists());
-    let record = serde_json::to_value(&receipt).unwrap();
-    let owner_digest = record["owner_snapshot_sha256"].as_str().unwrap();
-    let archive_digest = record["archive_snapshot_sha256"].as_str().unwrap();
-    assert_eq!(owner_digest, archive_digest);
-    verify_first_stores(&input, &receipt).unwrap();
+    assert!(committed);
     assert_owned_artifacts(&fixture);
-
-    let moved = fixture.parent.join("moved-capture");
-    fs::rename(&fixture.capture, &moved).unwrap();
-    fs::create_dir(&fixture.capture).unwrap();
-    assert!(matches!(
-        verify_first_stores(&input, &receipt),
-        Err(ActionEvidenceError::Unavailable)
-    ));
-    fs::remove_dir(&fixture.capture).unwrap();
-    fs::rename(&moved, &fixture.capture).unwrap();
-    verify_first_stores(&input, &receipt).unwrap();
-
     assert_reopened_store_bindings(&fixture);
-    let guard = fixture.tls().join("phone-action-evidence.json");
-    let retained_guard = fs::read(&guard).unwrap();
-    fs::write(&guard, b"{}").unwrap();
     assert!(matches!(
-        verify_first_stores(&input, &receipt),
-        Err(ActionEvidenceError::Unavailable)
-    ));
-    fs::write(&guard, retained_guard).unwrap();
-    verify_first_stores(&input, &receipt).unwrap();
-    assert!(matches!(
-        initialize_first_stores(&input, |_| Ok(()), |_| Ok(())),
+        initialize_first_stores(&input, |_| Ok(()), || Ok(())),
         Err(ActionEvidenceError::Unavailable)
     ));
 }
 
 #[test]
-fn failed_private_barrier_commit_never_creates_store_records_or_publishes_a_key() {
+fn a_different_or_missing_receiver_key_refuses_before_any_record() {
+    let mut fixture = Fixture::new();
+    // A well-formed key, so only the comparison can refuse it.
+    let other = Fixture::new();
+    let receiver = std::mem::replace(&mut fixture.receiver, other.receiver.clone());
+    assert!(matches!(
+        initialize_first_stores(
+            &fixture.input(),
+            |_| panic!("barrier must not be created"),
+            || panic!("store commit must not run")
+        ),
+        Err(ActionEvidenceError::Unavailable)
+    ));
+    fixture.assert_no_phone_records();
+    fixture.receiver = receiver;
+    fs::rename(fixture.tls(), fixture.capture.join("retained-tls")).unwrap();
+    assert!(matches!(
+        initialize_first_stores(
+            &fixture.input(),
+            |_| panic!("barrier must not be created"),
+            || panic!("store commit must not run")
+        ),
+        Err(ActionEvidenceError::Unavailable)
+    ));
+    assert!(!fixture.tls().exists());
+    assert!(!fixture.parent.join("workflow").exists());
+}
+
+#[test]
+fn a_replaced_key_or_directory_during_setup_never_commits() {
+    let replace_tls = |fixture: &Fixture| {
+        fs::rename(fixture.tls(), fixture.capture.join("retained-tls")).unwrap();
+        crate::TlsIdentity::load_or_create(fixture.tls()).unwrap();
+    };
+    let replace_key = |fixture: &Fixture| {
+        fs::remove_file(fixture.tls().join("receiver-key.pem")).unwrap();
+        fs::remove_file(fixture.tls().join("receiver-cert.pem")).unwrap();
+        crate::TlsIdentity::load_or_create(fixture.tls()).unwrap();
+    };
+    let replace_capture = |fixture: &Fixture| {
+        fs::rename(&fixture.capture, fixture.parent.join("moved-capture")).unwrap();
+        fs::create_dir(&fixture.capture).unwrap();
+    };
+    for replace in [
+        &replace_tls as &dyn Fn(&Fixture),
+        &replace_key,
+        &replace_capture,
+    ] {
+        let fixture = Fixture::new();
+        let mut reached = false;
+        assert!(matches!(
+            initialize_first_stores(
+                &fixture.input(),
+                |_| {
+                    replace(&fixture);
+                    reached = true;
+                    Ok(())
+                },
+                || panic!("store commit must not run")
+            ),
+            Err(ActionEvidenceError::Unavailable)
+        ));
+        assert!(reached);
+    }
+}
+
+#[test]
+fn failed_private_barrier_commit_never_creates_store_records() {
     let fixture = Fixture::new();
     let input = fixture.input();
     let mut reached = false;
@@ -286,7 +319,7 @@ fn failed_private_barrier_commit_never_creates_store_records_or_publishes_a_key(
                 reached = true;
                 Err(io::Error::other("injected protected storage failure"))
             },
-            |_| panic!("store commit must not run")
+            || panic!("store commit must not run")
         ),
         Err(ActionEvidenceError::Unavailable)
     ));
@@ -298,15 +331,14 @@ fn failed_private_barrier_commit_never_creates_store_records_or_publishes_a_key(
             .join("phone-control/action-evidence")
             .exists()
     );
-    assert!(!fixture.tls().join("receiver-key.pem").exists());
     assert!(matches!(
-        initialize_first_stores(&input, |_| Ok(()), |_| Ok(())),
+        initialize_first_stores(&input, |_| Ok(()), || Ok(())),
         Err(ActionEvidenceError::Unavailable)
     ));
 }
 
 #[test]
-fn failed_store_commit_keeps_receiver_unpublished_and_refuses_fresh_retry() {
+fn failed_store_commit_refuses_fresh_retry() {
     let fixture = Fixture::new();
     let input = fixture.input();
     let mut reached = false;
@@ -314,7 +346,7 @@ fn failed_store_commit_keeps_receiver_unpublished_and_refuses_fresh_retry() {
         initialize_first_stores(
             &input,
             |_| Ok(()),
-            |_| {
+            || {
                 reached = true;
                 Err(io::Error::other("injected protected commit failure"))
             }
@@ -334,63 +366,8 @@ fn failed_store_commit_keeps_receiver_unpublished_and_refuses_fresh_retry() {
             .join("phone-control/action-evidence/actions.json")
             .exists()
     );
-    assert!(!fixture.tls().join("receiver-key.pem").exists());
-    assert!(!fixture.tls().join("receiver-cert.pem").exists());
     assert!(matches!(
-        initialize_first_stores(&input, |_| Ok(()), |_| Ok(())),
-        Err(ActionEvidenceError::Unavailable)
-    ));
-}
-
-#[test]
-fn lost_commit_reply_can_reverify_only_the_exact_durable_receipt() {
-    let fixture = Fixture::new();
-    let input = fixture.input();
-    let committed = fixture.root.path().join("committed.json");
-    assert!(matches!(
-        initialize_first_stores(
-            &input,
-            |_| Ok(()),
-            |receipt| {
-                persist_private(&committed, receipt, fixture.root.path())?;
-                Err(io::Error::other("injected lost commit reply"))
-            }
-        ),
-        Err(ActionEvidenceError::Unavailable)
-    ));
-    assert!(!fixture.tls().join("receiver-key.pem").exists());
-    let receipt: FirstStoresReceipt =
-        serde_json::from_slice(&fs::read(&committed).unwrap()).unwrap();
-    verify_first_stores(&input, &receipt).unwrap();
-    assert!(matches!(
-        initialize_first_stores(&input, |_| Ok(()), |_| Ok(())),
-        Err(ActionEvidenceError::Unavailable)
-    ));
-}
-
-#[test]
-fn verified_tls_handle_never_follows_a_replacement_directory() {
-    let fixture = Fixture::new();
-    let input = fixture.input();
-    let receipt = initialize_first_stores(&input, |_| Ok(()), |_| Ok(())).unwrap();
-    let verified_tls = verify_first_stores(&input, &receipt).unwrap();
-    let original = verified_tls.metadata().unwrap();
-    let retained = fixture.capture.join("retained-tls");
-    fs::rename(fixture.tls(), &retained).unwrap();
-    fs::create_dir(fixture.tls()).unwrap();
-    let retained_path = PathBuf::from(format!(
-        "/proc/self/fd/{}/receiver-key.pem",
-        std::os::fd::AsRawFd::as_raw_fd(&verified_tls)
-    ));
-    fs::write(retained_path, b"candidate").unwrap();
-    assert_eq!(
-        fs::read(retained.join("receiver-key.pem")).unwrap(),
-        b"candidate"
-    );
-    assert!(!fixture.tls().join("receiver-key.pem").exists());
-    assert_ne!(fs::metadata(fixture.tls()).unwrap().ino(), original.ino());
-    assert!(matches!(
-        verify_first_stores(&input, &receipt),
+        initialize_first_stores(&input, |_| Ok(()), || Ok(())),
         Err(ActionEvidenceError::Unavailable)
     ));
 }
@@ -403,7 +380,7 @@ fn an_existing_owner_journal_is_never_replaced_or_chowned() {
     fs::write(journal.join("actions.json"), b"retained evidence").unwrap();
     let before = fs::metadata(&journal).unwrap();
     assert!(matches!(
-        initialize_first_stores(&fixture.input(), |_| Ok(()), |_| Ok(())),
+        initialize_first_stores(&fixture.input(), |_| Ok(()), || Ok(())),
         Err(ActionEvidenceError::Unavailable)
     ));
     let after = fs::metadata(&journal).unwrap();
@@ -415,7 +392,7 @@ fn an_existing_owner_journal_is_never_replaced_or_chowned() {
         fs::read(journal.join("actions.json")).unwrap(),
         b"retained evidence"
     );
-    assert!(!fixture.tls().exists());
+    fixture.assert_no_phone_records();
 }
 
 #[test]
@@ -439,7 +416,7 @@ fn a_racing_destination_is_never_replaced_or_chowned() {
                 ));
                 Ok(())
             },
-            |_| panic!("store commit must not run")
+            || panic!("store commit must not run")
         ),
         Err(ActionEvidenceError::Unavailable)
     ));
@@ -452,7 +429,6 @@ fn a_racing_destination_is_never_replaced_or_chowned() {
         fs::read(journal.join("actions.json")).unwrap(),
         b"do not replace"
     );
-    assert!(!fixture.tls().join("receiver-key.pem").exists());
 }
 
 #[test]
@@ -464,9 +440,9 @@ fn a_public_staging_directory_refuses_before_any_artifact_is_created() {
     )
     .unwrap();
     assert!(matches!(
-        initialize_first_stores(&fixture.input(), |_| Ok(()), |_| Ok(())),
+        initialize_first_stores(&fixture.input(), |_| Ok(()), || Ok(())),
         Err(ActionEvidenceError::Unavailable)
     ));
-    assert!(!fixture.tls().exists());
+    fixture.assert_no_phone_records();
     assert!(!fixture.parent.join("workflow").exists());
 }

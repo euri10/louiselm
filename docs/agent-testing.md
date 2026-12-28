@@ -26,6 +26,9 @@ df -h "$HOME/.cache"
 
 The command gets a private `LOUISELM_SCRATCH`, `TMPDIR`, `XDG_CACHE_HOME`
 and Cargo target and build directories with incremental compilation disabled.
+Two copies of one crate still share that build directory and can swap test
+binaries. When you build them at the same time, for example for a mutation
+check, give each its own `CARGO_BUILD_BUILD_DIR` and `CARGO_TARGET_DIR`.
 Use foreground commands that wait for their children. Keep worktrees, mounts
 and evidence outside. Save only necessary, bounded logs or reports to a
 private evidence path before exit and cite that path in Beads.
@@ -180,14 +183,6 @@ loopback for the second receiver. Never run the
 ignored test in the workstation's network namespace: its fixed abstract socket
 names are shared with real receivers there. The gate proves only the cooperating
 receiver and cutoff lifecycle, not trusted host scope or Send acceptance.
-
-The ignored `pair_and_serve_consume_registration_without_granting_authority`
-gate runs the real capture CLI against a disposable registration-service stub.
-CI creates private mount and network namespaces, with a private `/run`, before
-dropping privileges. It checks client framing, identity comparison,
-capture-only fallback and preservation of a controller read attachment after a
-mismatched reply. The stub cannot prove manager provenance or first enrollment.
-Never run this gate against a workstation's `/run`.
 
 Personal phone startup changes also run `cargo test --test
 personal_phone_startup -- --ignored --test-threads=1` in private mount and network

@@ -141,7 +141,6 @@ metadata
 configure-network --profile lan|overlay|private --bind IP:PORT --url HTTPS_URL
 serve
 pair
-pairing-status
 revoke-device DEVICE_UUID
 retry-notifications
 ingest-local --file PATH --recorded-at-ms N --duration-ms N --mime TYPE [--id UUID]
@@ -411,13 +410,6 @@ is reported as degraded. The bounded, unauthenticated `/v1/health` response
 contains only `status` and the public receiver-key identity so an already
 paired phone can verify a new endpoint before saving it.
 
-`louiselm-capture pairing-status` reads the existing paired-device summaries
-through the on-demand systemd host service. It accepts aliases of the registered
-capture state directory and refuses another directory or an unavailable service.
-It does not create a missing pairing registry. The service requires the supported
-host setup described below. The query does not authorize phone Send or recovery;
-the existing `status` and capture commands do not depend on this service.
-
 Android uploads stream to a private temporary file, are limited to 20 MiB,
 must carry their original SHA-256 digest, and become visible only after an
 atomic directory rename. The receiver checks the pairing before reading the
@@ -466,9 +458,6 @@ Override XDG roots for tests or deployments with
 `LOUISELM_CAPTURE_STATE_DIR`. These overrides are roots; the service still
 appends `louiselm/...`.
 
-The [phone host reference candidate](../docs/phone-host-reference.md) provides
-fixture provisioning and diagnostics for a separate managed profile. It is not
-required for the trusted personal-desktop initialization described above.
 Recovery of lost or ambiguous admission evidence remains unavailable without
 the separate recovery proof.
 

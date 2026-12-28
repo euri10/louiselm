@@ -711,8 +711,6 @@ jobs:
         run: cargo test --all-features --locked
 
       - run: python3 ../scripts/test-capture-isolated.py inventory
-      - name: Test phone host reference candidate
-        run: python3 ../scripts/test-phone-host.py
 
       - uses: rhysd/action-setup-vim@6bdd3f21930f4d3603cae241f2addd0df566dad8 # v1.6.2
         with:
@@ -764,20 +762,6 @@ jobs:
               env -i CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
               "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 \
               "LOUISELM_HOST_NET=$6" python3 ../scripts/test-capture-isolated.py voice
-          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}" "$(readlink /proc/self/ns/net)"
-
-      - name: Test registration consumers in private namespaces
-        run: |
-          sudo unshare --mount --net --propagation private -- /bin/sh -c '
-            set -eu
-            mount -t tmpfs -o mode=0755 tmpfs /run
-            mkdir -m 0700 /run/louiselm-phone-host
-            chown "$1:$2" /run/louiselm-phone-host
-            ip link set lo up
-            exec setpriv --reuid "$1" --regid "$2" --init-groups \
-              env -i CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
-              "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 \
-              "LOUISELM_HOST_NET=$6" python3 ../scripts/test-capture-isolated.py registration
           ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}" "$(readlink /proc/self/ns/net)"
 
       - name: Documentation
