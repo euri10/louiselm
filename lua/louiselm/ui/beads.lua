@@ -395,9 +395,14 @@ end
 local function sibling_db_paths(roots)
   local db_paths = {}
   for _, root in ipairs(roots) do
-    local expanded = nvim.fn.expand(root)
-    for _, entry in ipairs(nvim.fn.glob(expanded .. "/*/.beads/beads.db", false, true)) do
-      db_paths[#db_paths + 1] = entry
+    local expanded = nvim.fs.normalize(root)
+    for name, kind in nvim.fs.dir(expanded, { plain = true }) do
+      if (kind == "directory" or kind == "link") and name:sub(1, 1) ~= "." then
+        local db = nvim.fs.joinpath(expanded, name, ".beads", "beads.db")
+        if nvim.fn.filereadable(db) == 1 then
+          db_paths[#db_paths + 1] = db
+        end
+      end
     end
   end
   return db_paths

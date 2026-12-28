@@ -476,7 +476,11 @@ function M.register()
       return
     end
 
-    local opened, open_error = pcall(nvim.api.nvim_cmd, { cmd = "edit", args = { path } }, {})
+    local opened, open_error = pcall(
+      nvim.api.nvim_cmd,
+      { cmd = "edit", args = { path }, magic = { file = false, bar = false } },
+      {}
+    )
     if not opened then
       report_error(tostring(open_error))
       return

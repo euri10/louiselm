@@ -593,6 +593,27 @@ T["command"]["opens the Tutor without a configured Agent"] = function()
   MiniTest.expect.equality(buffer_contains(buffer, ":LouiselmChat"), true)
 end
 
+T["command"]["opens the exact Tutor path returned by the runtime"] = function()
+  local runtimepath = nvim.o.runtimepath
+  local root = nvim.fn.tempname() .. " #1"
+  local path = root .. "/docs/tutorial.md"
+  local previous = nvim.api.nvim_get_current_buf()
+  MiniTest.finally(function()
+    nvim.o.runtimepath = runtimepath
+    if nvim.api.nvim_get_current_buf() ~= previous then
+      nvim.api.nvim_buf_delete(0, { force = true })
+    end
+    nvim.fn.delete(root, "rf")
+  end)
+  assert(nvim.fn.mkdir(root .. "/docs", "p") == 1)
+  assert(nvim.fn.writefile({ "Tutorial example" }, path) == 0)
+  nvim.opt.runtimepath:prepend(root)
+  MiniTest.expect.equality(nvim.api.nvim_get_runtime_file("docs/tutorial.md", false)[1], path)
+  nvim.cmd.LouiselmTutor()
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_name(0), path)
+  MiniTest.expect.equality(nvim.api.nvim_get_current_line(), "Tutorial example")
+end
+
 T["command"]["inspects Beads from the active Session workspace"] = function()
   Command.configure({
     beads = { enabled = true },
