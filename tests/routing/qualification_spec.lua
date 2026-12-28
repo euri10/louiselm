@@ -395,12 +395,12 @@ T["command"]["selected report command makes durable approve and reject decisions
     return nvim.fn.filereadable(path) == 1
   end))
   MiniTest.expect.equality(assert(lookup(store(path), request(selected))).report_id, selected.id)
-  local evidence_path = nvim.fs.joinpath(require("louiselm.paths").state(), "routing-evidence.json")
-  local workflow = assert(require("louiselm.routing").new({ alpha = { capabilities = {} } }, evidence_path))
-  local through_coordinator = assert(await_call(function(callback)
-    workflow:qualified(request(selected), nil, callback)
-  end))
-  MiniTest.expect.equality(through_coordinator.report_id, selected.id)
+  local registry =
+    assert(require("louiselm.session.registry").new({ alpha = { command = "agent", provider = "OpenAI" } }))
+  MiniTest.finally(function()
+    assert(registry:dispose())
+  end)
+  MiniTest.expect.equality(assert(lookup(registry.qualification, request(selected))).report_id, selected.id)
 
   nvim.cmd("LouiselmRejectComparison " .. nvim.fn.fnameescape(report_path))
   assert(nvim.wait(2000, function()
