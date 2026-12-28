@@ -2184,25 +2184,7 @@ mod tests {
     fn accepted_prompt_remains_reconcilable_without_blocking_distinct_sends() {
         let root = tempfile::tempdir().unwrap();
         let store = ActionEvidenceStore::create_fixture(root.path().join("actions")).unwrap();
-        let first = ActionIdentity {
-            operation_id: "01".repeat(16),
-            receiver_identity: "02".repeat(32),
-            controller_id: "03".repeat(16),
-            subject_id: "04".repeat(16),
-            action: 3,
-            payload_hash: "05".repeat(32),
-            grant_id: "06".repeat(16),
-            grant_revision: 1,
-            period_id: "07".repeat(16),
-            expected_revision: 1,
-            project: std::fs::canonicalize(root.path())
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .into(),
-            agent: "codex".into(),
-            recorded_at_ms: 1,
-        };
+        let first = capacity_request(root.path());
         store.reserve_session_prompt_inner(&first, &[]).unwrap();
         store
             .report_fixture(
@@ -2236,25 +2218,7 @@ mod tests {
     fn durable_queued_receipts_do_not_exhaust_the_unresolved_limit() {
         let root = tempfile::tempdir().unwrap();
         let store = ActionEvidenceStore::create_fixture(root.path().join("actions")).unwrap();
-        let mut identity = ActionIdentity {
-            operation_id: "01".repeat(16),
-            receiver_identity: "02".repeat(32),
-            controller_id: "03".repeat(16),
-            subject_id: "04".repeat(16),
-            action: 3,
-            payload_hash: "05".repeat(32),
-            grant_id: "06".repeat(16),
-            grant_revision: 1,
-            period_id: "07".repeat(16),
-            expected_revision: 1,
-            project: std::fs::canonicalize(root.path())
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .into(),
-            agent: "codex".into(),
-            recorded_at_ms: 1,
-        };
+        let mut identity = capacity_request(root.path());
         for index in 1..=51 {
             identity.operation_id = format!("{index:032x}");
             store.reserve_session_prompt_inner(&identity, &[]).unwrap();
@@ -2281,25 +2245,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("actions");
         let store = ActionEvidenceStore::create_fixture(&directory).unwrap();
-        let mut identity = ActionIdentity {
-            operation_id: "01".repeat(16),
-            receiver_identity: "02".repeat(32),
-            controller_id: "03".repeat(16),
-            subject_id: "04".repeat(16),
-            action: 3,
-            payload_hash: "05".repeat(32),
-            grant_id: "06".repeat(16),
-            grant_revision: 1,
-            period_id: "07".repeat(16),
-            expected_revision: 1,
-            project: std::fs::canonicalize(root.path())
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .into(),
-            agent: "codex".into(),
-            recorded_at_ms: 1,
-        };
+        let mut identity = capacity_request(root.path());
         let queued = ActionOutcome::Queued {
             evidence: "11".repeat(32),
         };
