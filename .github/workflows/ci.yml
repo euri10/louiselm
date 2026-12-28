@@ -338,6 +338,16 @@ jobs:
           17-robolectric-16653203-i7 a0536dd688c5bd92c78f55c6f6e4e7565ada75534b196a62d9d3668485cdc4e9
           EOF
 
+      # The full set is 1 GiB. Seed a second key from the verified API 30
+      # jar on main. The writer already has the file, so only check the key.
+      - name: Cache the phone SDK
+        if: matrix.part == 'lint and build' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &phone-sdk
+          key: phone-sdk-11-robolectric-6757853-i7
+          path: ${{ runner.temp }}/robolectric/android-all-instrumented-11-robolectric-6757853-i7.jar
+          lookup-only: ${{ github.job == 'android' }}
+
       - name: Run unit tests
         if: matrix.part == 'unit tests'
         run: |
@@ -401,7 +411,12 @@ jobs:
         id: android-deps
         uses: actions/cache/restore@v6
         with: *android-dependencies
+      - name: Restore the phone SDK
+        id: phone-sdk
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *phone-sdk
       - name: Restore Robolectric SDKs
+        if: steps.phone-sdk.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with: *robolectric-sdks
       - *android-sdk

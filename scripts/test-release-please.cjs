@@ -427,6 +427,35 @@ test('CI classifies every displayed check and separates shared interfaces from c
   })) for (const name of displayed(jobs[id])) assert.deepEqual(owners[name], components, name);
 });
 
+test('phone jobs restore one SDK, fall back on a miss and reject a corrupt hit', () => {
+  const {jobs} = require('js-yaml').load(readFileSync('.github/workflows/ci.yml', 'utf8'));
+  const steps = jobs['phone-integration'].steps;
+  const sdk = steps.find(step => step.id === 'phone-sdk');
+  assert.ok(sdk?.uses.startsWith('actions/cache/restore@'));
+  const writer = jobs.android.steps.find(step => step.with?.key === sdk.with.key);
+  assert.deepEqual(writer.with, sdk.with);
+  assert.match(writer.if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  assert.equal(sdk.with['lookup-only'], "${{ github.job == 'android' }}");
+  assert.equal(steps.find(step => step.name === 'Restore Robolectric SDKs').if,
+    "steps.phone-sdk.outputs.cache-hit != 'true'");
+  const verify = steps.find(step => step.name === 'Verify Robolectric SDKs');
+  const directory = mkdtempSync(join(tmpdir(), 'phone-sdk-'));
+  try {
+    assert.match(sdk.with.path, /^\$\{\{ runner\.temp \}\}\/robolectric\/android-all-instrumented-11-[\w.-]+\.jar$/);
+    const jar = sdk.with.path.replace('${{ runner.temp }}', directory);
+    const run = spawnSync('bash', ['-e', '-c', `
+      timeout() { exit 99; }
+      mkdir "$RUNNER_TEMP/robolectric"
+      echo corrupt > "$JAR"
+      ${verify.run}
+    `], {encoding: 'utf8', env: {PATH: process.env.PATH, GITHUB_JOB: 'phone-integration', RUNNER_TEMP: directory, JAR: jar}});
+    assert.equal(run.status, 1, run.stderr);
+    assert.ok(run.stdout.includes(`${jar}: FAILED`), run.stdout);
+  } finally {
+    rmSync(directory, {recursive: true, force: true});
+  }
+});
+
 test('phone preparation waits for both builds and reports either failure', () => {
   const {jobs} = require('js-yaml').load(readFileSync('.github/workflows/ci.yml', 'utf8'));
   const prepare = jobs['phone-integration'].steps.find(step => step.run?.includes('cargo test')).run;
