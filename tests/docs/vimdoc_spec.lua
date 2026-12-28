@@ -134,4 +134,16 @@ T["vimdoc"]["documents a configuration example the schema accepts"] = function()
   MiniTest.expect.equality(errors, {})
 end
 
+T["vimdoc"]["uses only Agent commands that the onboarding guide teaches"] = function()
+  local guide = table.concat(nvim.fn.readfile("docs/onboarding.md"), "\n")
+  local missing = {}
+  for name, agent in pairs(Vimdoc.setup_example().agents) do
+    if not guide:find(('command = "%s"'):format(agent.command), 1, true) then
+      missing[name] = agent.command
+    end
+  end
+
+  MiniTest.expect.equality(missing, {})
+end
+
 return T

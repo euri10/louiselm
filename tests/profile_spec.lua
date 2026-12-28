@@ -41,6 +41,7 @@ end
 T["native and proxied launches share one editable file, health never creates links"] = function()
   for _, case in ipairs({
     { "claude-agent-acp", {}, ".claude/CLAUDE.md" },
+    { "claude-code-acp", {}, ".claude/CLAUDE.md" }, -- The name before the package was renamed.
     { "/bin/codex-acp", {}, ".codex/AGENTS.md" },
     { "acp-proxy", { "--", "python3", "/some/agent-runtimes/runtime.py", "launch", "codex" }, ".codex/AGENTS.md" },
     { "acp-proxy", { "--", "python3", "/some/agent-runtimes/runtime.py", "launch", "claude" }, ".claude/CLAUDE.md" },

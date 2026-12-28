@@ -121,7 +121,7 @@ end
 function M.setup_example()
   return {
     agents = {
-      claude = { command = "claude-code-acp", provider = "Anthropic" },
+      claude = { command = "claude-agent-acp", provider = "Anthropic" },
       codex = { command = "codex-acp", provider = "OpenAI" },
     },
     context = { instructions_file = "AGENTS.md" },

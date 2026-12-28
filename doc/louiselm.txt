@@ -38,7 +38,7 @@ Setup ~                                                     *louiselm.setup()*
   require("louiselm").setup({
     agents = {
       claude = {
-        command = "claude-code-acp",
+        command = "claude-agent-acp",
         provider = "Anthropic",
       },
       codex = {
