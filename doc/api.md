@@ -663,8 +663,6 @@ louiselm.session.TranscriptEntryKind:
 - `mark_handoff: fun(self: louiselm.session.Transcript, turn_id: string|number, source_session_id: string)` -- Attach Handoff provenance to an already-dispatched prompt.
 - `open_tool_calls: table<string, louiselm.session.TranscriptEntry>` -- Tool calls awaiting a terminal status, by ACP tool call id.
 - `record: fun(self: louiselm.session.Transcript, event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.AnswerSeenEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent...(+19)):integer?` -- Ingest an event and return the entry index for new assistant text.
-- `record_handoff: fun(self: louiselm.session.Transcript, text: string, source_session_id: string)` -- Record a Handoff prompt and its source Session.
-- `record_user: fun(self: louiselm.session.Transcript, text: string)` -- Record a live, client-submitted prompt.
 - `snapshot: fun(self: louiselm.session.Transcript):louiselm.session.TranscriptEntry[]` -- Copy of recorded entries in order.
 
 ### louiselm.session.DiscoveryOptions
@@ -1692,12 +1690,6 @@ louiselm.permission.Lifetime:
 - `remember: fun(self: louiselm.permission.Store, context: louiselm.permission.Context, request: louiselm.permission.Request, decision: unknown, lifetime: unknown):(louiselm.permission.Rule)?, string?`
 - `revoke: fun(self: louiselm.permission.Store, id: unknown):boolean, string?`
 - `session_rules: table<string, louiselm.permission.Rule>`
-
-### louiselm.permission.HumanPrompt
-
-- `evaluate: fun(self: louiselm.permission.HumanPrompt, request: louiselm.permission.Request):"allow"|"ask"|"deny", string?`
-- `name: "ask-human"`
-- `prompt: fun(request: louiselm.permission.Request, respond: fun(decision: "allow"|"ask"|"deny")):boolean, string??` -- Ask the presentation layer to decide.
 
 ## Agent Configuration
 

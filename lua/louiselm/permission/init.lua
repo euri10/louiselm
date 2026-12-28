@@ -1,5 +1,4 @@
 local Gates = require("louiselm.permission.gates")
-local HumanPrompt = require("louiselm.permission.human-prompt")
 local Policy = require("louiselm.permission.policy")
 local Store = require("louiselm.permission.store")
 
@@ -14,7 +13,6 @@ function M.policy(name, scopes)
 end
 
 M.gates = Gates
-M.human_prompt = HumanPrompt.new
 
 ---Create an explicit remembered-permission store.
 ---@param path? string JSON path. Defaults to permissions.json in the shared LouiseLM state directory.

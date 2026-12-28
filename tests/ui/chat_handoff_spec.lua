@@ -224,12 +224,15 @@ T["a multiline source identity cannot insert a task into the brief"] = function(
   )
 end
 
-T["abandons a review without sending"] = function()
-  local f = fixture()
-  assert(f.owner:abandon(f.buffer))
-  MiniTest.expect.equality(f.sent, {})
-  MiniTest.expect.equality(f.focused, { "target" })
-  MiniTest.expect.equality(nvim.api.nvim_buf_is_valid(f.buffer), false)
+T["both abandon keys close a review without sending"] = function()
+  for _, key in ipairs({ "q", "<Esc>" }) do
+    local f = fixture()
+    nvim.api.nvim_set_current_buf(f.buffer)
+    nvim.api.nvim_feedkeys(nvim.keycode(key), "mx", false)
+    MiniTest.expect.equality(f.sent, {})
+    MiniTest.expect.equality(f.focused, { "target" })
+    MiniTest.expect.equality(nvim.api.nvim_buf_is_valid(f.buffer), false)
+  end
 end
 
 T["reviews summary and recent conversation before submitting through either target transport"] = function()

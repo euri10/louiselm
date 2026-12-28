@@ -56,8 +56,6 @@
 ---@field dispatched table<string|number, louiselm.session.TranscriptEntry> Dispatched prompts indexed for Handoff provenance.
 ---@field break_text boolean A structured interaction or answer boundary separates adjacent text blocks.
 ---@field record fun(self: louiselm.session.Transcript, event: louiselm.session.Event): integer? Ingest an event and return the entry index for new assistant text.
----@field record_user fun(self: louiselm.session.Transcript, text: string) Record a live, client-submitted prompt.
----@field record_handoff fun(self: louiselm.session.Transcript, text: string, source_session_id: string) Record a Handoff prompt and its source Session.
 ---@field mark_handoff fun(self: louiselm.session.Transcript, turn_id: string|number, source_session_id: string) Attach Handoff provenance to an already-dispatched prompt.
 ---@field snapshot fun(self: louiselm.session.Transcript): louiselm.session.TranscriptEntry[] Copy of recorded entries in order.
 
@@ -252,37 +250,6 @@ function Transcript:mark_handoff(turn_id, source_session_id)
   if entry ~= nil then
     entry.handoff_source_session_id = source_session_id
   end
-end
-
----Record a prompt the local client just submitted. Live-turn user prompts never
----arrive as ACP events -- the local client is what sends them -- so this is the only
----capture point for them; resumed-session history arrives as `user_chunk` events
----through `record` instead.
----@param self louiselm.session.Transcript
----@param text string Prompt text as authored, without injected context markers.
-function Transcript:record_user(text)
-  if type(text) ~= "string" or text == "" then
-    return
-  end
-  append_text(self, "user", text)
-end
-
----Record a Handoff prompt submitted by the local client. Handoff entries remain
----separate from ordinary user prompts so their source Session provenance stays
----attached to the exact reviewed text.
----@param self louiselm.session.Transcript
----@param text string Reviewed prompt text as sent to the target Session.
----@param source_session_id string Source Session identity.
-function Transcript:record_handoff(text, source_session_id)
-  if type(text) ~= "string" or text == "" or type(source_session_id) ~= "string" or source_session_id == "" then
-    return
-  end
-  self.entries[#self.entries + 1] = {
-    kind = "user",
-    text = text,
-    handoff_source_session_id = source_session_id,
-  }
-  self.break_text = false
 end
 
 ---Return a deep copy of the recorded entries, in arrival order.

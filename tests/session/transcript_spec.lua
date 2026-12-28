@@ -17,6 +17,17 @@ local function event(fields)
   return fields --[[@as louiselm.session.Event]]
 end
 
+---Send a prompt the way a live Session does.
+---@param transcript louiselm.session.Transcript
+---@param text string
+local function dispatch(transcript, text)
+  transcript:record(event({
+    type = "prompt_dispatched",
+    session_id = "s",
+    data = { turn_id = text, display_text = text, prompt = { { type = "text", text = text } } },
+  }))
+end
+
 ---Iterate `text` line by line, without depending on the `vim` global.
 ---@param text string
 ---@return fun(): string?
@@ -108,10 +119,10 @@ T["Handoff uses the latest completed summary with boundary overlap and subsequen
   local function record(kind, data)
     transcript:record(event({ type = kind, session_id = "s", data = data }))
   end
-  transcript:record_user("old user")
+  dispatch(transcript, "old user")
   record("chunk", { text = "obsolete history" })
   record("tool_call_started", { toolCallId = "spanning", title = "Running check", status = "in_progress" })
-  transcript:record_user("current instruction")
+  dispatch(transcript, "current instruction")
   record(
     "compaction_updated",
     { id = "first", status = "completed", summary = { { type = "text", text = "first summary" } } }
@@ -130,7 +141,7 @@ T["Handoff uses the latest completed summary with boundary overlap and subsequen
   end
   MiniTest.expect.equality(first:find("obsolete history", 1, true), nil)
   MiniTest.expect.equality(first:find("private tool payload", 1, true), nil)
-  transcript:record_user("next instruction")
+  dispatch(transcript, "next instruction")
   record(
     "compaction_updated",
     { id = "second", status = "completed", summary = { { type = "text", text = "second summary" } } }
@@ -160,7 +171,7 @@ T["Handoff falls back for unusable summaries and retains later failed compaction
     { id = "c", status = "completed", summary = { { type = "image", data = "blob" } } },
   }) do
     local transcript = Transcript.new()
-    transcript:record_user("preserved history")
+    dispatch(transcript, "preserved history")
     transcript:record(event({ type = "compaction_updated", session_id = "s", data = entity }))
     local entries = transcript:snapshot()
     MiniTest.expect.equality(Transcript.render_handoff(entries, state()), Transcript.render_compact(entries, state()))
@@ -174,13 +185,13 @@ T["Handoff falls back for unusable summaries and retains later failed compaction
   }
   MiniTest.expect.equality(Transcript.render_handoff(ambiguous, state()), Transcript.render_compact(ambiguous, state()))
   local transcript = Transcript.new()
-  transcript:record_user("before")
+  dispatch(transcript, "before")
   transcript:record(event({
     type = "compaction_updated",
     session_id = "s",
     data = { id = "c", status = "completed", summary = { { type = "text", text = "retained" } } },
   }))
-  transcript:record_user("intervening work")
+  dispatch(transcript, "intervening work")
   transcript:record(
     event({ type = "compaction_updated", session_id = "s", data = { id = "failed", status = "failed" } })
   )
@@ -192,12 +203,12 @@ end
 
 T["record"]["compaction patches retain timeline position and full history"] = function()
   local transcript = Transcript.new()
-  transcript:record_user("original instruction")
+  dispatch(transcript, "original instruction")
   transcript:record(event({ type = "chunk", session_id = "s", data = { text = "old answer" } }))
   transcript:record(
     event({ type = "compaction_updated", session_id = "s", data = { id = "c", status = "in_progress" } })
   )
-  transcript:record_user("new instruction")
+  dispatch(transcript, "new instruction")
   transcript:record(event({
     type = "compaction_updated",
     session_id = "s",
@@ -324,22 +335,13 @@ T["record"]["starts a new reasoning block when the answer interrupts it"] = func
   })
 end
 
-T["record"]["captures a live-submitted prompt via record_user"] = function()
+T["record"]["captures a dispatched prompt"] = function()
   local transcript = Transcript.new()
-  transcript:record_user("do the thing")
+  dispatch(transcript, "do the thing")
 
   MiniTest.expect.equality(transcript:snapshot(), {
     { kind = "user", text = "do the thing" },
   })
-end
-
-T["record"]["ignores an empty or non-string record_user call"] = function()
-  local transcript = Transcript.new()
-  transcript:record_user("")
-  ---@diagnostic disable-next-line: param-type-mismatch -- exercising the guard against a non-string caller
-  transcript:record_user(nil)
-
-  MiniTest.expect.equality(transcript:snapshot(), {})
 end
 
 T["record"]["merges a tool call's started and finished payloads into one block, keyed by id"] = function()

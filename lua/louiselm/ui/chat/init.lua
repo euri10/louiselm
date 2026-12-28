@@ -152,7 +152,6 @@ local nvim = vim
 ---@field to_markdown fun(self: louiselm.ui.Chat, session_id: string?, path: string?, callback: fun(path: string?, error_message: string?)): fun()?, string? Export Markdown with sent context and proposed plans. Confirm replacement with Keep selected by default.
 ---@field open_handoff fun(self: louiselm.ui.Chat, target_session: louiselm.session.Session, source_session_id?: string): integer?, string? Open an editable Handoff brief and compacted context for a target Session.
 ---@field submit_handoff fun(self: louiselm.ui.Chat, buffer: integer): boolean, string? Start admission with one filled takeover task. The review closes on dispatch and stays editable after refusal.
----@field abandon_handoff fun(self: louiselm.ui.Chat, buffer: integer): boolean, string? Close a review unless admission is pending.
 ---@field set_config_option fun(self: louiselm.ui.Chat, id: string, value: string|boolean, callback?: fun(options: louiselm.session.ConfigOption[]?, error?: string)): string|number?, string? Change an idle session option.
 ---@field set_auto fun(self: louiselm.ui.Chat, enabled: boolean, callback?: fun(error?: string)): boolean, string? Persist the current Session's routing choice.
 ---@field submit fun(self: louiselm.ui.Chat, text?: string): boolean?, string? Submit the current prompt to its Session queue.
@@ -2205,15 +2204,6 @@ end
 ---@return string? error_message Validation or target Session error.
 function Chat:submit_handoff(buffer)
   return self.handoffs:submit(buffer)
-end
-
----Discard a Handoff review outside pending admission.
----@param self louiselm.ui.Chat
----@param buffer integer
----@return boolean abandoned
----@return string? error_message Invalid review buffer or pending admission.
-function Chat:abandon_handoff(buffer)
-  return self.handoffs:abandon(buffer)
 end
 
 ---Open the full payload for the tool call or compaction under the cursor.

@@ -43,7 +43,6 @@ M.SECTIONS = {
       "lua/louiselm/permission/init.lua",
       "lua/louiselm/permission/policy.lua",
       "lua/louiselm/permission/store.lua",
-      "lua/louiselm/permission/human-prompt.lua",
     },
     expect_no_entries = { "lua/louiselm/permission/init.lua" },
   },

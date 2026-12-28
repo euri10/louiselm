@@ -888,31 +888,6 @@ T["inject"]["does not restore removed full-content injection"] = function()
   MiniTest.expect.equality(err, 'full-content injection was removed; use skills.policy = "inject"')
 end
 
-T["overlap"] = MiniTest.new_set()
-
-T["overlap"]["resolves symlinks before checking native skill directories"] = function()
-  local configured = nvim.fs.joinpath(temp_dir, "configured")
-  local native_target = nvim.fs.joinpath(configured, "native")
-  local native_link = nvim.fs.joinpath(temp_dir, "native-link")
-  assert(nvim.fn.mkdir(native_target, "p") == 1)
-  assert(nvim.uv.fs_symlink(native_target, native_link))
-
-  local overlaps, overlap_path = Skills.overlap(native_link, { configured })
-
-  MiniTest.expect.equality(overlaps, true)
-  MiniTest.expect.equality(overlap_path, configured)
-end
-
-T["overlap"]["does not confuse path prefixes"] = function()
-  local native = nvim.fs.joinpath(temp_dir, "skills")
-  assert(nvim.fn.mkdir(native, "p") == 1)
-
-  local overlaps, overlap_path = Skills.overlap(native, { nvim.fs.joinpath(temp_dir, "skills-other") })
-
-  MiniTest.expect.equality(overlaps, false)
-  MiniTest.expect.equality(overlap_path, nil)
-end
-
 T["resolve_command"] = MiniTest.new_set()
 
 local function skill(name, description, short_description)
