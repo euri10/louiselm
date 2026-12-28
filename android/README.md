@@ -260,6 +260,10 @@ mark the exact displayed live answer as read and request voice transcriptions
 (including retry and cancel). It can never Send, answer, stop, change a
 queue or settings, or create a Session.
 
+If the app says your phone’s keys are still locked, lock the phone and
+unlock it with your fingerprint or PIN. Reading retries automatically.
+Keep your existing pairing.
+
 To send a prompt, answer a request, stop a turn, change the queue or settings,
 or create a Session, also approve **Operate Sessions** (`operate_sessions`).
 The first action asks for a strong biometric or your device credential.

@@ -1,7 +1,9 @@
 package dev.louiselm.capture
 
 import android.content.Context
+import android.os.Build
 import android.os.SystemClock
+import android.security.keystore.UserNotAuthenticatedException
 import java.io.File
 import java.io.IOException
 import java.security.GeneralSecurityException
@@ -16,6 +18,20 @@ import org.json.JSONObject
 
 internal typealias PhoneControlTransport = (PairingConfig, String, JSONObject, () -> Boolean) -> PhoneControlReply
 private class LocalControlRevoked : Exception()
+private class LockedReadKey(cause: Exception) : GeneralSecurityException(cause)
+
+// Keyguard can already report an unlocked screen while Keystore still needs authentication.
+// Only the enrolled read key gives that signal this meaning, never an Act proof or transport.
+private inline fun <T> withReadKey(operation: () -> T): T = try {
+    operation()
+} catch (error: Exception) {
+    val locked = generateSequence<Throwable>(error) { it.cause }.any {
+        it is UserNotAuthenticatedException ||
+            (Build.VERSION.SDK_INT >= 33 && it is android.security.KeyStoreException && it.requiresUserAuthentication())
+    }
+    if (locked) throw LockedReadKey(error)
+    throw error
+}
 
 internal data class PhoneControlTarget(val controllerId: String, val subjectId: String) {
     init {
@@ -29,7 +45,8 @@ internal data class PhoneActionAttempt(val pending: PendingPhoneAction, val outc
 
 internal sealed class PhoneControlResult<out T> {
     data class Value<T>(val value: T) : PhoneControlResult<T>()
-    data class Failure(val outcome: PhoneControlOutcome, val transportFailure: Boolean = false) : PhoneControlResult<Nothing>()
+    data class Failure(val outcome: PhoneControlOutcome, val transportFailure: Boolean = false,
+        val readKeyLocked: Boolean = false) : PhoneControlResult<Nothing>()
 }
 
 internal sealed class PhoneControlStatus {
@@ -182,7 +199,7 @@ internal class PhoneControlClient(
         if (!maySend()) return@guarded unavailable()
         val config = pairingStore.load() ?: return@guarded unavailable()
         val grant = currentGrant(config) ?: return@guarded unavailable()
-        if (readOnly && hash(keys.readPublicKey()) != grant.readKeyHash) return@guarded unavailable()
+        if (readOnly && hash(withReadKey { keys.readPublicKey() }) != grant.readKeyHash) return@guarded unavailable()
         val body = message("challenge").put("grant_id", grant.grantId).put("grant_revision", grant.revision)
         val reply = transport(config, "challenge", body, maySend)
         if (reply !is PhoneControlReply.Challenge) return@guarded refusal(reply, grant)
@@ -193,7 +210,7 @@ internal class PhoneControlClient(
         val workingKey = phoneControlWorkingKey()
         val proof = PhoneControlProof(grant.grantId, grant.revision, if (readOnly) grant.readKeyHash else grant.keyHash, grant.receiverIdentity,
             reply.challengeId, reply.challenge, phoneControlHex(phoneControlPublicKey(workingKey.public)))
-        val signing = if (readOnly) keys.readSigningOperation() else keys.signingOperation()
+        val signing = if (readOnly) withReadKey { keys.readSigningOperation() } else keys.signingOperation()
         PhoneControlResult.Value(PreparedPhoneControlUnlock(grant, proof, workingKey, signing))
     }
 
@@ -205,8 +222,11 @@ internal class PhoneControlClient(
                 val prepared = result.value
                 try {
                     if (!maySend()) return@guarded unavailable()
-                    prepared.signing.update(prepared.proof.transcript())
-                    finishUnlock(prepared, prepared.signing.sign(), SystemClock.elapsedRealtime(), maySend)
+                    val signature = withReadKey {
+                        prepared.signing.update(prepared.proof.transcript())
+                        prepared.signing.sign()
+                    }
+                    finishUnlock(prepared, signature, SystemClock.elapsedRealtime(), maySend)
                 } finally {
                     prepared.discard()
                 }
@@ -815,6 +835,8 @@ internal class PhoneControlClient(
         block()
     } catch (_: LocalControlRevoked) {
         PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
+    } catch (_: LockedReadKey) {
+        PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE, readKeyLocked = true)
     } catch (_: GeneralSecurityException) {
         unavailable()
     } catch (_: IOException) {

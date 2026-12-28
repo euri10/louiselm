@@ -839,13 +839,18 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
         }
     }
 
-    fun readFailed(outcome: PhoneControlOutcome) {
+    private fun readingPaused(message: Int) {
+        reset(R.string.phone_locked, 4)
+        hero(R.drawable.ic_lock, R.string.phone_locked, message)
+        action(text(R.string.phone_refresh)) { authority.initializeStatus() }
+    }
+
+    fun readFailed(outcome: PhoneControlOutcome, readKeyLocked: Boolean = false) {
+        if (readKeyLocked) return readingPaused(R.string.phone_read_key_locked)
         when (outcome) {
             PhoneControlOutcome.UNAUTHENTICATED -> {
                 activity.showFailure(outcome)
-                reset(R.string.phone_locked, 4)
-                hero(R.drawable.ic_lock, R.string.phone_locked, R.string.phone_refresh_access)
-                action(text(R.string.phone_refresh)) { authority.initializeStatus() }
+                readingPaused(R.string.phone_refresh_access)
             }
             PhoneControlOutcome.REVOKED -> {
                 activity.showFailure(outcome)

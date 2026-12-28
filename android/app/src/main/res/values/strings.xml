@@ -11,6 +11,7 @@
     <string name="phone_disabled">Session access is off</string>
     <string name="phone_refresh_access">Tap Refresh to read again. If it keeps failing, run :LouiselmPhone on your laptop. Turn off Session access for this phone. Tap Refresh again to set up access.</string>
     <string name="phone_locked">Reading paused.</string>
+    <string name="phone_read_key_locked">Your phone’s keys are still locked. Lock your phone, then unlock it with your fingerprint or PIN.</string>
     <string name="phone_read_unlocked">Fingerprint needed to act.</string>
     <string name="phone_enable">Phone access</string>
     <string name="phone_lock">Lock actions</string>

@@ -246,10 +246,14 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         activity.render()
         activity.networkExecutor.execute {
             val result = activity.client.openRead { activity.foreground && activity.active(token) }
-            deliverPeriod(token, result, { outcome ->
-                if (activity.showingSettings && activity.setup.access) activity.setup.readFailed(outcome)
-                else if (result is PhoneControlResult.Failure && result.transportFailure) activity.render(R.string.notification_offline)
-                else activity.showFailure(outcome)
+            deliverPeriod(token, result, { failure ->
+                when {
+                    activity.showingSettings && activity.setup.access ->
+                        activity.setup.readFailed(failure.outcome, failure.readKeyLocked)
+                    failure.readKeyLocked -> activity.render(R.string.phone_read_key_locked)
+                    failure.transportFailure -> activity.render(R.string.notification_offline)
+                    else -> activity.showFailure(failure.outcome)
+                }
             }) { opened ->
                 if (!opened.readOnly || !activity.foreground) {
                     opened.lock()
@@ -381,7 +385,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
                 PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
             }
             prepared.discard()
-            deliverPeriod(token, result, ::openingRefused) { opened ->
+            deliverPeriod(token, result, { openingRefused(it.outcome) }) { opened ->
                 openingAct = false
                 proofSubmitted = false
                 preparedUnlock = null
@@ -440,7 +444,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
 
     private fun deliverPeriod(
         token: Long, result: PhoneControlResult<PhoneControlPeriod>,
-        failure: (PhoneControlOutcome) -> Unit, opened: (PhoneControlPeriod) -> Unit,
+        failure: (PhoneControlResult.Failure) -> Unit, opened: (PhoneControlPeriod) -> Unit,
     ) {
         if (result is PhoneControlResult.Value) {
             val pending = PendingPeriod(token, result.value)
@@ -460,7 +464,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
             activity.busy = false
             when (result) {
                 is PhoneControlResult.Value -> takePeriod(token)?.let(opened)
-                is PhoneControlResult.Failure -> failure(result.outcome)
+                is PhoneControlResult.Failure -> failure(result)
             }
         }
     }

@@ -2,9 +2,12 @@ package dev.louiselm.capture
 
 import android.app.KeyguardManager
 import android.content.Intent
+import android.os.Build
 import android.os.CancellationSignal
 import android.os.Looper
 import android.os.PowerManager
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.UserNotAuthenticatedException
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -14,10 +17,12 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.security.KeyFactory
 import java.security.MessageDigest
+import java.security.ProviderException
 import java.security.spec.X509EncodedKeySpec
 import java.security.Signature
 import java.util.concurrent.ExecutorService
 import javax.crypto.spec.SecretKeySpec
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -59,6 +64,159 @@ class PhoneReadActivityTest {
     private fun views(view: View): Sequence<View> = sequence {
         yield(view)
         if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(views(view.getChildAt(index)))
+    }
+
+    private fun seedSavedWork(receiver: String, local: SecretKeySpec): () -> Unit {
+        val app = RuntimeEnvironment.getApplication()
+        val source = PhoneOfflineSource(receiver, PhoneControlTarget("ab".repeat(16), "cd".repeat(16)),
+            "Saved Session", "agent", "/project")
+        val drafts = PhoneDraftStore(app.filesDir.resolve("phone-drafts-v1"))
+        val draft = PhoneDraft(source, "typed work", emptyList())
+        assertEquals(PhoneDraftSave.SAVED, drafts.save(draft, local) { true })
+        val offline = PhoneOfflineStore(app.filesDir.resolve("phone-offline-v1"))
+        val page = PhoneControlReply.SessionPage(source.target.controllerId, source.target.subjectId, "55".repeat(16),
+            4, "ready", listOf(PhoneControlEntry.Message(1, "assistant", "sample", false)), 0, true,
+            PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false))
+        offline.save(source, sequenceOf(page), true, 1, 1, 1_000_000, local) { true }
+        val voice = PhoneVoiceStore(app) { local }
+        val pending = voice.begin(source, drafts.id(source), requireNotNull(drafts.revision(draft, local)))
+        val audio = byteArrayOf(1, 2, 3)
+        pending.recording.file.writeBytes(audio)
+        val note = voice.finish(pending, 100, false)
+        return {
+            assertEquals(draft, drafts.list(local).drafts.single())
+            assertEquals(page, offline.readPage(source, 0, local))
+            assertEquals(note.id, voice.list().records.single().id)
+            assertArrayEquals(audio, note.audio.readBytes())
+        }
+    }
+
+    // Robolectric fixture for keystore2 ResponseCode.LOCKED. Only Android can construct this exception.
+    @androidx.annotation.RequiresApi(33)
+    private fun lockedKeyStore() = ReflectionHelpers.callConstructor(
+        android.security.KeyStoreException::class.java,
+        ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 2),
+        ReflectionHelpers.ClassParameter.from(String::class.java, "fixture"),
+    )
+
+    @Config(sdk = [30, 34])
+    @Test
+    fun unlockedScreenWithLockedReadKeyExplainsRecoveryAndKeepsSavedWork() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions("${app.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+        val keyguard = app.getSystemService(KeyguardManager::class.java)
+        shadowOf(keyguard).setIsDeviceLocked(false)
+        shadowOf(app.getSystemService(PowerManager::class.java)).turnScreenOn(true)
+        val config = requireNotNull(PairingStore(app).load())
+        val act = phoneControlWorkingKey()
+        var refusal: Exception? = UserNotAuthenticatedException()
+        val keys = object : TestPhoneControlKeyAccess() {
+            override fun enrollmentPublicKey(): ByteArray = error("No enrollment")
+            override fun publicKey() = phoneControlPublicKey(act.public)
+            override fun signingOperation(): Signature = throw UserNotAuthenticatedException()
+            override fun readSigningOperation(): Signature {
+                refusal?.let { throw it }
+                return super.readSigningOperation()
+            }
+        }
+        val grant = PhoneControlGrant("11".repeat(16), 1, config.receiverIdentitySha256, phoneControlPairingBinding(config),
+            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
+        PhoneControlStore(app).saveGrant(grant)
+        val wrapper = SecretKeySpec(ByteArray(32) { 8 }, "AES")
+        val local = SecretKeySpec(ByteArray(32) { 7 }, "AES")
+        seedWrappedLocalKey(app, "phone-offline-key-v1", false, local, wrapper, legacy = false)
+        seedWrappedLocalKey(app, "phone-draft-key-v1", true, local, wrapper, legacy = false)
+        val checkSavedWork = seedSavedWork(grant.receiverIdentity, local)
+        var receiverOffline = false
+        var proofs = 0
+        val client = PhoneControlClient(app, keys) { _, path, _, _ ->
+            assertTrue(Looper.myLooper() != Looper.getMainLooper())
+            when (path) {
+                "challenge" -> if (receiverOffline) PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE, transportFailure = true)
+                    else PhoneControlReply.Challenge(grant.grantId, grant.revision, grant.receiverIdentity,
+                        "33".repeat(16), "44".repeat(32), 1000)
+                "unlock" -> {
+                    proofs++
+                    PhoneControlReply.Unlocked(grant.grantId, grant.revision, "22".repeat(16), 1000, 2000, false)
+                }
+                else -> error("Unexpected request $path")
+            }
+        }
+        val screen = Robolectric.buildActivity(PhoneControlActivity::class.java)
+        val activity = screen.get()
+        val worker = PausedExecutorService()
+        for (name in listOf("networkExecutor", "removalExecutor")) {
+            ReflectionHelpers.getField<ExecutorService>(activity, name).shutdown()
+            ReflectionHelpers.setField(activity, name, worker)
+        }
+        fun drain() = repeat(8) { worker.runAll(); shadowOf(Looper.getMainLooper()).idle() }
+        val labels = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }
+        fun click(id: Int) {
+            labels.filterIsInstance<Button>().single { it.text == activity.getString(id) }.performClick()
+            drain()
+        }
+        val advice = "Your phone’s keys are still locked. Lock your phone, then unlock it with your fingerprint or PIN."
+        fun checkAdvice() {
+            assertFalse(keyguard.isDeviceLocked)
+            assertNull(activity.authority.period)
+            assertEquals(0, proofs)
+            assertEquals(grant, PhoneControlStore(app).grant())
+            assertTrue(labels.any { it.text == advice })
+            assertFalse(labels.any { it.text == activity.getString(R.string.phone_unavailable) })
+        }
+        try {
+            screen.create()
+            ReflectionHelpers.setField(activity, "client", client)
+            ReflectionHelpers.setField(activity, "offlineKeyStore", PhoneLocalKeyStore(app, app.filesDir.resolve("phone-offline-v1")) { wrapper })
+            ReflectionHelpers.setField(activity, "draftKeyStore", PhoneLocalKeyStore(app, app.filesDir.resolve("phone-drafts-v1"),
+                "phone-draft-key-v1", draft = true) { wrapper })
+            screen.start().resume().visible()
+            drain()
+            checkAdvice()
+            refusal = ProviderException(UserNotAuthenticatedException())
+            click(R.string.phone_refresh)
+            checkAdvice()
+            if (Build.VERSION.SDK_INT >= 33) {
+                refusal = ProviderException(lockedKeyStore())
+                click(R.string.phone_refresh)
+                checkAdvice()
+            }
+            checkSavedWork()
+            worker.execute {
+                assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE), client.prepareUnlock { true })
+            }
+            drain()
+            refusal = KeyPermanentlyInvalidatedException()
+            click(R.string.phone_refresh)
+            assertTrue(labels.any { it.text == activity.getString(R.string.phone_unavailable) })
+            receiverOffline = true
+            click(R.string.phone_refresh)
+            assertTrue(labels.any { it.text == activity.getString(R.string.notification_offline) })
+            receiverOffline = false
+            refusal = UserNotAuthenticatedException()
+            click(R.string.phone_tools_more)
+            click(R.string.home_settings)
+            click(R.string.phone_enable)
+            checkAdvice()
+            shadowOf(keyguard).setIsDeviceLocked(true)
+            activity.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF).setPackage(activity.packageName))
+            drain()
+            refusal = null
+            shadowOf(keyguard).setIsDeviceLocked(false)
+            activity.sendBroadcast(Intent(Intent.ACTION_USER_PRESENT).setPackage(activity.packageName))
+            drain()
+            assertEquals(1, proofs)
+            assertEquals(grant, activity.authority.period?.grant)
+            assertTrue(activity.authority.period?.readOnly == true)
+            assertTrue(labels.any { it.text == activity.getString(R.string.setup_ready) })
+            assertFalse(labels.any { it.text == advice })
+            checkSavedWork()
+        } finally {
+            screen.close()
+            worker.runAll()
+            shadowOf(Looper.getMainLooper()).idle()
+            worker.shutdownNow()
+        }
     }
 
     @Test
