@@ -425,8 +425,20 @@ T["details retain requester identity and pending state through suspension"] = fu
   local owner, session, show, request, responses = harness()
   local first, second = session("session-7", "Build QA"), session("session-2")
   show(first)
-  request(first, "details", nil, { toolCall = { title = "Run build" } })
+  local command = { "example", string.rep("a", 120) }
+  request(
+    first,
+    "details",
+    nil,
+    { operation = { kind = "command", command = command }, toolCall = { title = "Run build" } }
+  )
   MiniTest.expect.equality(nvim.api.nvim_win_get_config(0).title[1][1]:find("[codex session-7] Build QA", 1, true), 1)
+  MiniTest.expect.equality(
+    nvim.tbl_contains(nvim.api.nvim_buf_get_lines(0, 0, -1, false), nvim.json.encode(command)),
+    true
+  )
+  key(nvim.api.nvim_get_current_buf(), "q")()
+  MiniTest.expect.equality(responses, {})
   choose(3)
   local details = nvim.api.nvim_get_current_buf()
   MiniTest.expect.equality(
