@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Make the Android release key once and give GitHub its copy.
+#
+# Run this yourself, not through an Agent. It never prints the key or password.
+# Running it again reuses the same key: after a failed upload, or to restore
+# GitHub from your saved copy. Usage: scripts/android-signing-key [FOLDER]
+set -euo pipefail
+umask 077
+
+repository=euri10/louiselm
+environment=android-release
+folder="${1:-$HOME/louiselm-android-key}"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+certificate="$root/android/release-certificate.sha256"
+key="$folder/key.p12"
+password="$folder/password.txt"
+
+fail() { echo "$1" >&2; exit 1; }
+for tool in keytool openssl gh jq; do
+  command -v "$tool" >/dev/null || fail "Install $tool first."
+done
+gh auth status >/dev/null 2>&1 || fail "Run 'gh auth login' first."
+[ "$(gh api "repos/$repository" --jq .permissions.admin)" = true ] || fail "You need admin access to $repository."
+
+if [ -e "$key" ] || [ -e "$password" ]; then
+  [ -s "$key" ] && [ -s "$password" ] || fail "$folder must hold both key.p12 and password.txt."
+  echo "Using the key in $folder."
+else
+  # A second key would stop every installed app from updating.
+  [ ! -e "$certificate" ] || fail "The project already has a release key. Put your saved key.p12 and password.txt in $folder, then run this again."
+  mkdir -p "$folder"
+  openssl rand -hex 24 | tr -d '\n' > "$password"
+  keytool -genkeypair -alias louiselm -keyalg RSA -keysize 4096 -validity 36500 -storetype PKCS12 \
+    -dname "CN=LouiseLM" -keystore "$key" -storepass:file "$password" >/dev/null 2>&1 \
+    || { rm -f "$key" "$password"; fail "keytool could not make the key."; }
+  echo "Made a new key in $folder."
+fi
+
+digest="$(set -o pipefail; keytool -exportcert -alias louiselm -keystore "$key" -storepass:file "$password" 2>/dev/null \
+  | openssl dgst -sha256 -r | cut -d' ' -f1)" || fail "This password does not open this key."
+if [ -e "$certificate" ]; then
+  [ "$(cat "$certificate")" = "$digest" ] || fail "This is not the release key of this project. Nothing was changed on GitHub."
+fi
+
+# GitHub asks you before each signature, and only main can ask for one.
+jq -n --argjson id "$(gh api user --jq .id)" '{reviewers: [{type: "User", id: $id}],
+  deployment_branch_policy: {protected_branches: false, custom_branch_policies: true}}' |
+  gh api --method PUT "repos/$repository/environments/$environment" --input - --silent
+branches="repos/$repository/environments/$environment/deployment-branch-policies"
+if [ -z "$(gh api "$branches" --jq '.branch_policies[] | select(.name == "main") | .name')" ]; then
+  gh api --method POST "$branches" -f name=main --silent
+fi
+base64 < "$key" | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BASE64 --env "$environment" --repo "$repository"
+gh secret set ANDROID_KEYSTORE_PASSWORD --env "$environment" --repo "$repository" < "$password"
+
+(umask 022; printf '%s\n' "$digest" > "$certificate")
+cat <<EOF
+
+Done. GitHub has its copy, and each release waits for your approval.
+
+1. Save key.p12 and password.txt from $folder in your password manager now.
+   If both copies are lost, installed apps can never be updated again.
+2. Then delete $folder.
+3. Commit android/release-certificate.sha256. It is public.
+EOF

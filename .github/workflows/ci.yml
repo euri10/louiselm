@@ -87,6 +87,7 @@ jobs:
         run: |
           python3 scripts/check-release-commits.py
           python3 scripts/test-plugin-release.py
+          python3 scripts/test-android-release.py
           python3 scripts/test-gitlab-release-sync.py
       - name: Test the exact release tool against disposable API history
         run: |
@@ -391,13 +392,15 @@ jobs:
           CACHE_HIT: ${{ steps.android-deps.outputs.cache-hit }}
         run: |
           # A new cache must also contain the unit test runtime for the other jobs.
-          set -- lint lintQa assembleDebug assembleQa
+          set -- lint lintQa assembleDebug assembleQa assembleRelease
           if [ "$CACHE_HIT" != true ]; then
             set -- "$@" testDebugUnitTest --tests dev.louiselm.capture.ProtocolTest
           fi
           ./gradlew --no-daemon -PlouiselmFirebase=false "$@"
           test "$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id \
             app/build/outputs/apk/qa/app-qa.apk)" = "dev.louiselm.capture.qa"
+          # Check the final app and sign it with a throwaway key.
+          python3 ../scripts/test-android-release.py --apk "$PWD/app/build/outputs/apk/release/app-release-unsigned.apk"
 
       - name: Verify isolated Gradle outputs
         if: matrix.part == 'Gradle isolation'

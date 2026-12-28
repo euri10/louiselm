@@ -11,8 +11,11 @@ import subprocess
 import sys
 import tomllib
 
+from android_release import assets, certificate, take_key, version_code
 from release_ci import (check_run, checked_push, evidence, interrupted_checks, push_run, read_attempt,
                         require, require_current, unique_run)
+
+COMPONENTS = ("plugin", "capture", "android")
 
 
 def approved_pr(get, repository, component, sha, linked):
@@ -62,7 +65,7 @@ def cancelled_plan(get, repository, run_id, sha):
     jobs, checks = read_attempt(get, repository, workflow_id, run, sha, "push", "main")
     linked = list(pages(get, f"commits/{sha}/pulls?per_page=100"))
     plan = "skip"
-    for component in ("plugin", "capture"):
+    for component in COMPONENTS:
         if not approved_pr(get, repository, component, sha, linked):
             continue
         if interrupted_checks(component, jobs, checks):
@@ -104,7 +107,7 @@ def publication_request(sha, tag, notes):
 
 
 def publish(api, repository, run_id, component="plugin", prepare_assets=None, trigger=None):
-    require(component in ("plugin", "capture"), "unsupported component")
+    require(component in COMPONENTS, "unsupported component")
     prefix = f"repos/{repository}/"
 
     def get(path):
@@ -142,6 +145,12 @@ def publish(api, repository, run_id, component="plugin", prepare_assets=None, tr
                     "tag, manifest, VERSION and consumed Lua version must agree")
             require(not release["assets"], "plugin release must have notes and only GitHub's complete source archives")
             changelog = "CHANGELOG.md"
+        elif component == "android":
+            require(source("android/VERSION").strip() == version
+                    and json.loads(source(".release-please-manifest.json"))["android"] == version,
+                    "Android tag, android/VERSION and manifest must agree")
+            certificate()
+            changelog = "android/CHANGELOG.md"
         else:
             package = tomllib.loads(source("capture-service/Cargo.toml"))["package"]
             locked = [item for item in tomllib.loads(source("capture-service/Cargo.lock"))["package"] if item["name"] == "louiselm-capture"]
@@ -165,7 +174,19 @@ def publish(api, repository, run_id, component="plugin", prepare_assets=None, tr
             request = publication_request(sha, tag, release["body"])
         else:
             require(release["immutable"] and refs, "published release must already be immutable and tagged")
-        if component == "capture":
+        record = dict(component=component, version=version, tag=tag, sha=sha, release_id=release["id"])
+        if component == "android" and release["draft"]:
+            # Phones refuse an older version code. Compare with every published app.
+            code = version_code(version)
+            require(all(version_code(other["tag_name"].removeprefix("android-v")) < code
+                        for other in pages(get, "releases?per_page=100")
+                        if other["tag_name"].startswith("android-v") and not other["draft"]),
+                    "Android version must be higher than every published version")
+            if prepare_assets is None:
+                # This job has no signing key. Report the draft for the approved signing job.
+                published.append(dict(record, pending=True))
+                continue
+        if component == "capture" or (component == "android" and release["draft"]):
             prepare_assets(repository, release, sha, version)
         # Recheck both attempts after potentially lengthy native preparation.
         require_current(get, repository, push)
@@ -175,7 +196,7 @@ def publish(api, repository, run_id, component="plugin", prepare_assets=None, tr
             require(not result["draft"] and result["immutable"] and result["id"] == release["id"]
                     and result["tag_name"] == tag and result["target_commitish"] == sha,
                     "GitHub did not confirm immutable publication; inspect before retrying")
-        published.append(dict(component=component, version=version, tag=tag, sha=sha, release_id=release["id"]))
+        published.append(record)
     return published
 
 
@@ -204,12 +225,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", required=True)
     parser.add_argument("--run-id", required=True, type=int)
-    parser.add_argument("--component", choices=("plugin", "capture"), default="plugin")
+    parser.add_argument("--component", choices=COMPONENTS, default="plugin")
+    parser.add_argument("--unsigned-apk", type=Path, help="sign and publish this checked Android build")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--metadata-file", type=Path)
     mode.add_argument("--check-push", action="store_true", help="print the eligible main SHA without publishing")
     mode.add_argument("--cancelled-plan", metavar="TRIGGER_SHA", help="classify a cancelled main push")
     args = parser.parse_args()
+    key = take_key()
+    require(not args.unsigned_apk or args.component == "android", "--unsigned-apk needs --component android")
     require(args.repository == "euri10/louiselm", "only the release authority may publish")
     trigger = None
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_run":
@@ -226,6 +250,8 @@ def main():
         return
     if args.component == "capture":
         from capture_release import prepare_assets
+    elif args.unsigned_apk:
+        prepare_assets = assets(args.unsigned_apk, key)
     else:
         prepare_assets = None
     metadata = json.dumps(publish(github_api, args.repository, args.run_id, args.component, prepare_assets, trigger))

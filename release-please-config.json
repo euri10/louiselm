@@ -35,6 +35,20 @@
       "bump-patch-for-minor-pre-major": false,
       "draft": true,
       "prerelease": true
+    },
+    "android": {
+      "release-type": "simple",
+      "component": "android",
+      "version-file": "VERSION",
+      "initial-version": "0.1.0",
+      "changelog-path": "CHANGELOG.md",
+      "include-component-in-tag": true,
+      "include-v-in-tag": true,
+      "tag-separator": "-",
+      "bump-minor-pre-major": true,
+      "bump-patch-for-minor-pre-major": false,
+      "draft": true,
+      "prerelease": true
     }
   }
 }

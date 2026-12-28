@@ -760,6 +760,88 @@ class CapturePublication(unittest.TestCase):
         self.assertEqual(self.fixture.writes, [])
 
 
+class AndroidPublication(unittest.TestCase):
+    def setUp(self):
+        self.fixture = Publication()
+        self.fixture.setUp()
+        self.fixture.draft["tag_name"] = "android-v0.2.0"
+        self.fixture.pr["head"]["ref"] = "release-please--branches--main--components--android"
+        self.fixture.pr_run["head_branch"] = self.fixture.pr["head"]["ref"]
+        self.version = "0.2.0"
+        self.others = []
+        self.prepared = []
+        self.enterContext(patch.object(release, "certificate", return_value="c" * 64))
+
+    def api(self, path, data=None):
+        if "/contents/" in path:
+            value = {
+                "android/VERSION": self.version + "\n",
+                ".release-please-manifest.json": '{"android":"0.2.0"}',
+                "android/CHANGELOG.md": "## 0.2.0\n",
+            }[path.split("/contents/")[1].split("?")[0]]
+            return dict(encoding="base64", content=base64.b64encode(value.encode()).decode())
+        if "/git/matching-refs/tags/android-" in path:
+            return self.fixture.refs
+        if path.endswith("releases?per_page=100"):
+            return self.fixture.api(path) + self.others
+        return self.fixture.api(path, data)
+
+    def publish(self, prepare=None):
+        return release.publish(self.api, "euri10/louiselm", 10, "android", prepare)
+
+    def prepare(self, repository, draft, sha, version):
+        self.prepared.append((repository, sha, version))
+
+    def test_job_without_the_key_reports_the_draft_and_publishes_nothing(self):
+        record = dict(component="android", version="0.2.0", tag="android-v0.2.0", sha=SHA, release_id=7)
+        self.assertEqual(self.publish(), [dict(record, pending=True)])
+        self.assertEqual(self.fixture.writes, [])
+        self.assertEqual(self.publish(self.prepare), [record])
+        self.assertEqual(self.prepared, [("euri10/louiselm", SHA, "0.2.0")])
+        self.assertEqual(len(self.fixture.writes), 1)
+        # A retry after publication needs neither the key nor another approval.
+        self.assertEqual(self.publish(), [record])
+        self.assertEqual(len(self.prepared), 1)
+
+    def test_failed_signing_and_missing_certificate_leave_the_draft(self):
+        def fail(*args):
+            raise ValueError("Android signing key is missing")
+        with self.assertRaisesRegex(ValueError, "signing key is missing"):
+            self.publish(fail)
+        with patch.object(release, "certificate", side_effect=ValueError("signing is not set up")):
+            with self.assertRaisesRegex(ValueError, "not set up"):
+                self.publish()
+        self.assertEqual(self.fixture.writes, [])
+
+    def test_versions_agree_and_never_go_back(self):
+        self.version = "0.1.0"
+        with self.assertRaisesRegex(ValueError, "must agree"):
+            self.publish(self.prepare)
+        self.version = "0.2.0"
+        def other(tag, draft=False):
+            return dict(id=8, tag_name=tag, target_commitish="d" * 40, draft=draft)
+        self.others = [other("android-v0.10.0")]
+        with self.assertRaisesRegex(ValueError, "higher than every published"):
+            self.publish(self.prepare)
+        self.assertEqual((self.prepared, self.fixture.writes), ([], []))
+        self.others = [other("android-v0.1.9"), other("plugin-v0.9.0"), other("android-v0.3.0", draft=True)]
+        self.assertEqual(self.publish(self.prepare)[0]["version"], "0.2.0")
+
+    def test_only_android_and_shared_checks_can_block_it(self):
+        for run_id in (10, 11):
+            for name, blocks in [("lua-language-server", False), ("cargo (capture-service)", False), ("Android unit tests", True),
+                                 ("Android lint and build", True), ("Plugin release contract", True)]:
+                with self.subTest(run=run_id, name=name):
+                    self.setUp()
+                    self.fixture.fail_job(self.fixture.run if run_id == 10 else self.fixture.pr_run, name)
+                    if blocks:
+                        with self.assertRaisesRegex(ValueError, "required check"):
+                            self.publish(self.prepare)
+                        self.assertEqual((self.prepared, self.fixture.writes), ([], []))
+                    else:
+                        self.publish(self.prepare)
+
+
 class CommitPolicy(unittest.TestCase):
     def test_commit_history_passes_and_tooling_only_fix_is_rejected(self):
         excluded = json.loads(Path("release-please-config.json").read_text())["packages"]["."]["exclude-paths"]

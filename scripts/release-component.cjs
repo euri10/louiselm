@@ -32,10 +32,12 @@ function describeFailure(error) {
   return status + call + limited;
 }
 
+const PATHS = {plugin: '.', capture: 'capture-service', android: 'android'};
+
 async function runComponent(github, component, operation, sha) {
-  if (!['plugin', 'capture'].includes(component) || !['draft', 'propose'].includes(operation)
+  if (!Object.hasOwn(PATHS, component) || !['draft', 'propose'].includes(operation)
       || !/^[0-9a-f]{40}$/.test(sha)) throw new Error('Invalid release selection');
-  const path = component === 'plugin' ? '.' : 'capture-service';
+  const path = PATHS[component];
   const branch = 'release-please--branches--main--components--' + component;
   const scoped = Object.create(github);
   // Even a single-path manifest scans *all* merged pending PRs before

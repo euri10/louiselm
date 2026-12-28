@@ -12,17 +12,18 @@ setLogger({debug() {}, info() {}, warn() {}, error() {}});
 
 const config = JSON.parse(readFileSync('release-please-config.json'));
 const releaseSha = 'b'.repeat(40);
-async function proposal(message, files, previous = '0.4.2', history = [], previousCapture = '0.0.0') {
+async function proposal(message, files, previous = '0.4.2', history = [], previousCapture = '0.0.0', previousAndroid = '0.0.0') {
   const github = {
     repository: {owner: 'fixture', repo: 'plugin'},
     async getFileJson(path) {
-      return path === 'release-please-config.json' ? config : {'.': previous, 'capture-service': previousCapture};
+      return path === 'release-please-config.json' ? config : {'.': previous, 'capture-service': previousCapture, android: previousAndroid};
     },
     async getFileContentsOnBranch(path) {
       return {parsedContent: readFileSync(path, 'utf8')};
     },
     async *releaseIterator() {
       if (previous !== '0.0.0') yield {tagName: `plugin-v${previous}`, sha: releaseSha};
+      if (previousAndroid !== '0.0.0') yield {tagName: `android-v${previousAndroid}`, sha: releaseSha};
       if (previousCapture !== '0.0.0') yield {tagName: `capture-v${previousCapture}`, sha: releaseSha};
     },
     async *tagIterator() {},
@@ -67,6 +68,23 @@ test('capture-only change proposes its own Cargo release with no plugin bump', a
     assert.equal(next.length, 1);
     assert.equal(next[0].version.toString(), expected);
     assert.match(next[0].headRefName, /components--capture$/);
+  }
+});
+
+test('Android-only change proposes only its own version file, changelog and manifest entry', async () => {
+  for (const [message, previous, expected] of [
+    ['feat: show the version', '0.0.0', '0.1.0'], ['fix: repair the app', '0.2.0', '0.2.1'],
+    ['feat: extend the app', '0.2.4', '0.3.0'], ['feat!: change the pairing', '0.2.0', '0.3.0'],
+  ]) {
+    const candidates = await proposal(message, ['android/app/src/main/AndroidManifest.xml'], '0.4.2', [], '0.2.0', previous);
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].version.toString(), expected);
+    assert.match(candidates[0].headRefName, /components--android$/);
+    const updated = Object.fromEntries(candidates[0].updates.map(update => [update.path, update.updater.updateContent(
+      existsSync(update.path) ? readFileSync(update.path, 'utf8') : '')]));
+    assert.deepEqual(Object.keys(updated).sort(), ['.release-please-manifest.json', 'android/CHANGELOG.md', 'android/VERSION']);
+    assert.equal(updated['android/VERSION'].trim(), expected);
+    assert.equal(JSON.parse(updated['.release-please-manifest.json']).android, expected);
   }
 });
 
@@ -213,6 +231,23 @@ test('workflow retains ordinary bot-PR CI and guards publication separately', ()
   assert.equal(workflow.env.CI_RUN_ID, '${{ github.event.workflow_run.id || inputs.ci_run_id }}');
   assert.equal(workflow.env.TRIGGER_SHA, '${{ github.event.workflow_run.head_sha }}');
   assert.equal(workflow.env.TRIGGER_ATTEMPT, '${{ github.event.workflow_run.run_attempt }}');
+  // Android uses the same release steps, but only this job chain ever signs.
+  const {android, 'android-build': build, 'android-sign': signing} = workflow.jobs;
+  assert.equal(android.env.COMPONENT, 'android');
+  assert.deepEqual(android.steps, plugin.steps);
+  assert.equal(android.if.replace(" vars.ANDROID_RELEASES_ENABLED == 'true' &&", ''), plugin.if);
+  assert.match(android.if, /vars\.ANDROID_RELEASES_ENABLED == 'true'/);
+  assert.deepEqual(build.permissions, {contents: 'read'});
+  assert.equal(build.environment, undefined);
+  assert.equal(build.steps[0].with.ref, '${{ needs.android.outputs.unsigned }}');
+  assert.equal(signing.environment, 'android-release');
+  assert.deepEqual(signing.needs, ['android', 'android-build']);
+  assert.match(signing.if, /needs\.android-build\.result == 'success'/);
+  assert.ok(!signing.steps.some(step => /gradle/i.test(step.run ?? '')));
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    const holders = job.steps.filter(step => JSON.stringify(step).includes('secrets.ANDROID_'));
+    assert.deepEqual(holders.map(step => step.id), name === 'android-sign' ? ['publish'] : []);
+  }
   const steps = plugin.steps;
   const token = steps.find(step => step.id === 'release-token');
   assert.equal(token?.uses, 'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc');
@@ -268,10 +303,10 @@ test('workflow retains ordinary bot-PR CI and guards publication separately', ()
     assert.match(step.run, /--component "\$COMPONENT"/);
   }
   const sync = workflow.jobs['gitlab-sync'];
-  assert.deepEqual(sync.needs, ['plugin', 'capture']);
+  assert.deepEqual(sync.needs, ['plugin', 'capture', 'android', 'android-sign']);
   assert.match(sync.if, /!cancelled\(\).*needs\.plugin\.outputs\.metadata.*needs\.capture\.outputs\.metadata/);
   assert.deepEqual(sync.permissions, {contents: 'read'});
-  assert.equal(sync.steps[0].with.ref, '${{ needs.plugin.outputs.workflow_sha || needs.capture.outputs.workflow_sha }}');
+  assert.equal(sync.steps[0].with.ref, '${{ needs.plugin.outputs.workflow_sha || needs.capture.outputs.workflow_sha || needs.android.outputs.workflow_sha }}');
   assert.equal(sync.steps[0].with['persist-credentials'], false);
   assert.equal(plugin.outputs.metadata, '${{ steps.published.outputs.metadata || steps.recovered.outputs.metadata }}');
   assert.equal(plugin.outputs.workflow_sha, '${{ steps.source.outputs.sha }}');
@@ -337,6 +372,10 @@ test('publication step passes both exact metadata files to the sync job', () => 
   const records = workflow.jobs['gitlab-sync'].steps[1];
   assert.equal(records.env.PLUGIN_METADATA, "${{ needs.plugin.outputs.metadata || '[]' }}");
   assert.equal(records.env.CAPTURE_METADATA, "${{ needs.capture.outputs.metadata || '[]' }}");
+  assert.equal(records.env.ANDROID_METADATA,
+    "${{ needs.android-sign.outputs.metadata || needs.android.outputs.metadata || '[]' }}");
+  assert.equal(workflow.jobs.android.outputs.unsigned,
+    '${{ steps.published.outputs.unsigned || steps.recovered.outputs.unsigned }}');
   const directory = mkdtempSync(join(tmpdir(), 'release-metadata-'));
   const plugin = [{component: 'plugin', version: '0.1.0', tag: 'plugin-v0.1.0', sha: 'a'.repeat(40), release_id: 7}];
   const capture = [{component: 'capture', version: '0.2.0', tag: 'capture-v0.2.0', sha: 'a'.repeat(40), release_id: 8}];
@@ -353,7 +392,7 @@ test('publication step passes both exact metadata files to the sync job', () => 
     }\n`;
     for (const [left, right] of [[plugin, capture], [plugin, []], [[], capture], [[], []]]) {
       const env = {...process.env, RUNNER_TEMP: directory, REPOSITORY: 'fixture', CI_RUN_ID: '10',
-        PLUGIN_METADATA: JSON.stringify(left), CAPTURE_METADATA: JSON.stringify(right)};
+        PLUGIN_METADATA: JSON.stringify(left), CAPTURE_METADATA: JSON.stringify(right), ANDROID_METADATA: '[]'};
       for (const [component, expected] of [['plugin', left], ['capture', right]]) {
         const output = join(directory, component + left.length + right.length);
         const run = spawnSync('bash', ['-e', '-c', stub + publish], {
@@ -367,6 +406,16 @@ test('publication step passes both exact metadata files to the sync job', () => 
       const run = spawnSync('bash', ['-e', '-c', records.run], {encoding: 'utf8', env: {...env, GITHUB_OUTPUT: output}});
       assert.equal(run.status, 0, run.stderr);
       assert.deepEqual(JSON.parse(readFileSync(output, 'utf8').trim().slice('metadata='.length)), [...left, ...right]);
+    }
+    // An unsigned Android draft names its commit for the signing chain and is never sent to GitLab.
+    const app = {component: 'android', version: '0.3.0', tag: 'android-v0.3.0', sha: 'c'.repeat(40), release_id: 9};
+    for (const [record, expected] of [[{...app, pending: true}, 'unsigned=' + app.sha], [app, 'metadata=' + JSON.stringify([app])]]) {
+      const output = join(directory, 'android' + Boolean(record.pending));
+      const run = spawnSync('bash', ['-e', '-c', stub + publish], {encoding: 'utf8', env: {...process.env,
+        RUNNER_TEMP: directory, REPOSITORY: 'fixture', CI_RUN_ID: '10', COMPONENT: 'android',
+        PLUGIN_METADATA: JSON.stringify([record]), GITHUB_OUTPUT: output}});
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(readFileSync(output, 'utf8').trim(), expected);
     }
   } finally {
     rmSync(directory, {recursive: true, force: true});
@@ -694,14 +743,14 @@ test('only a first automatic cancellation can request one full retry after peer 
   assert.match(supersession.if, /workflow_run.conclusion == 'cancelled'/);
   assert.match(supersession.if, /PLUGIN_RELEASES_ENABLED/);
   assert.match(supersession.if, /github.event.workflow_run.event == 'push'/);
-  assert.deepEqual(retry.needs, ['supersession', 'plugin', 'capture']);
+  assert.deepEqual(retry.needs, ['supersession', 'plugin', 'capture', 'android', 'android-sign']);
   assert.match(retry.if, /!cancelled\(\)/);
   assert.match(retry.if, /github.event_name == 'workflow_run'/);
   assert.match(retry.if, /github.run_attempt == '1'/);
   assert.match(retry.if, /needs.supersession.outputs.plan == 'retry'/);
   assert.deepEqual(Object.keys(jobs).filter(k => jobs[k].permissions.actions === 'write'), ['retry']);
   assert.equal(retry.permissions.contents, 'read');
-  for (const job of [jobs.plugin, jobs.capture]) {
+  for (const job of [jobs.plugin, jobs.capture, jobs.android]) {
     assert.equal(job.permissions.checks, 'read');
     assert.match(job.if, /needs.supersession.outputs.plan != 'skip'/);
   }

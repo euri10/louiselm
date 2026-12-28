@@ -1,7 +1,8 @@
 # LouiseLM releases
 
 Choose a [plugin pin](#installation-and-pinning) or check the
-[Capture download and interfaces](#capture-releases-and-compatibility).
+[Capture download and interfaces](#capture-releases-and-compatibility)
+or the [Android app](#android-releases).
 Capture and Android are optional. For a stalled release, inspect
 [CI eligibility](#component-eligibility) before [retrying](#publication-and-retry-contract).
 [GitLab synchronization](#gitlab-release-synchronization) runs after publication.
@@ -162,9 +163,9 @@ When changing CI, review the consumers of each moved or renamed test.
 | Neovim phone integration | Capture, plugin |
 
 An empty consumer list marks advisory nightly checks, qualification preview,
-repository tooling and site checks. Android has no publisher here. Its releases
-still require artifact, compatibility and signing gates. No workflow token
-grants signing authority.
+repository tooling and site checks. Android also needs the maintainer's
+approval of the [signing step](#android-releases). No workflow token grants
+signing authority.
 
 ## Publication and retry contract
 
@@ -329,6 +330,68 @@ the existing GitLab pipeline behavior. A failed GitLab job is not hosted
 acceptance. Local disposable-repository checks prove no hosted credentials,
 event delivery, branch protection or pipeline behavior. See the blocked issue for the exact
 candidate and retry authorization.
+
+## Android releases
+
+Android uses `android-v0.x.y` tags. `android/VERSION` is the only version
+source. The app shows it at the bottom of **Settings**. Gradle derives
+`versionCode` as `(major × 1000 + minor) × 1000 + patch + 1`, so a later
+version always has a higher code and a retry keeps it. `0.0.0` is an
+unreleased checkout. The publisher refuses a version that is not higher
+than every published one.
+
+A release holds `louiselm-android-VERSION.apk`, a `.json` identity record and
+a `.sha256` file. Three jobs make it:
+
+1. `android` checks CI and the release PR, and prepares the draft.
+2. `android-build` builds the approved commit without any key or write access.
+   `scripts/android_release.py --check` checks the package ID, version, backup,
+   cleartext traffic and every component that other apps can reach. Review a
+   new library component before you add it to `EXPORTED` there.
+3. `android-sign` waits for the maintainer in the `android-release`
+   environment. It signs the same file, checks its certificate against
+   `android/release-certificate.sha256` and publishes.
+
+A missing key or a different certificate stops the release. It never uses a
+debug signature. The published app is built without Firebase, so it has no
+push notifications.
+
+### Set up signing once
+
+The maintainer runs these steps in their own terminal, never through an Agent.
+
+1. Run `scripts/android-signing-key`. It makes the key in
+   `~/louiselm-android-key`, creates the protected environment and gives GitHub
+   its copy. It needs `keytool`, `openssl`, `jq` and a signed-in `gh`.
+2. Save `key.p12` and `password.txt` in a password manager. Delete the folder.
+3. Commit `android/release-certificate.sha256`.
+4. Turn on proposals with
+   `gh variable set ANDROID_RELEASES_ENABLED --body true --repo euri10/louiselm`.
+
+**Lost GitHub copy:** put both saved files back in the folder and run the script
+again. It refuses any other key. **Lost both copies:** installed apps can never
+update. People must uninstall, which deletes their local recordings and pairing.
+
+### Publish
+
+1. Merge the Android release PR after its checks pass.
+2. Open the Component releases run and approve `android-release`. Other
+   releases wait in the same queue, so approve or reject soon. After a
+   rejection, [dispatch it again](#publication-and-retry-contract) with the same
+   CI run ID.
+3. Check the certificate of the download:
+   `apksigner verify --print-certs louiselm-android-VERSION.apk`.
+4. On a phone with the previous release, a recording and a pairing, run
+   `adb install -r louiselm-android-VERSION.apk`. The recording and pairing must
+   survive. Record both versions and the result in the release task.
+
+### Receiver compatibility
+
+Before it pairs or uploads, the app reads the receiver interface from the
+pinned health response. It supports interface 2 with any Capture version.
+With another interface it neither pairs nor uploads. It keeps recordings and
+pairing, and says whether to update Capture or the app. Raise `RECEIVER_INTERFACE` in
+`PinnedHttps.kt` together with `capture-service/src/compatibility.rs`.
 
 ## Capture releases and compatibility
 

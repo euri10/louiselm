@@ -84,6 +84,7 @@ jobs:
       pull-requests: read
     outputs: &release-outputs
       metadata: ${{ steps.published.outputs.metadata || steps.recovered.outputs.metadata }}
+      unsigned: ${{ steps.published.outputs.unsigned || steps.recovered.outputs.unsigned }}
       workflow_sha: ${{ steps.source.outputs.sha }}
     steps: &release-steps
       # Always run reviewed main code, including on manual retries.
@@ -141,9 +142,14 @@ jobs:
           set -euo pipefail
           file="$RUNNER_TEMP/$COMPONENT-release.json"
           python3 scripts/publish-plugin-release.py --repository "$REPOSITORY" --run-id "$CI_RUN_ID" --component "$COMPONENT" --metadata-file "$file"
-          metadata=$(jq -ce 'if type == "array" then . else error("invalid metadata") end' "$file")
+          metadata=$(jq -ce 'if type == "array" then map(select(.pending | not)) else error("invalid metadata") end' "$file")
           if [[ "$metadata" != '[]' ]]; then
             echo "metadata=$metadata" >> "$GITHUB_OUTPUT"
+          fi
+          # Android drafts wait here for the separate signing job.
+          sha=$(jq -r 'map(select(.pending)) | first | .sha // empty' "$file")
+          if [[ -n "$sha" ]]; then
+            echo "unsigned=$sha" >> "$GITHUB_OUTPUT"
           fi
 
       # Use the same locked Release Please API as the offline contract.
@@ -217,9 +223,111 @@ jobs:
     outputs: *release-outputs
     steps: *release-steps
 
+  android:
+    needs: supersession
+    env:
+      COMPONENT: android
+    if: >-
+      !cancelled() &&
+      (needs.supersession.result == 'skipped' ||
+       (needs.supersession.result == 'success' && needs.supersession.outputs.plan != 'skip')) &&
+      vars.PLUGIN_RELEASES_ENABLED == 'true' &&
+      vars.ANDROID_RELEASES_ENABLED == 'true' &&
+      github.repository == 'euri10/louiselm' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    permissions: *release-permissions
+    outputs: *release-outputs
+    steps: *release-steps
+
+  # Gradle and its plugins run here, without the signing key or write access.
+  android-build:
+    needs: android
+    if: ${{ !cancelled() && needs.android.result == 'success' && needs.android.outputs.unsigned != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.android.outputs.unsigned }}
+          persist-credentials: false
+      - &android-sdk
+        name: Prepare Android SDK and JDK
+        run: |
+          set -eu
+          echo "JAVA_HOME=$JAVA_HOME_25_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_25_X64/bin" >> "$GITHUB_PATH"
+          JAVA_HOME="$JAVA_HOME_25_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-37.0" "build-tools;36.0.0"
+      - name: Build and check the unsigned app
+        id: build
+        run: |
+          set -euo pipefail
+          (cd android && ./gradlew --no-daemon -PlouiselmFirebase=false :app:assembleRelease)
+          apk=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          python3 scripts/android_release.py --check "$apk"
+          echo "sha256=$(sha256sum "$apk" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-unsigned
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  # The environment holds the key and waits for the maintainer's approval.
+  android-sign:
+    needs: [android, android-build]
+    if: ${{ !cancelled() && needs.android-build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    environment: android-release
+    permissions: *release-permissions
+    outputs:
+      metadata: ${{ steps.publish.outputs.metadata }}
+      workflow_sha: ${{ needs.android.outputs.workflow_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.android.outputs.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - *android-sdk
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-unsigned
+          path: ${{ runner.temp }}/android-unsigned
+      - name: Create a read-only token for the immutability settings check
+        id: immutability-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          permission-administration: read
+      - name: Sign, verify and publish the approved app
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_IMMUTABILITY_TOKEN: ${{ steps.immutability-token.outputs.token }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          UNSIGNED_SHA256: ${{ needs.android-build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          apk="$RUNNER_TEMP/android-unsigned/app-release-unsigned.apk"
+          echo "$UNSIGNED_SHA256  $apk" | sha256sum --check --quiet
+          file="$RUNNER_TEMP/android-release.json"
+          python3 scripts/publish-plugin-release.py --repository "$REPOSITORY" --run-id "$CI_RUN_ID" \
+            --component android --unsigned-apk "$apk" --metadata-file "$file"
+          echo "metadata=$(jq -ce 'if length == 1 then . else error("expected one Android release") end' "$file")" >> "$GITHUB_OUTPUT"
+
   # Wait for independently eligible peers before invalidating attempt 1.
   retry:
-    needs: [supersession, plugin, capture]
+    needs: [supersession, plugin, capture, android, android-sign]
     if: >-
       !cancelled() && github.event_name == 'workflow_run' &&
       github.run_attempt == '1' && github.event.workflow_run.run_attempt == 1 &&
@@ -244,15 +352,15 @@ jobs:
 
   gitlab-sync:
     name: GitLab release synchronization
-    needs: [plugin, capture]
-    if: ${{ !cancelled() && (needs.plugin.outputs.metadata != '' || needs.capture.outputs.metadata != '') }}
+    needs: [plugin, capture, android, android-sign]
+    if: ${{ !cancelled() && (needs.plugin.outputs.metadata != '' || needs.capture.outputs.metadata != '' || needs.android.outputs.metadata != '' || needs.android-sign.outputs.metadata != '') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.plugin.outputs.workflow_sha || needs.capture.outputs.workflow_sha }}
+          ref: ${{ needs.plugin.outputs.workflow_sha || needs.capture.outputs.workflow_sha || needs.android.outputs.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -261,8 +369,10 @@ jobs:
         env:
           PLUGIN_METADATA: ${{ needs.plugin.outputs.metadata || '[]' }}
           CAPTURE_METADATA: ${{ needs.capture.outputs.metadata || '[]' }}
+          ANDROID_METADATA: ${{ needs.android-sign.outputs.metadata || needs.android.outputs.metadata || '[]' }}
         run: |
-          metadata=$(jq -cn --argjson plugin "$PLUGIN_METADATA" --argjson capture "$CAPTURE_METADATA" '$plugin + $capture')
+          metadata=$(jq -cn --argjson plugin "$PLUGIN_METADATA" --argjson capture "$CAPTURE_METADATA" \
+            --argjson android "$ANDROID_METADATA" '$plugin + $capture + $android')
           echo "metadata=$metadata" >> "$GITHUB_OUTPUT"
 
       - name: Sync only the published commit and tags
