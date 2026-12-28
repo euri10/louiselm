@@ -177,6 +177,59 @@ T["a reason without usable permission choices is cancelled without requiring att
   MiniTest.expect.equality(responses, { { id = "invalid", result = { outcome = { outcome = "cancelled" } } } })
 end
 
+T["multiple file edits use the unavailable preview and wait for rejection"] = function()
+  local _, session, show, request, responses, errors = harness()
+  local first = session("review")
+  show(first)
+  local a, b = nvim.fn.tempname(), nvim.fn.tempname()
+  local entries = {
+    { type = "diff", path = a, newText = "first text" },
+    { type = "content", content = { type = "text", text = "summary" } },
+    { type = "diff", path = b, newText = "second text" },
+  }
+  for index, tool in ipairs({
+    { kind = "edit", rawInput = { path = a }, content = entries },
+    { kind = "write", rawInput = { path = a, content = "first text" }, content = entries },
+    { kind = "file_edit", content = entries },
+    { kind = "edit", rawInput = { path = a }, content = { entries[3] } },
+    { kind = "edit", rawInput = { path = a, file_path = b, content = "first text" } },
+    { kind = "edit", rawInput = { path = a, content = "first text" }, locations = { { path = a }, { path = b } } },
+    {
+      kind = "edit",
+      rawInput = {
+        path = a,
+        diff = "--- a/one\n+++ b/one\n@@ -0,0 +1 @@\n+one\n--- a/two\n+++ b/two\n@@ -0,0 +1 @@\n+two\n",
+      },
+    },
+  }) do
+    local data = { toolCall = tool }
+    data.operation = require("louiselm.permission.gates").from_acp(data)
+    request(first, index, nil, data)
+    MiniTest.expect.equality(errors, {})
+    local text = table.concat(nvim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+    assert(text:find("Cannot preview this edit", 1, true) and text:find("multiple", 1, true), text)
+    assert(not text:find("first text", 1, true) and not text:find("second text", 1, true))
+    nvim.api.nvim_feedkeys("a0", "mx!", false)
+    MiniTest.expect.equality(#responses, index - 1)
+    key(nvim.api.nvim_get_current_buf(), "q")()
+    MiniTest.expect.equality(responses[index], {
+      id = index,
+      result = { outcome = { outcome = "selected", optionId = "deny" } },
+    })
+  end
+end
+
+T["locations on a read request keep the ordinary choices"] = function()
+  local _, session, show, request, responses = harness()
+  local first = session("reader")
+  show(first)
+  local tool = { kind = "read", rawInput = { path = "one" }, locations = { { path = "one" }, { path = "two" } } }
+  request(first, "read", nil, { operation = { kind = "unknown" }, toolCall = tool })
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(0, 0, 2, false), { "Reject", "Allow" })
+  choose(2)
+  MiniTest.expect.equality(responses[1].result.outcome.optionId, "allow")
+end
+
 T["a missing edit target waits for rejection and never offers approval"] = function()
   local owner, session, show, request, responses, errors = harness()
   local first = session("missing-target")

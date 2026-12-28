@@ -376,11 +376,13 @@ local function open_edit(self, decision, respond)
     missing = "The target file is missing.",
     mismatch = "The edit does not match the current file.",
     unreadable = "The target file cannot be read.",
+    multiple = "The request includes multiple edits or file paths.",
   }
   opened, err = prompt:inspect(
     {
       "Cannot preview this edit. " .. reasons[conflict],
-      "Check the file and ask the Agent for a new edit.",
+      conflict == "multiple" and "Ask the Agent for one edit at a time."
+        or "Check the file and ask the Agent for a new edit.",
       "",
       deny and "Press d, q or Esc to reject this edit once." or "Press d, q or Esc to cancel this request.",
     },
@@ -433,8 +435,11 @@ local function open_decision(self, decision)
       end
     )
   end
-  if decision.interaction == nil and type(data.operation) == "table" and data.operation.kind == "file_edit" then
-    return open_edit(self, decision, respond)
+  if decision.interaction == nil then
+    local _, multiple = Gates.edit_content(data.toolCall or data.tool_call)
+    if multiple or (type(data.operation) == "table" and data.operation.kind == "file_edit") then
+      return open_edit(self, decision, respond)
+    end
   end
   local prompt = DecisionPrompt.new(function()
     return is_visible(self, decision)

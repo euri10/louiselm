@@ -590,6 +590,11 @@ local SECTIONS = {
         "Review long commands in a scrollable window before choosing. With Snacks, every command uses that window. LouiseLM also shows the Agent's reason and reported mode when available. Press q or Esc to see the choices without answering. View request details opens the review again. Bypass Permissions mode may still require an upstream safety check.",
         context
       )
+      append_prose(
+        lines,
+        "File rules compare resolved paths, including the existing parent folders of new files. Review one file edit at a time. If a request includes multiple edits, the review says it cannot preview them. Reject once or cancel and ask the Agent for separate edits.",
+        context
+      )
       append_prose(lines, "Use :LouiselmPermissions to inspect and revoke locally remembered decisions.", context)
     end,
   },

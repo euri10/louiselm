@@ -31,32 +31,23 @@ Diff.__index = Diff
 ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
 local nvim = vim
 
----@param tool_call unknown ACP tool call.
----@return table? entry First ACP diff content entry, when the agent sent one.
-local function acp_diff_entry(tool_call)
-  if type(tool_call) ~= "table" or type(tool_call.content) ~= "table" then
-    return nil
-  end
-  for _, entry in ipairs(tool_call.content) do
-    if type(entry) == "table" and entry.type == "diff" and type(entry.newText) == "string" then
-      return entry
-    end
-  end
-  return nil
-end
-
 ---@param request table ACP permission request data.
 ---@return louiselm.ui.DiffEdit? edit
 ---@return string? error_message
+---@return louiselm.ui.DiffConflict? conflict
 local function request_edit(request)
   if type(request) ~= "table" then
     return nil, "diff permission request must be a table"
+  end
+  local tool_call = request.toolCall or request.tool_call
+  local entry, multiple = Gates.edit_content(tool_call)
+  if multiple then
+    return nil, "cannot preview multiple edits", "multiple"
   end
   local operation = request.operation
   if type(operation) ~= "table" or operation.kind ~= "file_edit" then
     return nil, "diff UI only supports file edits"
   end
-  local tool_call = request.toolCall or request.tool_call
   local raw_input = type(tool_call) == "table" and (tool_call.rawInput or tool_call.raw_input) or nil
   if type(raw_input) ~= "table" then
     raw_input = tool_call
@@ -91,8 +82,7 @@ local function request_edit(request)
   end
   -- When rawInput has no reviewable text, use the ACP diff content entry:
   -- whole-file text without old text, otherwise an exact fragment replacement.
-  local entry = acp_diff_entry(tool_call)
-  if entry == nil then
+  if entry == nil or type(entry.newText) ~= "string" then
     return edit
   end
   edit.path = edit.path or entry.path
@@ -322,9 +312,9 @@ function Diff:open(request, response, session_label)
   if type(response) ~= "function" then
     return false, "diff permission response must be a function"
   end
-  local edit, edit_error = request_edit(request)
+  local edit, edit_error, edit_conflict = request_edit(request)
   if edit == nil then
-    return false, edit_error
+    return false, edit_error, edit_conflict
   end
   local preview, preview_error, conflict = Apply.preview(edit)
   if preview == nil then

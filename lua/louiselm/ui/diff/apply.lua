@@ -255,7 +255,7 @@ function M.normalize(edit)
   return { path = path, diff = diff, content = content, replacement = replacement }
 end
 
----@alias louiselm.ui.DiffConflict "missing"|"mismatch"|"unreadable"
+---@alias louiselm.ui.DiffConflict "missing"|"mismatch"|"unreadable"|"multiple"
 
 ---Build a file preview from an ACP edit payload without changing the file.
 ---@param edit louiselm.ui.DiffEdit Agent file-edit payload.

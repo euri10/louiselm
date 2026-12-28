@@ -406,6 +406,30 @@ T["policy"]["compares the command directory after following links"] = function()
   MiniTest.expect.equality(command("alias/..").kind, "command")
 end
 
+T["remembered"]["a multi-file request has no single-file scope"] = function()
+  local root = nvim.fn.tempname()
+  local context = permission_context(root)
+  local store = assert(Permission.store(root .. "/permissions.json"))
+  local scoped = assert(Permission.auto_approve_scoped({ paths = { root } }))
+  local path = root .. "/one"
+  local data = {
+    toolCall = {
+      kind = "edit",
+      rawInput = { path = path },
+      content = { { type = "diff", path = path, newText = "one" } },
+    },
+  }
+  local single = Permission.gates.from_acp(data, root)
+  assert(store:remember(context, single, "allow", "session"))
+  MiniTest.expect.equality(store:evaluate(context, single), "allow")
+  MiniTest.expect.equality(Permission.gates.check(scoped, single), "allow")
+  table.insert(data.toolCall.content, { type = "diff", path = root .. "/two", newText = "two" })
+  local multiple = Permission.gates.from_acp(data, root)
+  MiniTest.expect.equality(store:evaluate(context, multiple), "ask")
+  MiniTest.expect.equality(Permission.gates.check(scoped, multiple), "deny")
+  MiniTest.expect.equality(multiple.kind, "unknown")
+end
+
 T["remembered"]["lists and revokes rules without exposing mutable state"] = function()
   local root = nvim.fn.tempname()
   local path = nvim.fs.joinpath(root, "permissions.json")

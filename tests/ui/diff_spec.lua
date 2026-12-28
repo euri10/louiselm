@@ -512,6 +512,26 @@ T["review"]["returns to the buffer focused before the review"] = function()
   nvim.fn.delete(path)
 end
 
+T["review"]["reports multiple edit entries before preparing a file buffer"] = function()
+  local path = nvim.fn.tempname()
+  local diff = Diff.new()
+  MiniTest.finally(function()
+    diff:dispose()
+  end)
+  local opened, _, reason = diff:open({
+    operation = { kind = "file_edit", path = path },
+    toolCall = {
+      rawInput = { path = path },
+      content = { { type = "diff", path = path, newText = "one" }, { type = "diff", path = "another" } },
+    },
+  }, function()
+    error("review must not answer")
+  end)
+  MiniTest.expect.equality({ opened, reason }, { false, "multiple" })
+  MiniTest.expect.equality(diff.buffer, nil)
+  MiniTest.expect.equality(diff:accept(), false)
+end
+
 T["review"]["reviews an edit carried only in ACP diff content"] = function()
   local path = temp_file({ "hello" })
   local response

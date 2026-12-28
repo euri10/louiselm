@@ -194,6 +194,54 @@ local function input(tool_call)
   return type(raw) == "table" and raw or tool_call
 end
 
+local function is_edit(tool_call)
+  local kind = lower(tool_call.kind)
+  return kind == "edit" or kind == "file_edit" or kind == "write"
+end
+
+---Find the single ACP diff, checking all declared edit targets first.
+---@param tool_call unknown ACP tool descriptor.
+---@return table? entry Single diff content block, if present.
+---@return boolean multiple True when one preview cannot cover the request.
+function M.edit_content(tool_call)
+  if type(tool_call) ~= "table" or (tool_call.kind ~= nil and not is_edit(tool_call)) then
+    return nil, false
+  end
+  local raw = input(tool_call)
+  local path = raw.path or raw.filePath or raw.file_path
+  if (raw.filePath and raw.filePath ~= path) or (raw.file_path and raw.file_path ~= path) then
+    return nil, true
+  end
+  if path and type(tool_call.locations) == "table" then
+    for _, location in ipairs(tool_call.locations) do
+      if type(location) == "table" and location.path and location.path ~= path then
+        return nil, true
+      end
+    end
+  end
+  local entry
+  if type(tool_call.content) == "table" then
+    for _, block in ipairs(tool_call.content) do
+      if type(block) == "table" and block.type == "diff" then
+        if entry or (path and block.path and path ~= block.path) then
+          return nil, true
+        end
+        entry = block
+      end
+    end
+  end
+  if type(raw.diff) == "string" then
+    local headers = 0
+    for _ in ("\n" .. raw.diff):gmatch("\n%-%-%- [^\n]*\n%+%+%+ ") do
+      headers = headers + 1
+      if headers > 1 then
+        return nil, true
+      end
+    end
+  end
+  return entry, false
+end
+
 ---Read only this tool's arguments, even if its kind is missing or unfamiliar.
 ---@param tool_call unknown ACP tool descriptor.
 ---@return unknown command
@@ -283,8 +331,11 @@ function M.from_acp(data, workspace)
   if type(tool_call) ~= "table" then
     return { kind = "unknown" }
   end
-  local kind = lower(tool_call.kind)
-  if kind == "edit" or kind == "file_edit" or kind == "write" then
+  if is_edit(tool_call) then
+    local _, multiple = M.edit_content(tool_call)
+    if multiple then
+      return { kind = "unknown" }
+    end
     local raw_input = input(tool_call)
     local path = raw_input.path or raw_input.filePath or raw_input.file_path
     if path == nil or path == "" then

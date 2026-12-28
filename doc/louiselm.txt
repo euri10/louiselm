@@ -452,6 +452,11 @@ Permissions                                             *louiselm-permissions*
   answering. View request details opens the review again. Bypass Permissions
   mode may still require an upstream safety check.
 
+  File rules compare resolved paths, including the existing parent folders of
+  new files. Review one file edit at a time. If a request includes multiple
+  edits, the review says it cannot preview them. Reject once or cancel and ask
+  the Agent for separate edits.
+
   Use |:LouiselmPermissions| to inspect and revoke locally remembered
   decisions.
 
