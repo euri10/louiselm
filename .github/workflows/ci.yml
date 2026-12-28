@@ -399,6 +399,11 @@ jobs:
     name: Android, Capture and Neovim phone control (${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # One clean build per runner. Keep debug assertions and overflow checks,
+    # but omit debug symbols and the incremental compiler's working files.
+    env: &capture-build
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
     # One runner per part. Cases within a part share Gradle outputs and run
     # serially. The release contract checks these names against both inventories.
     strategy:
@@ -638,6 +643,8 @@ jobs:
   capture-service:
     name: cargo (capture-service)
     runs-on: ubuntu-latest
+    # Keep the same profile in the clean namespace environments below.
+    env: *capture-build
     defaults:
       run:
         working-directory: capture-service
@@ -682,7 +689,8 @@ jobs:
             ip link set lo up
             ip addr add 10.254.0.1/32 dev lo
             exec setpriv --reuid "$1" --regid "$2" --init-groups \
-              env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" "LOUISELM_TEST_NVIM=$6" LANG=C.UTF-8 \
+              env -i CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
+              "HOME=$3" "PATH=$4" "TMPDIR=$5" "LOUISELM_TEST_NVIM=$6" LANG=C.UTF-8 \
               "LOUISELM_HOST_NET=$7" python3 ../scripts/test-capture-isolated.py exclusion
           ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}" "$(command -v nvim)" "$(readlink /proc/self/ns/net)"
 
@@ -693,7 +701,8 @@ jobs:
             for source in /proc/uptime /dev/null; do
               mount --bind "$source" /proc/uptime
               setpriv --reuid "$1" --regid "$2" --init-groups \
-                env -i "HOME=$3" "PATH=$4" LANG=C.UTF-8 python3 ../scripts/test-capture-isolated.py clock
+                env -i CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
+                "HOME=$3" "PATH=$4" LANG=C.UTF-8 python3 ../scripts/test-capture-isolated.py clock
             done
           ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH"
 
@@ -704,7 +713,8 @@ jobs:
             mount -t tmpfs -o mode=0755 tmpfs /run
             ip link set lo up
             exec setpriv --reuid "$1" --regid "$2" --init-groups \
-              env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 \
+              env -i CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
+              "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 \
               "LOUISELM_HOST_NET=$6" python3 ../scripts/test-capture-isolated.py startup
           ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}" "$(readlink /proc/self/ns/net)"
 
@@ -714,7 +724,8 @@ jobs:
             set -eu
             ip link set lo up
             exec setpriv --reuid "$1" --regid "$2" --init-groups \
-              env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 \
+              env -i CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
+              "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 \
               "LOUISELM_HOST_NET=$6" python3 ../scripts/test-capture-isolated.py voice
           ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}" "$(readlink /proc/self/ns/net)"
 
@@ -727,7 +738,8 @@ jobs:
             chown "$1:$2" /run/louiselm-phone-host
             ip link set lo up
             exec setpriv --reuid "$1" --regid "$2" --init-groups \
-              env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 \
+              env -i CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
+              "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 \
               "LOUISELM_HOST_NET=$6" python3 ../scripts/test-capture-isolated.py registration
           ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}" "$(readlink /proc/self/ns/net)"
 
