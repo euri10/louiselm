@@ -24,9 +24,14 @@ sqlite3 :memory: "SELECT sqlite_version(), json_valid('{}');"
 
 ## Quick start: Codex
 
-[Install `codex-acp`](https://github.com/agentclientprotocol/codex-acp#installation)
-on your `PATH`. Sign in with ChatGPT or use the adapter's `CODEX_API_KEY`
-or `OPENAI_API_KEY` option.
+Install [`codex-acp`](https://github.com/agentclientprotocol/codex-acp#installation).
+It brings its own copy of Codex. Sign in with ChatGPT or use the adapter's
+`CODEX_API_KEY` or `OPENAI_API_KEY` option.
+
+```sh
+npm install --global @agentclientprotocol/codex-acp
+codex-acp --version
+```
 
 Download `quickstart.lua` in your project. Choose a fresh filename if one
 already exists. The file comes from `main`. It uses `vim.pack` without
@@ -37,9 +42,9 @@ curl -fL https://raw.githubusercontent.com/euri10/louiselm/main/examples/quickst
   -o quickstart.lua
 ```
 
-Review the file before starting Neovim. This profile keeps the plugin and
-lock file separate from your usual setup. **Turn records are shared across
-profiles.**
+Review the file before starting Neovim. **Your usual Neovim configuration
+stays as it is.** This profile has its own plugin and lock file.
+See [what it writes and how to remove it](#remove-it).
 
 ```sh
 NVIM_APPNAME=louiselm-quickstart nvim -u quickstart.lua
@@ -66,6 +71,37 @@ approval can read Sessions in scope. To allow actions in this editor, add
 check. A warning does not block local chat.
 See [phone setup](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#send-from-a-personal-desktop)
 if you want to use a phone.
+
+## Use it in your own Neovim
+
+When you like it, copy the `vim.pack.add` and `setup` parts of
+`quickstart.lua` into your own configuration. With another plugin manager,
+add `https://github.com/euri10/louiselm.git` there and keep only `setup`.
+
+You need nothing else for chat. [Optional tools](optional-tools.md) add a task
+list, skills, and search in old Sessions.
+
+## Remove it
+
+The quick start writes about 60 MB in folders of its own. LouiseLM starts no
+service and changes no shell settings.
+
+| Folder | What it holds |
+| --- | --- |
+| `~/.config/louiselm-quickstart` | The plugin lock file |
+| `~/.local/share/louiselm-quickstart` | The plugin |
+| `~/.local/state/louiselm-quickstart` | Neovim's own history and log |
+| `~/.local/state/louiselm` | Your turn records, queue and remembered permissions |
+
+To remove the quick start, delete `quickstart.lua` and the first three folders:
+
+```sh
+rm -r ~/.config/louiselm-quickstart ~/.local/share/louiselm-quickstart ~/.local/state/louiselm-quickstart
+```
+
+**Every Neovim profile shares the last folder.** Delete it only if you no
+longer use LouiseLM anywhere. Your Agent keeps its own login and history.
+To remove it too, run `npm uninstall --global @agentclientprotocol/codex-acp`.
 
 ## If the quickstart cannot download
 
@@ -120,13 +156,18 @@ agents = {
 
 ### DeepSeek through `acp-llm-adapter`
 
+DeepSeek, GLM and Groq offer an API, not an ACP Agent. `acp-llm-adapter` is our
+small program that turns such an API into an Agent. It reads and edits files
+and runs commands behind permission prompts. For GLM or Groq, change
+`deepseek` in the command below to `glm` or `groq` and use that Provider's key.
+
 The Lua profile passes `DEEPSEEK_API_KEY` to the adapter as `LLM_API_KEY`.
 Set it before startup or the assertion will fail.
 See the [adapter setup guide](https://github.com/euri10/acp-llm-adapter#editor-setup)
 for requirements.
 
 ```sh
-cargo install acp-llm-adapter
+cargo install --locked acp-llm-adapter
 export DEEPSEEK_API_KEY=your-key
 ```
 
@@ -169,6 +210,7 @@ Get the ACP server from the [ACP registry](https://github.com/agentclientprotoco
 The `agy` terminal application is separate. Use the executable and arguments
 for your platform. On Linux, keep both files together and pass the empty
 `--uid=` argument. This example uses 1.1.1 for Linux x86-64.
+It takes about 2 GB on disk.
 
 ```sh
 curl -fL https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-agy_acp_server_1.1.1-linux-x86_64.zip \

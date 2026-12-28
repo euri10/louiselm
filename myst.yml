@@ -4,8 +4,8 @@ project:
   # The theme falls back to this for every page that sets no description of its
   # own, so it is what a shared link and a search result actually show.
   description: >-
-    Chat with ACP Agents inside Neovim. Streaming Sessions, editor context,
-    file-edit review, permissions, and Agent Skills.
+    Run several coding Agents in Neovim, see who needs you, and answer from
+    your editor or Android phone.
   keywords:
     - neovim
     - agent client protocol
@@ -27,8 +27,10 @@ project:
     - file: README.md
     - file: docs/index.md
       children:
-        - file: docs/tutorial.md
         - file: docs/onboarding.md
+        - file: docs/tutorial.md
+        - file: docs/optional-tools.md
+        - file: docs/reference.md
         - file: docs/turn-recording.md
         - file: docs/account-limits.md
         - file: doc/api.md

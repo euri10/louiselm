@@ -1,38 +1,25 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, hostname, userInfo } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { answer, enroll, startReceiver } from '../film/receiver.mjs';
+import { capture, openTerminal, privateEnv, startEditor } from './terminal.mjs';
 import { chromium } from 'playwright';
 
 // Run with Node 24, util-linux script, Chrome and the repo's pinned Playwright.
 // --step waits for a line on stdin after each picture. --external leaves the
 // decision to another responder. Only the film launcher connects a phone.
 const {values} = parseArgs({options: {step: {type: 'boolean'}, external: {type: 'boolean'}, film: {type: 'boolean'}}});
-const root = resolve(import.meta.dirname, '../..');
 const output = process.env.SHOWCASE_OUTPUT || join(homedir(), '.cache/louiselm-showcase/neovim');
 const grid = {cols: 90, rows: 23};
-const margin = 16;
-// Resolve an asdf shim before dropping the caller's HOME and PATH.
-const bin = execFileSync('which', ['nvim'], {encoding: 'utf8'}).trim();
-const nvim = bin.endsWith('/shims/nvim') ? execFileSync('asdf', ['which', 'nvim'], {encoding: 'utf8'}).trim() : bin;
 // The RPC socket must also fit when a caller has a long TMPDIR.
 const home = mkdtempSync('/tmp/checkout-');
 const cwd = values.film ? '/run/checkout' : join(home, 'checkout');
-const env = {
-  HOME: home, XDG_RUNTIME_DIR: home, XDG_STATE_HOME: join(home, 'state'),
-  XDG_CONFIG_HOME: join(home, 'config'), XDG_CACHE_HOME: join(home, 'cache'),
-  XDG_DATA_HOME: join(home, 'data'), TMPDIR: home, LANG: 'C.UTF-8',
-  PATH: dirname(nvim) + ':/usr/bin:/bin', TERM: 'xterm-256color', COLORTERM: 'truecolor',
-  SHOWCASE_ROOT: root,
-  SHOWCASE_THEME: join(homedir(), '.local/share/nvim/site/pack/core/opt/nvim'),
-};
+const env = privateEnv(home);
 const cues = new Map(['assigned', 'workers', 'review'].map(name => [name, Promise.withResolvers()]));
 const server = createServer({allowHalfOpen: true}, socket => {
   socket.unref();
@@ -40,7 +27,7 @@ const server = createServer({allowHalfOpen: true}, socket => {
   socket.on('data', part => name += part);
   socket.on('end', () => cues.get(name).resolve(socket));
 });
-let browser, editor, exited, terminal, input, service, pairing;
+let browser, editor, exited, drained, input, service, pairing;
 try {
   if (values.film) service = startReceiver(env);
   mkdirSync(cwd);
@@ -49,37 +36,8 @@ try {
   server.listen(join(home, 'cues'));
   await once(server, 'listening');
   browser = await chromium.launch({channel: 'chrome', env, args: ['--allow-file-access-from-files']});
-  const page = await browser.newPage({offline: true, viewport: {width: 1300, height: 900}, deviceScaleFactor: 2});
-  // Use the terminal shipped in Playwright's trace viewer. Feed it the real
-  // PTY stream, including cursor motion, colors, borders and wide cells.
-  const viewer = join(root, 'node_modules/playwright-core/lib/vite/traceViewer');
-  const html = join(home, 'terminal.html');
-  writeFileSync(html, `<body style="margin:${margin}px;background:#303446">`);
-  await page.goto(pathToFileURL(html).href);
-  await page.addStyleTag({path: globSync(join(viewer, 'xtermModule*.css'))[0]});
-  await page.evaluate(async ({url, grid}) => {
-    const { Terminal } = (await import(url)).default;
-    const term = window.term = new Terminal({
-      ...grid, fontSize: 20, letterSpacing: -2, scrollback: 0,
-      fontFamily: '"Noto Sans Mono"',
-      theme: {background: '#303446'},
-    });
-    term.open(document.body);
-    term.focus();
-    window.screenText = () => Array.from({length: term.rows}, (_, i) =>
-      term.buffer.active.getLine(i).translateToString(true)).join('\n');
-  }, {
-    grid, url: pathToFileURL(globSync(join(viewer, 'assets/xtermModule-*.js'))[0]).href});
-  editor = spawn('script', ['-qefc',
-    `stty rows ${grid.rows} cols ${grid.cols}; exec nvim -n -i NONE --noplugin --listen "$XDG_RUNTIME_DIR/editor" -u "$SHOWCASE_ROOT/showcase/neovim/init.lua"`,
-    '/dev/null'], {env, cwd, stdio: ['pipe', 'pipe', 'inherit']});
-  exited = once(editor, 'exit');
-  editor.stdout.setEncoding('utf8');
-  terminal = (async () => {
-    for await (const data of editor.stdout) {
-      await page.evaluate(s => new Promise(done => term.write(s, done)), data);
-    }
-  })();
+  const page = await openTerminal(browser, home, grid);
+  ({editor, exited, drained} = startEditor(page, env, cwd, grid));
   if (values.step) input = createInterface({input: process.stdin});
   const steps = input?.[Symbol.asyncIterator]();
   const keys = s => editor.stdin.write(s);
@@ -111,8 +69,7 @@ try {
     for (const word of [homedir(), hostname(), userInfo().username]) {
       assert(!text.includes(word), 'private text in ' + name);
     }
-    const {width, height} = await page.locator('.xterm-screen').boundingBox();
-    const png = await page.screenshot({clip: {x: 0, y: 0, width: width + margin * 2, height: height + margin * 2}});
+    const png = await capture(page);
     assert((await page.evaluate(() => screenText())) === text, 'terminal changed during ' + name);
     const path = join(output, name + '.png');
     writeFileSync(path, png);
@@ -168,9 +125,12 @@ try {
   await frame('waiting', task, 'session-1 · Coordinator', 'session-2 · Fix', 'session-3 · Tests',
     'Permission needed', 'demo/checkout', 'demo/a', 'demo/b');
   keys('\r');
+  // The full command comes first. q opens the choices and answers nothing.
+  await see('q/Esc: choices', 'npm test -- checkout');
+  keys('q');
   await see('Allow once', 'Reject', 'View request details', '3/3');
   if (!values.external && !values.film) await selectRow('j', 'Allow once');
-  await frame('permission', 'display=Permission needed', 'session-3] Tests', 'npm test -- checkout', 'Allow once', 'Reject',
+  await frame('permission', 'display=Permission needed', 'session-3] Tests · Permission', 'Allow once', 'Reject',
     'Check that two clicks place one order.');
   async function tests() {
     await frame('tests', '✓ npm test -- checkout', 'Two clicks now place one order. 12 tests passed.', 'Your turn');
@@ -211,7 +171,7 @@ try {
   }
   server.close();
   try {
-    await terminal;
+    await drained;
   } finally {
     await browser?.close();
     rmSync(home, {recursive: true, force: true});

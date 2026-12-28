@@ -44,11 +44,19 @@ require("snacks").setup({
   },
 })
 
+-- The tour shows two named Agents and the phone setup. Both are scripted.
+local tour = nvim.env.SHOWCASE_TOUR
+local function tour_agent(name, provider)
+  return { provider = provider, command = "python3", args = { root .. "/showcase/neovim/tour_agent.py", name } }
+end
+
 local capture = nvim.env.SHOWCASE_CAPTURE
 assert(require("louiselm").setup({
-  phone_control = { enabled = capture ~= nil },
-  capture = capture and { service = { capture } } or nil,
-  agents = {
+  phone_control = { enabled = capture ~= nil or tour ~= nil },
+  capture = tour and { service = { "python3", root .. "/showcase/neovim/tour_phone.py", tour } } or capture and {
+    service = { capture },
+  } or nil,
+  agents = tour and { codex = tour_agent("codex", "OpenAI"), claude = tour_agent("claude", "Anthropic") } or {
     demo = {
       provider = "demo",
       command = "python3",

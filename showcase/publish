@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Turn the local showcase captures into the pictures the README and site use.
+# Run node showcase/neovim/tour.mjs, showcase/film/render and node showcase/hero.mjs first.
+set -euo pipefail
+from=${1:-$HOME/.cache/louiselm-showcase}
+to=$(cd "$(dirname "$0")/.." && pwd)/assets
+webp() { ffmpeg -loglevel error -nostdin -y "$@" -frames:v 1 -c:v libwebp -quality 88 -map_metadata -1; }
+
+webp -i "$from/hero.png" -vf scale=1800:-1 "$to/louiselm-two-screens.webp"
+webp -i "$from/tour/edit.png" -vf crop=2044:860:0:0,scale=1600:-1 "$to/louiselm-review-edit.webp"
+webp -i "$from/tour/handoff.png" -vf crop=2044:1080:0:0,scale=1600:-1 "$to/louiselm-handoff.webp"
+# Only the setup windows, side by side, at the same height.
+webp -i "$from/tour/phone-pair.png" -i "$from/tour/phone-compare.png" -filter_complex \
+	"[0]crop=1944:1470:50:80[a];[1]crop=1944:1354:50:138,pad=1984:1470:40:58:0x303446[b];[a][b]hstack,scale=2000:-1" \
+	"$to/louiselm-phone-setup.webp"
+# A frame taken straight from the film gives a WebP that some decoders refuse.
+frame=$(mktemp --suffix=.png)
+trap 'rm -f "$frame"' EXIT
+ffmpeg -loglevel error -nostdin -y -ss 6 -i "$from/film/film.mp4" -frames:v 1 -vf crop=1728:828:36:92,format=rgb24 "$frame"
+webp -i "$frame" "$to/louiselm-assignments.webp"
+cp "$from/film/film.mp4" "$to/louiselm-film.mp4"
+webp -i "$from/film/poster.png" "$to/louiselm-film-poster.webp"

@@ -13,8 +13,8 @@ It uses Frappe from `~/.local/share/nvim/site/pack/core/opt/nvim`
 The showcase disables italics to keep letters inside their terminal cells.
 
 The editor runs in a temporary home. The scripted Agent reports an invented
-Model and context counts. The replay approves the assignments and selects
-Allow once in the Tests Session. The Agent reports a result without running
+Model and context counts. The replay approves the assignments, closes
+the full command with q and selects Allow once in the Tests Session. The Agent reports a result without running
 npm. With `--external`, it waits for another responder in the disposable
 editor. It starts no phone or service. For a real phone answer over local
 HTTPS, use [the film launcher](../film/notes.md).
@@ -25,3 +25,11 @@ The replay checks the visible text before saving each frame.
 Once both offline captures exist, run `node showcase/hero.mjs`. It pairs
 `neovim/permission.png` with `phone/permission.png` under
 `~/.cache/louiselm-showcase/` and writes `hero.png` there.
+
+## The tour
+
+Run `node showcase/neovim/tour.mjs` for the edit, Handoff and phone setup
+pictures. It writes six PNGs to `~/.cache/louiselm-showcase/tour/`. Two runs
+give the same files. The Agents are named codex and claude, but
+`tour_agent.py` plays both with invented limits. `tour_phone.py` stands in
+for the capture service.

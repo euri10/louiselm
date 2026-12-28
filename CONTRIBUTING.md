@@ -64,3 +64,16 @@ nvim --headless --noplugin -u NONE -l tests/acp/orphan_acceptance.lua /path/to/a
 This creates disposable Neovim Sessions against the mock Agent, kills one editor,
 and quits another normally. It checks that detached descendants disappear and
 normal quit preserves the abandonment record. It does not stop your live editor.
+
+## Build the site
+
+Build the checked documentation site with `npm ci && npm run site:build`.
+Online local builds use `LOUISELM_DEMO_PACKAGE_TOKEN` with GitLab package-read
+access; CI uses its same-project job token. With dependencies, the pinned MyST
+theme and exact demo assets already staged, use
+`npm run site:build -- --offline-assets /private/demo-assets` without a token.
+The [demo promotion guide](https://github.com/euri10/louiselm/blob/main/demo/promotion.md)
+describes the required offline inputs.
+
+The [showcase scripts](https://github.com/euri10/louiselm/blob/main/showcase/README.md)
+make the pictures and the film again after a change to the screens.

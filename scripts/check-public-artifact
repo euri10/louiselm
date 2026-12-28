@@ -19,6 +19,8 @@ public_markdown_sources=(
 	"$source_root/docs/account-limits.md"
 	"$source_root/docs/index.md"
 	"$source_root/docs/onboarding.md"
+	"$source_root/docs/optional-tools.md"
+	"$source_root/docs/reference.md"
 	"$source_root/docs/tutorial.md"
 	"$source_root/docs/turn-recording.md"
 	"$source_root/blog/index.md"
@@ -42,7 +44,7 @@ while IFS= read -r -d '' path; do
 	esac
 done < <(find "$artifact" -mindepth 1 -type d -print0)
 
-for route in index.html docs/index.html blog/index.html demo/index.html docs/phone-journey/index.html; do
+for route in index.html docs/index.html blog/index.html demo/index.html docs/phone-journey/index.html docs/film/index.html; do
 	if [ ! -f "$artifact/$route" ]; then
 		reject "missing /${route%index.html} route ($route)"
 	fi
@@ -51,6 +53,13 @@ done
 if ! cmp -s "$artifact/docs/phone-journey/index.html" "$source_root/docs/phone-journey.html"; then
 	reject "docs/phone-journey/index.html is not docs/phone-journey.html"
 fi
+
+# The film page has no other content, so compare every file with its source.
+for pair in index.html:docs/film.html film.mp4:assets/louiselm-film.mp4 poster.webp:assets/louiselm-film-poster.webp; do
+	if ! cmp -s "$artifact/docs/film/${pair%%:*}" "$source_root/${pair#*:}"; then
+		reject "docs/film/${pair%%:*} is not ${pair#*:}"
+	fi
+done
 
 for path in "$artifact/robots.txt" "$artifact/sitemap.xml"; do
 	if [ -f "$path" ] && grep -Eq 'http://localhost:[0-9]+' "$path"; then
@@ -108,7 +117,7 @@ while IFS= read -r -d '' path; do
 	# known public source basenames and require byte identity with one of the
 	# curated source files. MyST flattens source paths here, so names alone
 	# cannot distinguish a public page from a linked private document.
-	if [[ "$relative" =~ ^build/(README|CONTRIBUTING|POLITICAL_STATEMENT|TRADEMARK_POLICY|account-limits|api|blog|index|onboarding|tutorial|turn-recording)-[[:xdigit:]]{32}\.md$ ]]; then
+	if [[ "$relative" =~ ^build/(README|CONTRIBUTING|POLITICAL_STATEMENT|TRADEMARK_POLICY|account-limits|api|blog|index|onboarding|optional-tools|reference|tutorial|turn-recording)-[[:xdigit:]]{32}\.md$ ]]; then
 		matched=0
 		for source in "${public_markdown_sources[@]}"; do
 			if [ -f "$source" ] && cmp -s "$path" "$source"; then
@@ -141,7 +150,7 @@ while IFS= read -r -d '' path; do
 	fi
 
 	case "$relative" in
-	demo/runtime/nvim.data | demo/runtime/nvim.wasm) continue ;;
+	demo/runtime/nvim.data | demo/runtime/nvim.wasm | docs/film/film.mp4) continue ;;
 	esac
 
 	case "$lower" in
