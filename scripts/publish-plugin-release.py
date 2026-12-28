@@ -59,13 +59,13 @@ def cancelled_plan(get, repository, run_id, sha):
     require(run["head_sha"] == sha and run["conclusion"] == "cancelled" and run["run_attempt"] == 1,
             "automatic recovery requires the first cancelled push at the triggering SHA")
     workflow_id = get("actions/workflows/ci.yml")["id"]
-    jobs = read_attempt(get, repository, workflow_id, run, sha, "push", "main")
+    jobs, checks = read_attempt(get, repository, workflow_id, run, sha, "push", "main")
     linked = list(pages(get, f"commits/{sha}/pulls?per_page=100"))
     plan = "skip"
     for component in ("plugin", "capture"):
         if not approved_pr(get, repository, component, sha, linked):
             continue
-        if interrupted_checks(component, jobs):
+        if interrupted_checks(component, jobs, checks):
             plan = "retry"
             break
         plan = "evaluate"

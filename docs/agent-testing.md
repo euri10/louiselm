@@ -166,6 +166,12 @@ private mount namespace so the data stays readable but the mount ID changes.
 It then covers the clock with a non-procfs source. Both must fail at the
 mount check.
 
+The five phone jobs each build Capture and its Rust tests alongside Android.
+Cargo shares one target directory. Each job runs its cases serially because
+they reuse Gradle outputs. Keep `PHONE` in `scripts/test-capture-isolated.py`,
+the workflow matrix and the release checks in sync. The Release Please
+fixtures compare them and exercise preparation failures.
+
 Phone namespace-exclusion changes also run the ignored
 `real_receiver_and_offline_cutoff_share_exclusion` integration test in a
 disposable network namespace. CI runs it as the unprivileged runner after
@@ -243,8 +249,12 @@ All manifests enforce the strict [Rust policy](agent-rust.md). New Rust packages
 must configure the same lints and CI gates from their first implementation.
 
 Follow `android/AGENTS.md` for local checks. CI disables Firebase with
-`-PlouiselmFirebase=false` and uses its Robolectric init script for
-`test lint lintQa assembleDebug assembleQa`.
+`-PlouiselmFirebase=false`. Android unit tests run `test` with two forks
+in the CI init script. Local builds keep Gradle's single fork. Android lint
+and build runs `lint lintQa assembleDebug assembleQa`, checks the QA
+application ID and alone saves dependency and verified Robolectric downloads.
+On a cache miss it also runs `ProtocolTest` to resolve the unit test runtime.
+Android Gradle isolation checks two fresh `gradle-gate` runs and their reports.
 
 `generate-luacats --check` fails whenever `config.lua`'s schema changed without
 regenerating `lua/louiselm/types.lua`, the `louiselm.Config` class that gives

@@ -10,39 +10,53 @@ import subprocess
 # The same HTTPS test exercises different paths with and without Android.
 READ = "phone_control::http::tests::https_read_reaches_a_real_headless_session"
 # The Android group names also identify required release jobs.
-GROUPS = {
-    "answers and sending": {
+# Balance by Gradle launches (8, 8, 8, 6, 8). The archive launch took
+# 38 s vs 16–18 s for most others in CI 52169003110.
+PHONE = {
+    "questions": {
         "lib": [
             "phone_control::http::interaction_tests::pinned_android_and_desktop_answer_the_same_question_once",
+        ],
+    },
+    "plans and requests": {
+        "lib": [
+            "phone_control::http::interaction_tests::pinned_android_and_desktop_answer_plans_and_question_sets",
+            "phone_control::http::permission_tests::pinned_android_reads_current_permission_until_desktop_resolution",
+            "phone_control::http::interaction_tests::pinned_android_reads_current_interaction_until_desktop_resolution",
+        ],
+    },
+    "reconciliation and settings": {
+        "lib": [
+            "phone_control::http::interaction_tests::pinned_android_reconciles_answers_and_rejects_permissions",
+            "phone_control::http::settings_tests::pinned_android_displays_acknowledged_session_settings",
+            "phone_control::http::setting_write_tests::personal_android_changes_advertised_session_setting",
+            "phone_control::http::setting_write_tests::personal_android_closes_quiet_and_working_sessions",
+        ],
+    },
+    "reading and voice": {
+        "lib": [
+            READ,
+            "phone_control::http::voice_tests::pinned_receiver_and_android_review_archived_voice",
+            "phone_control::http::voice_job_tests::pinned_android_recording_reaches_authorized_receiver_and_editable_draft",
+            "phone_control::http::voice_job_tests::send::reviewed_voice_reaches_only_the_selected_native_session",
+        ],
+    },
+    "sending and queue": {
+        "lib": [
             "cli::service::tests::phone_send::one_enrollment_sends_to_selected_agents_across_restarts",
             "cli::service::tests::phone_send::unavailable_send_then_reviewed_send_after_enablement",
             "cli::service::tests::phone_send::reviewed_drafts_survive_send_orderings_and_reconcile",
             "cli::service::tests::phone_send::cleanup::completed_send_cleanup_survives_restart_without_replaying",
             "cli::service::tests::phone_send::cleanup::owner_fenced_send_cleanup_survives_restart_without_replaying",
-        ],
-    },
-    "reading and voice": {
-        "lib": [
-            "phone_control::http::interaction_tests::pinned_android_reconciles_answers_and_rejects_permissions",
-            READ,
             "phone_control::http::selection_tests::android_selection_reaches_a_real_owner_with_no_sessions",
             "phone_control::http::create_tests::android_creation_and_replay_survive_controller_replacement",
-            "phone_control::http::voice_tests::pinned_receiver_and_android_review_archived_voice",
-            "phone_control::http::voice_job_tests::pinned_android_recording_reaches_authorized_receiver_and_editable_draft",
-        ],
-    },
-    "settings and requests": {
-        "lib": [
-            "phone_control::http::interaction_tests::pinned_android_and_desktop_answer_plans_and_question_sets",
-            "phone_control::http::settings_tests::pinned_android_displays_acknowledged_session_settings",
-            "phone_control::http::setting_write_tests::personal_android_changes_advertised_session_setting",
-            "phone_control::http::setting_write_tests::personal_android_closes_quiet_and_working_sessions",
             "phone_control::http::queue_tests::personal_android_changes_the_session_queue",
-            "phone_control::http::permission_tests::pinned_android_reads_current_permission_until_desktop_resolution",
-            "phone_control::http::interaction_tests::pinned_android_reads_current_interaction_until_desktop_resolution",
-            "phone_control::http::voice_job_tests::send::reviewed_voice_reaches_only_the_selected_native_session",
         ],
     },
+}
+
+GROUPS = {
+    **PHONE,
     "exclusion": {
         "lib": [
             "phone_control::barrier::namespace_exclusion::tests::production_names_are_global_and_exclusive_in_the_namespace",

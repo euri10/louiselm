@@ -45,25 +45,32 @@ class ComponentChecks(unittest.TestCase):
         for name, affected in [
             ("cargo (usage-cli)", []),
             ("cargo (capture-service)", ["capture"]),
-            ("Android tests, lint, and build", ["android"]),
+            ("Android unit tests", ["android"]),
+            ("Android lint and build", ["android"]),
+            ("Android Gradle isolation", ["android"]),
             ("mini.test (nvim stable)", ["plugin"]),
             ("mini.test (nvim nightly)", []),
-            ("Android, Capture and Neovim phone control (answers and sending)", ["plugin", "capture", "android"]),
+            ("Android, Capture and Neovim phone control (questions)", ["plugin", "capture", "android"]),
+            ("Android, Capture and Neovim phone control (sending and queue)", ["plugin", "capture", "android"]),
             ("Android, Capture and Neovim phone control (reading and voice)", ["plugin", "capture", "android"]),
-            ("Android, Capture and Neovim phone control (settings and requests)", ["plugin", "capture", "android"]),
+            ("Android, Capture and Neovim phone control (plans and requests)", ["plugin", "capture", "android"]),
+            ("Android, Capture and Neovim phone control (reconciliation and settings)", ["plugin", "capture", "android"]),
             ("Plugin release contract", ["plugin", "capture", "android"]),
         ]:
             for component in ("plugin", "capture", "android"):
                 with self.subTest(name=name, component=component):
-                    jobs = [dict(name=job, status="completed", conclusion="failure" if job == name else "success")
-                            for job in ci.CHECKS]
-                    if component in affected:
-                        with self.assertRaisesRegex(ValueError, "required check"):
-                            ci.check_jobs(component, ci.index_jobs(jobs))
-                        with self.assertRaisesRegex(ValueError, "missing"):
-                            ci.check_jobs(component, ci.index_jobs(j for j in jobs if j["name"] != name))
-                    else:
-                        ci.check_jobs(component, ci.index_jobs(jobs))
+                    self.assertIn(name, ci.CHECKS)
+                    for outcome in ("failure", "skipped", "missing"):
+                        jobs = ci.index_jobs(
+                            dict(name=job, status="completed", conclusion=outcome if job == name else "success")
+                            for job in ci.CHECKS if job != name or outcome != "missing"
+                        )
+                        if component in affected:
+                            reason = "missing" if outcome == "missing" else "required check did not pass"
+                            with self.assertRaisesRegex(ValueError, reason):
+                                ci.check_jobs(component, jobs)
+                        else:
+                            ci.check_jobs(component, jobs)
 
     def test_reject_unknown_or_duplicate_checks(self):
         jobs = [dict(name=name, status="completed", conclusion="success") for name in ci.CHECKS]
@@ -356,6 +363,44 @@ class Publication(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "pull_request CI"):
                 self.publish()
             self.assertFalse(self.writes)
+
+    def test_pre_split_checks_are_bound_to_each_exact_revision(self):
+        old = subprocess.check_output([
+            "git", "show", "f7bf9561b57ff14b8fdc3e873db78f37fe6e3d45:scripts/release-checks.json",
+        ])
+        for run_id in (10, 11):
+            with self.subTest(run=run_id):
+                self.setUp()
+                jobs = self.jobs[run_id]
+                path = f"repos/euri10/louiselm/contents/scripts/release-checks.json?ref={jobs[0]['head_sha']}"
+                jobs[:] = [dict(jobs[0], id=i, name=name) for i, name in enumerate(json.loads(old), 1)]
+
+                def api(request, data=None):
+                    if request == path:
+                        return dict(encoding="base64", content=base64.b64encode(policy_bytes).decode())
+                    return self.api(request, data)
+
+                def publish():
+                    return release.publish(api, "euri10/louiselm", 10)
+
+                for policy_bytes in (Path("scripts/release-checks.json").read_bytes(),
+                                     old.replace(b'"plugin", ', b'')):
+                    with self.assertRaisesRegex(ValueError, "unclassified"):
+                        publish()
+                policy_bytes = old
+                jobs.append(dict(jobs[0], id=99, name="Android unit tests"))
+                with self.assertRaisesRegex(ValueError, "unclassified"):
+                    publish()
+                jobs.pop()
+                phone = next(j for j in jobs if j["name"].endswith("(answers and sending)"))
+                jobs.remove(phone)
+                with self.assertRaisesRegex(ValueError, "missing"):
+                    publish()
+                jobs.append(phone)
+                with patch.dict(phone, conclusion="failure"), self.assertRaisesRegex(ValueError, "required check"):
+                    publish()
+                self.assertFalse(self.writes)
+                self.assertEqual(publish()[0]["tag"], TAG)
 
     def test_capture_requires_cargo_on_both_revisions(self):
         def check(run, component):

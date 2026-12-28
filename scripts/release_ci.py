@@ -1,5 +1,7 @@
 """Read GitHub CI evidence for one release revision and attempt at a time."""
 
+import base64
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -8,6 +10,8 @@ from urllib.parse import urlencode
 
 
 CHECKS = json.loads(Path(__file__).with_name("release-checks.json").read_text())
+# Exact release-checks.json before the Android split (Plugin 0.4.0 PR #28).
+PRE_SPLIT_SHA256 = "1d49ac566564b8254f394285c2e272e96dfb6458e4a87a10b0d7a10a7ac17313"
 
 
 def require(condition, message):
@@ -15,24 +19,24 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def required_checks(component):
-    required = {name for name, owners in CHECKS.items() if component in owners}
+def required_checks(component, checks):
+    required = {name for name, owners in checks.items() if component in owners}
     require(required, "unknown release component")
     return required
 
 
-def index_jobs(jobs):
+def index_jobs(jobs, checks=CHECKS):
     indexed = {}
     for job in jobs:
         name = job["name"]
-        require(name in CHECKS, "unclassified CI check")
+        require(name in checks, "unclassified CI check")
         require(name not in indexed, f"duplicate CI check: {name}")
         indexed[name] = job
     return indexed
 
 
-def check_jobs(component, jobs):
-    required = required_checks(component)
+def check_jobs(component, jobs, checks=CHECKS):
+    required = required_checks(component, checks)
     require(required <= jobs.keys(), f"missing required checks: {sorted(required - jobs.keys())}")
     for name in sorted(required):
         job = jobs[name]
@@ -40,10 +44,10 @@ def check_jobs(component, jobs):
                 f"{component} required check did not pass: {name}")
 
 
-def interrupted_checks(component, jobs):
+def interrupted_checks(component, jobs, checks):
     """Return cancelled requirements, or None if fresh operator action is needed."""
     interrupted = set()
-    for name in required_checks(component):
+    for name in required_checks(component, checks):
         job = jobs.get(name)
         if not job or job["status"] != "completed" or job["conclusion"] not in ("success", "cancelled"):
             return None
@@ -127,13 +131,22 @@ def read_attempt(get, repository, workflow_id, run, sha, event, branch, pr_numbe
                 and type(job["id"]) is int and job["id"] > 0 and job["id"] not in seen,
                 f"{label} job identity mismatch")
         seen.add(job["id"])
-    indexed = index_jobs(jobs)
+    checks = CHECKS
+    if any(job["name"] not in CHECKS for job in jobs):
+        # A retry checks out current main. Never let a PR choose its own
+        # requirements, or combine partial results from two job layouts.
+        source = get(f"contents/scripts/release-checks.json?ref={sha}")
+        require(source["encoding"] == "base64", "unexpected check map encoding")
+        raw = base64.b64decode(source["content"])
+        require(hashlib.sha256(raw).hexdigest() == PRE_SPLIT_SHA256, "unclassified CI check")
+        checks = json.loads(raw)
+    indexed = index_jobs(jobs, checks)
     if run["conclusion"] == "cancelled":
         require_supersession(get, run, indexed, pr_number)
     if run["conclusion"] == "failure":
         require(any(job["status"] == "completed" and job["conclusion"] in ("failure", "timed_out")
                     for job in jobs), f"{label} failure was not explained by an unrelated job")
-    return indexed
+    return indexed, checks
 
 
 def require_current(get, evidence):
@@ -151,8 +164,8 @@ def evidence(run):
 
 
 def check_run(get, repository, workflow_id, component, run, sha, event, branch, pr_number=None):
-    jobs = read_attempt(get, repository, workflow_id, run, sha, event, branch, pr_number)
-    check_jobs(component, jobs)
+    jobs, checks = read_attempt(get, repository, workflow_id, run, sha, event, branch, pr_number)
+    check_jobs(component, jobs, checks)
     actor = run.get("triggering_actor") or {}
     if run["run_attempt"] > 1 and actor.get("type") != "User":
         # The only automatic exception is the first full retry of a superseded
@@ -163,8 +176,8 @@ def check_run(get, repository, workflow_id, component, run, sha, event, branch, 
         original = get(f"actions/runs/{run['id']}/attempts/1")
         require(original["id"] == run["id"] and original["run_attempt"] == 1
                 and original["conclusion"] == "cancelled", "expected an explicit operator retry")
-        previous = read_attempt(get, repository, workflow_id, original, sha, event, branch)
-        require(interrupted_checks(component, previous) is not None,
+        previous, previous_checks = read_attempt(get, repository, workflow_id, original, sha, event, branch)
+        require(interrupted_checks(component, previous, previous_checks) is not None,
                 f"{component} needs an explicit operator retry after failed or incomplete CI")
     return evidence(run)
 

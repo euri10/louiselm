@@ -142,7 +142,7 @@ and by hand. Keep both jobs optional. A failure there cannot fail CI or
 block a release.
 
 `scripts/release-checks.json` maps every displayed CI job name to its consumers.
-The release contract fixture checks names including the Neovim matrix.
+The release contract fixture checks the Android, phone and Neovim matrices.
 When changing CI, review the consumers of each moved or renamed test.
 
 | Checks | Releases requiring success |
@@ -150,8 +150,8 @@ When changing CI, review the consumers of each moved or renamed test.
 | Release contract and public skill privacy | Plugin, Capture, Android |
 | Plugin version, StyLua, LuaLS and stable Neovim | Plugin |
 | Capture assets and standalone Capture Cargo | Capture |
-| Android tests, lint and build | Android |
-| Android phone integration | Android, Capture, plugin |
+| Android unit tests, Android lint and build, Android Gradle isolation | Android |
+| All five Android, Capture and Neovim phone control parts | Android, Capture, plugin |
 | Neovim phone integration | Capture, plugin |
 
 An empty consumer list marks advisory nightly checks, qualification preview,
@@ -168,6 +168,13 @@ current attempt. Missing, skipped, cancelled, duplicate, unknown or stale
 required checks cannot authorize release. An aggregate failure must have an
 observed unrelated failure. Each revision must identify a single CI run for
 its event. Automatic release events also pin the triggering push attempt.
+
+For CI before the Android split (including Plugin 0.4.0 PR #28), the
+publisher accepts the three previous phone jobs and combined Android job
+only with the exact previous `scripts/release-checks.json` pinned in
+`scripts/release_ci.py`. It checks the map at each revision separately.
+A new push and an older PR can qualify together. One attempt cannot mix
+job names from the two layouts.
 
 Ordinary pushes and PR updates supersede earlier CI on the same ref.
 For a cancelled run, the publisher requires GitHub's concurrency cancellation

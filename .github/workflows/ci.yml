@@ -255,18 +255,23 @@ jobs:
             contrib/systemd/louiselm-acp-backup-failure.service
 
   android:
-    name: Android tests, lint, and build
+    name: Android ${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [unit tests, lint and build, Gradle isolation]
     defaults:
       run:
         working-directory: android
     steps:
       - uses: actions/checkout@v7
 
-      # Reuse downloaded artifacts, not build outputs or machine configuration.
-      # Cold misses still fail normally if the dependency repository is unavailable.
+      # Only lint and build saves downloads. Each runner builds from source.
       - name: Cache Android dependencies
+        if: matrix.part == 'lint and build'
+        id: android-deps
         uses: actions/cache@v6
         with: &android-dependencies
           path: |
@@ -278,8 +283,12 @@ jobs:
           restore-keys: |
             android-deps-v1-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties') }}-
 
-      # Keep the instrumented SDKs independent of Gradle cache churn.
+      - name: Restore Android dependencies
+        if: matrix.part != 'lint and build'
+        uses: actions/cache/restore@v6
+        with: *android-dependencies
       - name: Cache Robolectric SDKs
+        if: matrix.part == 'lint and build'
         uses: actions/cache@v6
         with: &robolectric-sdks
           path: ${{ runner.temp }}/robolectric
@@ -287,19 +296,32 @@ jobs:
           # An older cache still has most files. Each one is checked below.
           restore-keys: robolectric-
 
-      # Use the runner's installed JDK/SDK, not another setup dependency.
-      - name: Test, lint, and assemble
+      - name: Restore Robolectric SDKs
+        if: matrix.part == 'unit tests'
+        uses: actions/cache/restore@v6
+        with: *robolectric-sdks
+      - &android-sdk
+        name: Prepare Android SDK and JDK
         run: |
           set -eu
           export JAVA_HOME="$JAVA_HOME_25_X64"
-          export PATH="$JAVA_HOME/bin:$PATH"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-37.0" "build-tools;36.0.0"
 
+      - &verify-robolectric
+        name: Verify Robolectric SDKs
+        if: matrix.part != 'Gradle isolation'
+        run: |
           # Robolectric 4.18.1 resolves APIs 30, 34, 35 and 37 in the test JVM,
           # independently of Gradle's dependency cache.
           mkdir -p "$RUNNER_TEMP/robolectric"
           while read -r version sha256; do
+            # The offline phone fixture uses API 30 only.
+            if [[ "$GITHUB_JOB" == phone-integration && "$version" != 11-* ]]; then
+              continue
+            fi
             jar="android-all-instrumented-$version.jar"
             file="$RUNNER_TEMP/robolectric/$jar"
             if [ ! -f "$file" ]; then
@@ -316,20 +338,39 @@ jobs:
           17-robolectric-16653203-i7 a0536dd688c5bd92c78f55c6f6e4e7565ada75534b196a62d9d3668485cdc4e9
           EOF
 
-          # Keep Gradle able to resolve lint and assembly dependencies on a cache miss.
+      - name: Run unit tests
+        if: matrix.part == 'unit tests'
+        run: |
           cat > "$RUNNER_TEMP/robolectric.gradle" <<'EOF'
           def jars = new File(System.getenv('RUNNER_TEMP'), 'robolectric')
           allprojects {
               tasks.withType(Test).configureEach {
+                  maxParallelForks = 2
                   systemProperty 'robolectric.dependency.dir', jars.absolutePath
                   testLogging.events 'passed', 'failed', 'skipped'
               }
           }
           EOF
           ./gradlew --no-daemon -PlouiselmFirebase=false --init-script "$RUNNER_TEMP/robolectric.gradle" \
-            test lint lintQa assembleDebug assembleQa
+            test
+
+      - name: Lint, assemble and check the QA application ID
+        if: matrix.part == 'lint and build'
+        env:
+          CACHE_HIT: ${{ steps.android-deps.outputs.cache-hit }}
+        run: |
+          # A new cache must also contain the unit test runtime for the other jobs.
+          set -- lint lintQa assembleDebug assembleQa
+          if [ "$CACHE_HIT" != true ]; then
+            set -- "$@" testDebugUnitTest --tests dev.louiselm.capture.ProtocolTest
+          fi
+          ./gradlew --no-daemon -PlouiselmFirebase=false "$@"
           test "$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id \
             app/build/outputs/apk/qa/app-qa.apk)" = "dev.louiselm.capture.qa"
+
+      - name: Verify isolated Gradle outputs
+        if: matrix.part == 'Gradle isolation'
+        run: |
           # Repeated isolated gates must retain distinct caches and reports.
           for run in 1 2; do
             ./gradle-gate --no-daemon -PlouiselmFirebase=false \
@@ -348,16 +389,14 @@ jobs:
     name: Android, Capture and Neovim phone control (${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    # Each job shares one Gradle output directory. Spread the independent Answer
-    # cases over all three jobs and run each job serially. The part names are
-    # release requirements in scripts/release-checks.json.
+    # One runner per part. Cases within a part share Gradle outputs and run
+    # serially. The release contract checks these names against both inventories.
     strategy:
       fail-fast: false
       matrix:
-        part: [answers and sending, reading and voice, settings and requests]
+        part: [questions, plans and requests, reconciliation and settings, reading and voice, sending and queue]
     steps:
       - uses: actions/checkout@v7
-      # Match the Android job's cache paths and keys. Only that job saves them.
       - name: Restore Android dependencies
         id: android-deps
         uses: actions/cache/restore@v6
@@ -365,46 +404,48 @@ jobs:
       - name: Restore Robolectric SDKs
         uses: actions/cache/restore@v6
         with: *robolectric-sdks
-      - name: Prepare Android dependencies for offline phone cases
-        working-directory: android
+      - *android-sdk
+      - *verify-robolectric
+      - name: Isolate Gradle for the phone cases
         env:
           RESTORED_GRADLE_KEY: ${{ steps.android-deps.outputs.cache-matched-key }}
         run: |
-          set -euo pipefail
-          export JAVA_HOME="$JAVA_HOME_25_X64"
-          export PATH="$JAVA_HOME/bin:$PATH"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-37.0" "build-tools;36.0.0"
-          export GRADLE_USER_HOME="$RUNNER_TEMP/phone-gradle"
-          echo "GRADLE_USER_HOME=$GRADLE_USER_HOME" >> "$GITHUB_ENV"
+          # Move only downloads into this runner's private Gradle home.
+          home="$RUNNER_TEMP/phone-gradle"
+          echo "GRADLE_USER_HOME=$home" >> "$GITHUB_ENV"
+          mkdir -p "$home"/{caches,wrapper,init.d}
           if [ -n "$RESTORED_GRADLE_KEY" ]; then
-            mkdir -p "$GRADLE_USER_HOME"/{caches,wrapper}
-            cp -R "$HOME/.gradle/caches/modules-2" "$GRADLE_USER_HOME/caches/"
-            cp -R "$HOME/.gradle/wrapper/dists" "$GRADLE_USER_HOME/wrapper/"
+            mv "$HOME/.gradle/caches/modules-2" "$home/caches/"
+            mv "$HOME/.gradle/wrapper/dists" "$home/wrapper/"
           fi
-          ./gradlew --no-daemon -PlouiselmFirebase=false testDebugUnitTest \
-            --tests dev.louiselm.capture.ProtocolTest
-          grep -E 'tests="[1-9][0-9]*" skipped="0" failures="0" errors="0"' \
-            app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.ProtocolTest.xml
+      - uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: stable
 
-          # Plain JUnit warms Gradle only. Robolectric 4.18.1 resolves API 30
-          # independently in the test JVM, even when Gradle runs offline.
-          version=11-robolectric-6757853-i7
-          jar="android-all-instrumented-$version.jar"
-          mkdir -p "$GRADLE_USER_HOME"/{robolectric,init.d}
-          if [ -f "$RUNNER_TEMP/robolectric/$jar" ]; then
-            cp "$RUNNER_TEMP/robolectric/$jar" "$GRADLE_USER_HOME/robolectric/"
-          else
-            curl --fail --silent --show-error \
-              "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/$version/$jar" \
-              --output "$GRADLE_USER_HOME/robolectric/$jar"
-          fi
-          echo "7f4accae465a47e75e7591877b98e71fb982a908cffc4ba4b3ca0319cb6a0a10  $GRADLE_USER_HOME/robolectric/$jar" | sha256sum --check
+      - name: Prepare Android and Capture for offline phone cases
+        run: |
+          set -euo pipefail
+          # Both Cargo builds share a target lock. Overlap the pair with Gradle.
+          (
+            rustup toolchain install
+            cd capture-service
+            cargo build --locked --bin louiselm-capture
+            cargo test --locked --all-features --lib --no-run
+          ) > "$RUNNER_TEMP/capture.log" 2>&1 &
+          capture=$!
 
-          # Apply to every wrapper invocation, including those started by Rust.
-          cat > "$GRADLE_USER_HOME/init.d/phone.gradle" <<'EOF'
+          (
+            cd android
+            ./gradlew --no-daemon -PlouiselmFirebase=false testDebugUnitTest \
+              --tests dev.louiselm.capture.ProtocolTest
+            grep -E 'tests="[1-9][0-9]*" skipped="0" failures="0" errors="0"' \
+              app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.ProtocolTest.xml
+
+            # Apply to every wrapper invocation, including those started by Rust.
+            cat > "$GRADLE_USER_HOME/init.d/phone.gradle" <<'EOF'
           gradle.startParameter.offline = true
-          def jars = new File(gradle.gradleUserHomeDir, 'robolectric')
+          def jars = new File(System.getenv('RUNNER_TEMP'), 'robolectric')
           allprojects {
               tasks.withType(Test).configureEach {
                   systemProperty 'robolectric.dependency.dir', jars.absolutePath
@@ -412,30 +453,29 @@ jobs:
               }
           }
           EOF
-          # Exercise the same SDK without a receiver before starting integration.
-          ./gradlew --no-daemon -PlouiselmFirebase=false testDebugUnitTest \
-            --tests dev.louiselm.capture.PhoneControlDiscoveryReplyTest
-          grep -E 'tests="[1-9][0-9]*" skipped="0" failures="0" errors="0"' \
-            app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.PhoneControlDiscoveryReplyTest.xml
-      - uses: rhysd/action-setup-vim@v1
-        with:
-          neovim: true
-          version: stable
+            # Exercise the same SDK without a receiver before starting integration.
+            ./gradlew --no-daemon -PlouiselmFirebase=false testDebugUnitTest \
+              --tests dev.louiselm.capture.PhoneControlDiscoveryReplyTest
+            grep -E 'tests="[1-9][0-9]*" skipped="0" failures="0" errors="0"' \
+              app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.PhoneControlDiscoveryReplyTest.xml
+          ) > "$RUNNER_TEMP/android.log" 2>&1 &
+          android=$!
+
+          failed=0
+          wait "$capture" || failed=1
+          wait "$android" || failed=1
+          cat "$RUNNER_TEMP/capture.log" "$RUNNER_TEMP/android.log"
+          exit "$failed"
 
       - name: Test phone-control end to end
         env:
           PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
-          export JAVA_HOME="$JAVA_HOME_25_X64"
-          export PATH="$JAVA_HOME/bin:$PATH"
           export LOUISELM_TEST_ANDROID=1 LOUISELM_TEST_SOURCE="$PWD"
           export LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture"
           LOUISELM_TEST_NVIM="$(command -v nvim)"
           export LOUISELM_TEST_NVIM
-          rustup toolchain install
-          cargo fetch --manifest-path capture-service/Cargo.toml --locked
-          cargo build --manifest-path capture-service/Cargo.toml --locked --bin louiselm-capture
           python3 scripts/test-capture-isolated.py "$PART"
 
   format:

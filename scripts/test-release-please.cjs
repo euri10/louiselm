@@ -408,7 +408,14 @@ test('CI classifies every displayed check and separates shared interfaces from c
     return values.map(value => name.replace(placeholder, value));
   };
   const names = Object.values(jobs).flatMap(displayed);
-  assert.equal(displayed(jobs['phone-integration']).length, 3);
+  const parts = jobs['phone-integration'].strategy.matrix.part;
+  assert.equal(parts.length, 5);
+  const groups = spawnSync('python3', ['-c',
+    'import runpy; print(*runpy.run_path("scripts/test-capture-isolated.py")["PHONE"], sep="\\n")',
+  ], {encoding: 'utf8'});
+  assert.equal(groups.status, 0, groups.stderr);
+  assert.deepEqual([...parts].sort(), groups.stdout.trim().split('\n').sort());
+  assert.equal(displayed(jobs.android).length, 3);
   const owners = JSON.parse(readFileSync('scripts/release-checks.json'));
   assert.deepEqual([...new Set(Object.values(owners).flat())].sort(), ['android', 'capture', 'plugin']);
   assert.deepEqual(names.sort(), Object.keys(owners).sort());
@@ -418,6 +425,39 @@ test('CI classifies every displayed check and separates shared interfaces from c
     'phone-integration': ['plugin', 'capture', 'android'], 'capture-neovim': ['plugin', 'capture'],
     'plugin-release-contract': ['plugin', 'capture', 'android'],
   })) for (const name of displayed(jobs[id])) assert.deepEqual(owners[name], components, name);
+});
+
+test('phone preparation waits for both builds and reports either failure', () => {
+  const {jobs} = require('js-yaml').load(readFileSync('.github/workflows/ci.yml', 'utf8'));
+  const prepare = jobs['phone-integration'].steps.find(step => step.run?.includes('cargo test')).run;
+  const directory = mkdtempSync(join(tmpdir(), 'phone-preparation-'));
+  try {
+    const stubs = `
+      mkdir -p android capture-service "$GRADLE_USER_HOME/init.d"
+      rustup() { :; }
+      cargo() { echo "cargo $1"; [[ "$FAIL" != "$1" ]]; }
+      function ./gradlew() {
+        local test=\${!#} results=app/build/test-results/testDebugUnitTest
+        echo "gradle $test"
+        [[ "$FAIL" != gradle ]] || return 1
+        mkdir -p "$results"
+        echo 'tests="5" skipped="0" failures="0" errors="0"' > "$results/TEST-$test.xml"
+      }
+    `;
+    for (const FAIL of ['', 'build', 'test', 'gradle']) {
+      const run = spawnSync('bash', ['-e', '-c', stubs + prepare], {
+        cwd: directory, encoding: 'utf8',
+        env: {PATH: process.env.PATH, FAIL, GRADLE_USER_HOME: directory, RUNNER_TEMP: directory},
+      });
+      assert.equal(run.status, FAIL ? 1 : 0, run.stderr);
+      assert.match(run.stdout, /cargo build/);
+      assert.match(run.stdout, /gradle dev\.louiselm\.capture\.ProtocolTest/);
+      if (FAIL !== 'build') assert.match(run.stdout, /cargo test/);
+      if (FAIL !== 'gradle') assert.match(run.stdout, /gradle dev\.louiselm\.capture\.PhoneControlDiscoveryReplyTest/);
+    }
+  } finally {
+    rmSync(directory, {recursive: true, force: true});
+  }
 });
 
 test('a pending peer PR cannot suppress a checked proposal or become its draft', async () => {
