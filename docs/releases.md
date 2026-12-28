@@ -176,6 +176,11 @@ required checks cannot authorize release. An aggregate failure must have an
 observed unrelated failure. Each revision must identify a single CI run for
 its event. Automatic release events also pin the triggering push attempt.
 
+GitHub's **Re-run failed jobs** starts a new attempt. It runs the failed jobs
+again and lists the earlier green results of the same commit with new job IDs.
+Those results count, because the code is the same. A required job that fails
+again, or is not listed in the new attempt, still blocks its component.
+
 For CI before the Android split (including Plugin 0.4.0 PR #28), the
 publisher accepts the three previous phone jobs and combined Android job
 only with the exact previous `scripts/release-checks.json` pinned in
@@ -197,12 +202,14 @@ Its separate retry job alone has Actions write access. It rechecks the
 original push and can request **one full CI rerun** for that SHA, shared by
 both components. Only the first release workflow attempt for the first CI
 attempt can request it. A required failure still blocks its component through
-a peer's automatic retry. A passed check from an earlier attempt never fills
-a gap. Ordinary pushes cannot cancel retry attempts.
+a peer's automatic retry. The publisher reads the results listed in the
+current attempt. It never takes a missing result from an older attempt.
+Ordinary pushes cannot cancel retry attempts.
 
 For failed or missing checks, another interruption, or a release workflow
-cancelled before evaluation, inspect the original runs. Use **Re-run all
-jobs** on the affected original CI run at the exact revision. If PR checks
+cancelled before evaluation, inspect the original runs. Use **Re-run failed
+jobs** on the affected original CI run at the exact revision, or **Re-run all
+jobs** if a result is missing or you want fresh ones. If PR checks
 needed repair, also dispatch Component releases on main with the original
 push CI run ID after both revisions qualify. Dispatch alone supplies no
 missing checks and cannot request another automatic retry.

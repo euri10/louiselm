@@ -457,6 +457,32 @@ class Publication(unittest.TestCase):
                         self.publish()
                     self.assertFalse(self.writes)
 
+    def test_rerun_of_failed_jobs_keeps_green_results_of_the_same_commit(self):
+        # GitHub lists carried results with new IDs and the current attempt.
+        # Only their times show that they ran before it (CI 51906412936/2).
+        for run in (self.run, self.pr_run):
+            run.update(run_attempt=2, conclusion="success", triggering_actor={"type": "User"},
+                       run_started_at="2026-12-26T06:12:25Z")
+            for number, job in enumerate(self.jobs[run["id"]]):
+                job.update(id=run["id"] * 1000 + number, run_attempt=2,
+                           started_at="2026-12-26T06:12:34Z" if number == 0 else "2026-12-26T06:01:27Z")
+        saved = copy.deepcopy(self.jobs)
+        self.assertEqual(self.publish()[0]["tag"], TAG)
+        for run_id in (10, 11):
+            for change, reason in (("failure", "required check"), (None, "missing required")):
+                with self.subTest(run=run_id, change=change):
+                    self.setUp()
+                    for run in (self.run, self.pr_run):
+                        run.update(run_attempt=2, conclusion="success", triggering_actor={"type": "User"})
+                    self.jobs.update(copy.deepcopy(saved))
+                    if change:
+                        self.jobs[run_id][0]["conclusion"] = change
+                    else:
+                        self.jobs[run_id].pop(0)
+                    with self.assertRaisesRegex(ValueError, reason):
+                        self.publish()
+                    self.assertFalse(self.writes)
+
     def test_no_older_green_pr_or_wrong_authority_can_rescue_a_release(self):
         for change in [
             {"workflow_id": 55}, {"head_branch": "other"}, {"pull_requests": [{"number": 5}]},
