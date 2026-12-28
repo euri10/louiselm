@@ -2,8 +2,7 @@ local MiniTest = require("mini.test")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
 local Controller = require("louiselm.phone_control.controller")
-local Clock = require("louiselm.phone_control.boot_clock")
-local Process = require("louiselm.phone_control.process_identity")
+local open_receiver = require("tests.fixtures.phone_controller_receiver")
 local Session = require("louiselm.session")
 local owner_reports = require("tests.fixtures.phone_owner_reports")
 local wait_for_file = require("tests.fixtures.wait_for_file")
@@ -47,38 +46,7 @@ T["queued Send requires a complete owner report for the matching operation"] = f
 end
 
 local function registered_queue(send_text, expected, recording_failure)
-  require("needs_linux")("PID namespaces and the boot clock in /proc")
-  local root, directory = nvim.fn.getcwd(), nvim.fn.tempname()
-  assert(nvim.fn.mkdir(directory, "p") == 1)
-  local previous = nvim.env.LOUISELM_CAPTURE_STATE_DIR
-  nvim.env.LOUISELM_CAPTURE_STATE_DIR = directory
-  local listener, pipe = assert(nvim.uv.new_pipe(false)), assert(nvim.uv.new_pipe(false))
-  local peer
-  assert(listener:bind(directory .. "/receiver.sock") == 0)
-  assert(listener:listen(1, function(err)
-    assert(not err)
-    peer = assert(nvim.uv.new_pipe(false))
-    assert(listener:accept(peer) == 0)
-  end) == 0)
-  pipe:connect(directory .. "/receiver.sock", function(err)
-    assert(not err)
-  end)
-  assert(nvim.wait(5000, function()
-    return peer ~= nil
-  end))
-  local namespace = assert(nvim.uv.fs_readlink("/proc/self/ns/pid"))
-  local verifier = { "python3", root .. "/tests/fixtures/phone_clock_verifier.py", "healthy" }
-  local process = assert(Process.new(nvim.uv.os_getpid(), namespace, verifier))
-  local clock = Clock.new(verifier)
-  for _, item in ipairs({ process, clock }) do
-    local opened
-    item:open(function(ok)
-      opened = ok
-    end)
-    assert(nvim.wait(5000, function()
-      return opened ~= nil
-    end) and opened)
-  end
+  local root, directory, registration, cleanup = open_receiver()
   local api = assert(Session.new({
     mock = {
       provider = "test-service",
@@ -111,16 +79,8 @@ local function registered_queue(send_text, expected, recording_failure)
     assert(nvim.wait(6000, function()
       return flushed
     end))
-    process:dispose()
-    clock:dispose()
-    for _, handle in ipairs({ listener, pipe, peer }) do
-      if not handle:is_closing() then
-        handle:close()
-      end
-    end
-    nvim.env.LOUISELM_CAPTURE_STATE_DIR = previous
-    nvim.fn.delete(directory, "rf")
   end)
+  MiniTest.finally(cleanup)
   local session = assert(api:create_session("mock", { cwd = root }))
   assert(nvim.wait(6000, function()
     return session:inspect().status == "ready"
@@ -139,12 +99,7 @@ local function registered_queue(send_text, expected, recording_failure)
     entries[#entries + 1] = id
   end
   local controller_id = string.rep("01", 16)
-  assert(
-    controller:attach(
-      controller_id,
-      { pipe = pipe, process = process, clock = clock, generation = string.rep("09", 16) }
-    )
-  )
+  assert(controller:attach(controller_id, registration))
   local subject = assert(controller:track(session))
   local function read(message)
     local result
