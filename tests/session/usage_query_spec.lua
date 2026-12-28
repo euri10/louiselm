@@ -178,7 +178,7 @@ T["hostile strings remain values and malformed measured fields fail closed"] = f
   MiniTest.expect.equality(rows, nil)
   MiniTest.expect.equality(err.code, "corrupt")
 end
-local function explore(query)
+local function try_explore(query)
   local done, result, failure
   writer:usage_query(query, function(rows, err)
     assert(not nvim.in_fast_event())
@@ -189,6 +189,11 @@ local function explore(query)
     return done
   end)
   return result, failure
+end
+
+local function explore(query)
+  local page, err = try_explore(query)
+  return page, err and err.message
 end
 
 T["cost baselines remain validated and incomplete chains stay absent"] = function()
@@ -218,7 +223,7 @@ T["cost baselines remain validated and incomplete chains stay absent"] = functio
     })
     :wait()
   assert(result.code == 0)
-  local rows, err = explore({})
+  local rows, err = try_explore({})
   MiniTest.expect.equality(rows, nil)
   MiniTest.expect.equality(err.code, "corrupt")
   rows, err = summaries({ cohort() })
@@ -233,6 +238,12 @@ T["ungrouped totals are independent of summary row paging"] = function()
   MiniTest.expect.equality(page.total, 1)
   MiniTest.expect.equality(page.next_offset, nil)
   MiniTest.expect.equality(page.rows[1].dimensions, {})
+  MiniTest.expect.equality(page.summary, {
+    turns = 1,
+    outcomes = { completed = 1 },
+    tokens = { total_tokens = { total = 12, samples = 1, average = 12 } },
+    costs = {},
+  })
   MiniTest.expect.equality(page.rows[1].summary, page.summary)
   local later = assert(explore({ offset = 1 }))
   MiniTest.expect.equality(later.total, 1)
@@ -394,7 +405,7 @@ T["explorer validates closed query shapes and reports empty or corrupt stores"] 
     { bucket = "week" },
     { mixed = "guess" },
   }) do
-    local rows, err = explore(bad)
+    local rows, err = try_explore(bad)
     MiniTest.expect.equality(rows, nil)
     MiniTest.expect.equality(err.code, "invalid")
   end
@@ -408,7 +419,7 @@ T["explorer validates closed query shapes and reports empty or corrupt stores"] 
     })
     :wait()
   assert(result.code == 0)
-  local rows, err = explore({})
+  local rows, err = try_explore({})
   MiniTest.expect.equality(rows, nil)
   MiniTest.expect.equality(err.code, "corrupt")
 end
@@ -433,7 +444,7 @@ T["explorer cancellation suppresses delivery and absent dimensions stay distinct
   MiniTest.expect.equality(page.rows[1].dimensions, {})
   local result = nvim.system({ "sqlite3", writer.path, [[UPDATE turns SET options='{"enabled":5}';]] }):wait()
   assert(result.code == 0)
-  local rows, err = explore({ view = "dimensions" })
+  local rows, err = try_explore({ view = "dimensions" })
   MiniTest.expect.equality(rows, nil)
   MiniTest.expect.equality(err.code, "corrupt")
 end

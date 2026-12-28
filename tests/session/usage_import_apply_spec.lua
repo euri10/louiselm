@@ -108,10 +108,15 @@ local function declaration(report)
   }
 end
 
-local function query(store, input)
+local function try_query(store, input)
   return await(function(callback)
     store:usage_query(input, callback)
   end)
+end
+
+local function query(store, input)
+  local page, err = try_query(store, input)
+  return page, err and err.message
 end
 
 local function append(store, record)
@@ -511,7 +516,7 @@ T["confirmed preview is atomic, idempotent and visible to shared readers"] = fun
   end
   eq(option_events, 2)
   eq(assert(query(store, { view = "events", filters = { attribution = "machine" } })).total, 0)
-  local invalid, invalid_error = query(store, { filters = { attribution = "unconfirmed" } })
+  local invalid, invalid_error = try_query(store, { filters = { attribution = "unconfirmed" } })
   eq(invalid, nil)
   eq(invalid_error.code, "invalid")
   local summaries = assert(await(function(callback)
@@ -1067,7 +1072,7 @@ T["broken import provenance fails closed instead of appearing machine observed"]
   local confirmation = declaration(reviewed)
   assert(apply(selection, store, confirmation))
   sql(store, "DELETE FROM import_batches")
-  local page, err = query(store, { filters = { attribution = "machine" } })
+  local page, err = try_query(store, { filters = { attribution = "machine" } })
   eq(page, nil)
   eq(err.code, "corrupt")
   local report, apply_error = apply(selection, store, confirmation)

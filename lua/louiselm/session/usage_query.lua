@@ -279,21 +279,23 @@ local function predicates(query, quote, alias, with_time)
   return #clauses > 0 and table.concat(clauses, " AND ") or "1"
 end
 
+-- SQLite 3.55 drops the JSON subtype across scalar subqueries. Mark nested
+-- aggregates as JSON where they enter the enclosing object, including rows.
 local function summary_sql(candidate)
   local where = " FROM metrics WHERE candidate=" .. candidate
   return [[json_object('turns',coalesce((SELECT samples]]
     .. where
     .. [[ AND kind='turns'),0),
-    'outcomes',(SELECT json_group_object(name,samples)]]
+    'outcomes',json((SELECT json_group_object(name,samples)]]
     .. where
-    .. [[ AND kind='outcome'),
-    'tokens',(SELECT json_group_object(name,json_object('samples',samples,'average',average,'total',total))]]
+    .. [[ AND kind='outcome')),
+    'tokens',json((SELECT json_group_object(name,json_object('samples',samples,'average',average,'total',total))]]
     .. where
-    .. [[ AND kind='token'),
-    'costs',(SELECT json_group_array(json_object('currency',name,'samples',samples,'average',average,'total',total))
+    .. [[ AND kind='token')),
+    'costs',json((SELECT json_group_array(json_object('currency',name,'samples',samples,'average',average,'total',total))
       FROM (SELECT *]]
     .. where
-    .. [[ AND kind='cost' ORDER BY name)))]]
+    .. [[ AND kind='cost' ORDER BY name))))]]
 end
 
 -- Assign descendants to the nearest enrolled operation. Rescue turns use their
@@ -526,9 +528,9 @@ ORDER BY julianday(observed_at),stream,sequence,id LIMIT ]] .. limit .. " OFFSET
     .. ","
     .. "'summary',"
     .. summary_sql("0")
-    .. ",'rows',(SELECT json_group_array(json(data)) FROM ("
+    .. ",'rows',json((SELECT json_group_array(json(data)) FROM ("
     .. page_rows
-    .. "))) AS result;"
+    .. ")))) AS result;"
   return table.concat(sql, "\n")
 end
 
