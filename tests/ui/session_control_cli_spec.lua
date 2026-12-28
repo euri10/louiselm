@@ -1677,10 +1677,13 @@ end
 
 T["finite wait still bounds stalled inspections and accounts for missing replies"] = function()
   local child, directory = server(stall_once)
+  local started = nvim.uv.hrtime()
   local result = run(directory, { "wait", "done", "stalled", "other" })
-  MiniTest.expect.equality(result.code, 1)
+  local elapsed = (nvim.uv.hrtime() - started) / 1e6
+  MiniTest.expect.equality({ result.code, result.signal, result.stderr }, { 1, 0, "" })
   local rows = records(result)
-  MiniTest.expect.equality(#rows, 3)
+  assert(#rows == 3, ("received %d rows in %.1f ms"):format(#rows, elapsed))
+  assert(elapsed >= 5000 and elapsed < 8000, ("wait took %.1f ms"):format(elapsed))
   MiniTest.expect.equality(rows[1], { id = "done", phase = "completed" })
   for i, id in ipairs({ "stalled", "other" }) do
     local row = rows[i + 1]
@@ -1691,6 +1694,48 @@ T["finite wait still bounds stalled inspections and accounts for missing replies
     { action = "inspect", id = "done" },
     { action = "inspect", id = "stalled" },
   })
+end
+
+T["finite wait does not spend the reader's shutdown grace before reporting pending IDs"] = function()
+  local child, directory = server([[
+local M = { calls = {} }
+function M.session_control(r)
+  assert(r.action == "inspect")
+  table.insert(M.calls, r.id)
+  if r.id == "done" then return { id = r.id, phase = "completed" } end
+  -- Block only the new reader, never MiniTest's existing control channel.
+  for _, chan in ipairs(vim.api.nvim_list_chans()) do
+    if chan.stream == "socket" and chan.mode == "rpc" and not M.existing[chan.id] then
+      M.listener = vim.rpcrequest(chan.id, "nvim_get_vvar", "servername")
+      local ok, err = pcall(vim.rpcrequest, chan.id, "nvim_exec_lua", "vim.uv.sleep(5000)", {})
+      assert(not ok and err:find("closed", 1, true), tostring(err))
+      M.disconnected = true
+      break
+    end
+  end
+  return { id = r.id, phase = "running" }
+end
+return M
+]])
+  child.lua([[
+    local host = require("louiselm")
+    host.existing = {}
+    for _, chan in ipairs(vim.api.nvim_list_chans()) do host.existing[chan.id] = true end
+  ]])
+  local started = nvim.uv.hrtime()
+  local result = run(directory, { "wait", "done", "stalled", "other", "--timeout-ms", "1200" })
+  local elapsed = (nvim.uv.hrtime() - started) / 1e6
+  MiniTest.expect.equality({ result.code, result.signal, result.stderr }, { 1, 0, "" })
+  MiniTest.expect.equality(records(result), {
+    { id = "done", phase = "completed" },
+    { id = "stalled", outcome = "unknown", error = "wait deadline reached; child unchanged" },
+    { id = "other", outcome = "unknown", error = "wait deadline reached; child unchanged" },
+  })
+  MiniTest.expect.equality(child.lua_get("require('louiselm').calls"), { "done", "stalled" })
+  MiniTest.expect.equality(child.lua_get("require('louiselm').disconnected"), true)
+  local listener = child.lua_get("require('louiselm').listener")
+  MiniTest.expect.equality(nvim.fn.getftype(listener), "")
+  assert(elapsed >= 1200 and elapsed < 2800, ("wait took %.1f ms"):format(elapsed))
 end
 
 -- Exercise the real ten-minute limit without adding ten minutes to every suite.

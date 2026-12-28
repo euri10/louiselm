@@ -236,8 +236,13 @@ end
 if not rpc_worker then
   -- rpcrequest does not service deadline callbacks while the remote editor is
   -- blocked. Bound this disposable RPC client from a separate Neovim process.
-  local command = {
-    nvim.v.progpath,
+  local command = { nvim.v.progpath }
+  if wait_ids then
+    -- A killed reader cannot remove its own listener. Keep it in the
+    -- supervisor's private temp directory, even if killed during startup.
+    nvim.list_extend(command, { "--listen", nvim.fn.tempname() })
+  end
+  nvim.list_extend(command, {
     "--headless",
     "--noplugin",
     "-i",
@@ -248,7 +253,7 @@ if not rpc_worker then
     arg[0],
     "--",
     "--rpc-worker",
-  }
+  })
   local partial, output_error, emitted = "", nil, false
   local worker_failure ---@type string?
   local received_ids = {}
@@ -339,7 +344,14 @@ if not rpc_worker then
           break
         end
       end
-      return process:wait(0).code
+      -- wait(0) alone gives an unresponsive reader two more seconds to
+      -- handle SIGTERM. Stop only our disposable inspect client at expiry.
+      local expired = not finished and not process:is_closing()
+      if expired then
+        process:kill(9)
+      end
+      local result = process:wait(0)
+      return expired and 124 or result.code
     end
 
     local pending = wait_ids
