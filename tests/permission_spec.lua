@@ -322,6 +322,90 @@ T["remembered"]["keeps session rules in memory and file rules scoped to one exac
   nvim.fn.delete(root, "rf")
 end
 
+local function linked_workspace()
+  local root = nvim.fn.tempname()
+  MiniTest.finally(function()
+    nvim.fn.delete(root, "rf")
+  end)
+  local project, other = root .. "/project", root .. "/other"
+  assert(nvim.fn.mkdir(project .. "/src", "p") == 1)
+  assert(nvim.fn.mkdir(other .. "/nested", "p") == 1)
+  assert(nvim.fn.writefile({ "outside" }, other .. "/existing") == 0)
+  assert(nvim.uv.fs_symlink(other .. "/nested", project .. "/deep"))
+  assert(nvim.uv.fs_symlink(other, project .. "/notes"))
+  assert(nvim.uv.fs_symlink(project .. "/src", project .. "/alias"))
+  assert(nvim.uv.fs_symlink(other .. "/absent", project .. "/dangling"))
+  assert(nvim.uv.fs_symlink("loop", project .. "/loop"))
+  return project, other
+end
+
+T["policy"]["compares resolved directories for existing and future edits"] = function()
+  local project, other = linked_workspace()
+  local scoped = assert(Permission.auto_approve_scoped({ paths = { project } }))
+  for _, name in ipairs({
+    "notes/existing",
+    "notes/new",
+    "deep/../existing",
+    "deep/../new/future",
+    "missing/../file",
+    "dangling",
+    "dangling/file",
+    "loop/file",
+  }) do
+    MiniTest.expect.equality(Permission.gates.file_edit(scoped, project .. "/" .. name), "deny")
+  end
+  local alias = assert(Permission.auto_approve_scoped({ paths = { project .. "/alias" } }))
+  MiniTest.expect.equality(Permission.gates.file_edit(alias, project .. "/src/new/file"), "allow")
+  MiniTest.expect.equality(Permission.gates.file_edit(alias, project .. "/src2/new"), "deny")
+  local relative =
+    Permission.gates.from_acp({ toolCall = { kind = "edit", rawInput = { path = "alias/new" } } }, project)
+  MiniTest.expect.equality(Permission.gates.check(alias, relative), "allow")
+  assert(nvim.uv.fs_unlink(project .. "/alias"))
+  assert(nvim.uv.fs_symlink(other, project .. "/alias"))
+  MiniTest.expect.equality(Permission.gates.check(alias, relative), "deny")
+  local invalid, err = Permission.auto_approve_scoped({ paths = { project .. "/loop" } })
+  MiniTest.expect.equality({ invalid, err }, { nil, "could not resolve permission path scope" })
+end
+
+T["remembered"]["matches the resolved file even before its creation"] = function()
+  local project, other = linked_workspace()
+  local context = permission_context(project)
+  local path = project .. "/permissions.json"
+  local store = assert(Permission.store(path))
+  local function edit(name)
+    return { kind = "file_edit", path = name }
+  end
+  assert(store:remember(context, edit("new"), "allow", "always"))
+  MiniTest.expect.equality(store:evaluate(context, edit("deep/../new")), "ask")
+  MiniTest.expect.equality(store:evaluate(context, edit("missing/../new")), "ask")
+  local rule = assert(store:remember(context, edit("deep/../future"), "deny", "always"))
+  MiniTest.expect.equality(rule.path, other .. "/future")
+  assert(store:remember(context, edit("alias/file"), "allow", "always"))
+  local reloaded = assert(Permission.store(path))
+  MiniTest.expect.equality(reloaded:evaluate(context, edit("src/file")), "allow")
+  assert(nvim.fn.writefile({ "text" }, project .. "/src/file") == 0)
+  MiniTest.expect.equality(reloaded:evaluate(context, edit("alias/file")), "allow")
+  MiniTest.expect.equality(reloaded:evaluate(context, edit("notes/future")), "deny")
+  for _, name in ipairs({ "missing/../new", "dangling", "loop" }) do
+    local saved, err = store:remember(context, edit(name), "allow", "session")
+    MiniTest.expect.equality({ saved, err }, { nil, "could not resolve permission file path" })
+  end
+end
+
+T["policy"]["compares the command directory after following links"] = function()
+  local project = linked_workspace()
+  local function command(cwd)
+    return Permission.gates.from_acp({
+      toolCall = { kind = "execute", rawInput = { command = "example", cwd = cwd } },
+    }, project)
+  end
+  MiniTest.expect.equality(command(project .. "/deep/..").kind, "unknown")
+  MiniTest.expect.equality(command(project .. "/missing/..").kind, "unknown")
+  MiniTest.expect.equality(command(project .. "/alias/..").kind, "command")
+  MiniTest.expect.equality(command("deep/..").kind, "unknown")
+  MiniTest.expect.equality(command("alias/..").kind, "command")
+end
+
 T["remembered"]["lists and revokes rules without exposing mutable state"] = function()
   local root = nvim.fn.tempname()
   local path = nvim.fs.joinpath(root, "permissions.json")

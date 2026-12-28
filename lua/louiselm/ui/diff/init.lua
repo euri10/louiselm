@@ -65,7 +65,7 @@ local function request_edit(request)
     raw_input = {}
   end
   local edit = {
-    path = raw_input.path or raw_input.filePath or raw_input.file_path or operation.path,
+    path = operation.path or raw_input.path or raw_input.filePath or raw_input.file_path,
     diff = raw_input.diff or operation.diff,
     content = raw_input.content,
   }

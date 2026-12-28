@@ -1,5 +1,6 @@
 local PrivateFile = require("louiselm.private_file")
 local Gates = require("louiselm.permission.gates")
+local Path = require("louiselm.permission.path")
 
 ---@alias louiselm.permission.Lifetime "session"|"always"
 
@@ -87,29 +88,6 @@ local function copy_rule(value)
   }
 end
 
----@param value string
----@return string
-local function canonical_path(value)
-  local editor = nvim()
-  local normalized = editor.fs.normalize(value)
-  if editor.fs.abspath(normalized) ~= normalized then
-    normalized = editor.fs.abspath(normalized)
-  end
-  return editor.fs.normalize(editor.uv.fs_realpath(normalized) or normalized)
-end
-
----@param value string
----@param workspace string
----@return string
-local function operation_path(value, workspace)
-  local editor = nvim()
-  local normalized = editor.fs.normalize(value)
-  if editor.fs.abspath(normalized) ~= normalized then
-    normalized = editor.fs.joinpath(workspace, normalized)
-  end
-  return canonical_path(normalized)
-end
-
 ---@param context unknown
 ---@return louiselm.permission.Context? normalized
 ---@return string? error_message
@@ -134,11 +112,15 @@ local function normalize_context(context)
   then
     return nil, "permission context adapter must contain a command and dense args"
   end
+  local workspace = Path.resolve(context.workspace)
+  if not workspace then
+    return nil, "could not resolve permission workspace"
+  end
   return {
     session_id = context.session_id,
     agent = context.agent,
     adapter = { command = context.adapter.command, args = copy_strings(context.adapter.args) },
-    workspace = canonical_path(context.workspace),
+    workspace = workspace,
   }
 end
 
@@ -372,7 +354,7 @@ local function matches(rule, context, request)
     return false
   end
   if rule.kind == "file_edit" then
-    return type(request.path) == "string" and operation_path(request.path, context.workspace) == rule.path
+    return type(request.path) == "string" and Path.resolve(request.path, context.workspace) == rule.path
   end
   if not Gates.valid_command(request.command) then
     return false
@@ -401,7 +383,10 @@ local function make_rule(context, request, decision, lifetime)
     kind = request.kind,
   }
   if request.kind == "file_edit" and type(request.path) == "string" and request.path ~= "" then
-    rule.path = operation_path(request.path, context.workspace)
+    rule.path = Path.resolve(request.path, context.workspace)
+    if not rule.path then
+      return nil, "could not resolve permission file path"
+    end
   elseif request.kind == "command" and Gates.valid_command(request.command) then
     rule.command = copy_strings(request.command)
     if #rule.command == 1 and not request.shell then
@@ -424,7 +409,11 @@ function M.new(path)
   end
   local editor = nvim()
   local resolved = path or editor.fs.joinpath(require("louiselm.paths").state(), "permissions.json")
-  return setmetatable({ path = canonical_path(resolved), session_rules = {} }, Store), nil
+  local target = Path.resolve(editor.fs.abspath(resolved))
+  if not target then
+    return nil, "could not resolve permission state path"
+  end
+  return setmetatable({ path = target, session_rules = {} }, Store), nil
 end
 
 ---Evaluate remembered rules without broadening their adapter or workspace scope.

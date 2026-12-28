@@ -1,5 +1,6 @@
 ---@diagnostic disable-next-line: undefined-global -- Neovim injects its runtime API.
 local nvim = vim
+local Path = require("louiselm.permission.path")
 local M = {}
 
 ---Check the complete argument list shared by permission review and matching.
@@ -262,7 +263,8 @@ local function command_scope(tool_call, workspace)
     if type(cwd) ~= "string" or not workspace or cwd == "" then
       return nil
     end
-    if nvim.fs.normalize(cwd, { plain = true }) ~= nvim.fs.normalize(workspace, { plain = true }) then
+    local resolved = Path.resolve(cwd, workspace)
+    if not resolved or resolved ~= Path.resolve(workspace) then
       return nil
     end
   end
@@ -287,6 +289,9 @@ function M.from_acp(data, workspace)
     local path = raw_input.path or raw_input.filePath or raw_input.file_path
     if path == nil or path == "" then
       return { kind = "unknown" }
+    end
+    if workspace and type(path) == "string" then
+      path = nvim.fs.abspath(path, { cwd = workspace, plain = true })
     end
     return {
       kind = "file_edit",

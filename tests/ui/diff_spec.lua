@@ -36,6 +36,25 @@ T["apply"]["previews replacement content and applies only to the unchanged file"
   nvim.fn.delete(path)
 end
 
+T["apply"]["reads the requested Session file through directory aliases"] = function()
+  local root = nvim.fn.tempname()
+  local diff = Diff.new()
+  MiniTest.finally(function()
+    diff:dispose()
+    nvim.fn.delete(root, "rf")
+  end)
+  assert(nvim.fn.mkdir(root .. "/folder/sub", "p") == 1)
+  assert(nvim.uv.fs_symlink(root .. "/folder/sub", root .. "/link"))
+  assert(nvim.fn.writefile({ "original" }, root .. "/folder/$HOME.txt") == 0)
+  local raw = { path = "link/../$HOME.txt", content = "new" }
+  local data = { toolCall = { kind = "edit", rawInput = raw } }
+  data.operation = require("louiselm.permission.gates").from_acp(data, root)
+  assert(diff:open(data, function()
+    return true
+  end))
+  MiniTest.expect.equality(diff.preview.original, "original\n")
+end
+
 T["apply"]["applies a single-file unified diff"] = function()
   local path = temp_file({ "one", "two" })
   local preview = assert(Apply.preview({

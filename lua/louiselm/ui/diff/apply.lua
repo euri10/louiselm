@@ -50,7 +50,7 @@ local function normalize_path(path)
   if type(path) ~= "string" or path == "" then
     return nil, "diff path must be a non-empty string"
   end
-  return nvim.fs.normalize(nvim.fn.fnamemodify(path, ":p"))
+  return nvim.fs.abspath(path, { cwd = nvim.fn.getcwd(), plain = true })
 end
 
 ---Read the original text. A new file has empty content for an insertion.

@@ -1,4 +1,8 @@
 local Gates = require("louiselm.permission.gates")
+local Path = require("louiselm.permission.path")
+
+---@diagnostic disable-next-line: undefined-global -- Neovim expands the operator's home directory.
+local nvim = vim
 
 ---@alias louiselm.permission.Decision "allow"|"deny"|"ask"
 
@@ -14,9 +18,6 @@ local Gates = require("louiselm.permission.gates")
 ---@field evaluate fun(self: louiselm.permission.Policy, request: louiselm.permission.Request): louiselm.permission.Decision, string? Evaluate one operation.
 
 local M = {}
-
----@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
-local nvim = vim
 
 local function is_dense_string_array(value)
   if type(value) ~= "table" then
@@ -80,8 +81,6 @@ local function copy_command_scopes(value)
 end
 
 local function path_is_scoped(path, scope)
-  path = nvim.fs.normalize(path)
-  scope = nvim.fs.normalize(scope)
   if path == scope then
     return true
   end
@@ -114,6 +113,13 @@ local function auto_approve_scoped(scopes)
   if paths == nil then
     return nil, path_error
   end
+  for index, path in ipairs(paths) do
+    local resolved = Path.resolve(nvim.fs.abspath(path))
+    if not resolved then
+      return nil, "could not resolve permission path scope"
+    end
+    paths[index] = resolved
+  end
   local commands, command_error = copy_command_scopes(scopes.commands)
   if commands == nil then
     return nil, command_error
@@ -129,8 +135,12 @@ local function auto_approve_scoped(scopes)
     name = "auto-approve-scoped",
     evaluate = function(_, request)
       if request.kind == "file_edit" and type(request.path) == "string" then
+        local target = Path.resolve(request.path)
+        if not target then
+          return "deny"
+        end
         for _, path in ipairs(paths) do
-          if path_is_scoped(request.path, path) then
+          if path_is_scoped(target, path) then
             return "allow"
           end
         end
