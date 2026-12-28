@@ -70,11 +70,12 @@ jobs:
             echo "LUA_CPATH=$LUA_CPATH"
           } >> "$GITHUB_ENV"
           echo "$(brew --prefix sqlite)/bin" >> "$GITHUB_PATH"
-      - name: Run Lua tests and report Linux-only skips
+      - name: Run each Lua spec in a fresh Neovim and report Linux-only skips
         run: |
           nvim --headless -u NONE -i NONE -l - <<< 'assert(require("lyaml"))'
           sqlite3 :memory: "SELECT sqlite_version(), json_valid('{}');"
           # Keep Unix socket paths short and use the real path behind /tmp.
           TMPDIR="$(mktemp -d /private/tmp/louiselm.XXXXXX)"
+          trap 'rm -rf "$TMPDIR"' EXIT
           export TMPDIR
-          ./scripts/test-lua
+          ./scripts/test-lua --isolate
