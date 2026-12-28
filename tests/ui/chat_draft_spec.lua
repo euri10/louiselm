@@ -17,7 +17,7 @@ T["routing metadata belongs to exactly one selected Skill and never to stale con
     local draft = Draft.new()
     draft:select_skill(skill, native)
     MiniTest.expect.equality(draft:submission_metadata(), { skill = "rename", phase = phase })
-    draft:clear_context()
+    draft:consume(draft:snapshot())
     MiniTest.expect.equality(draft:submission_metadata(), nil)
   end
   local draft = Draft.new()
@@ -96,7 +96,7 @@ T["staged material remains private until accepted context is consumed"] = functi
     { type = "text", text = "catalog" },
     { type = "text", text = "/$review" },
   })
-  draft:clear_context()
+  draft:consume(draft:snapshot())
   MiniTest.expect.equality({ draft:prompt_text("") }, { nil, "prompt must be a non-empty string" })
   MiniTest.expect.equality(draft:content("follow-up"), "follow-up")
   MiniTest.expect.equality(draft:staged_context(), other:staged_context())
@@ -172,7 +172,7 @@ T["prepends staged context to typed Handoff blocks without mutating or consuming
   MiniTest.expect.equality({ content[2], content[3] }, body)
   MiniTest.expect.equality(contexts, { { label = "skill-index", text = "catalog", uri = "louiselm://skills/index" } })
   MiniTest.expect.equality(draft:with_context(body, true), content)
-  draft:clear_context()
+  draft:consume(draft:snapshot())
   MiniTest.expect.equality({ draft:with_context(body, true) }, { body, {} })
 end
 

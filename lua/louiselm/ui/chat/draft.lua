@@ -14,7 +14,6 @@
 ---@field context_content fun(self: louiselm.ui.ChatDraft, embedded_context?: boolean): table[], louiselm.ui.ContextItem[]
 ---@field with_context fun(self: louiselm.ui.ChatDraft, content: string|table[], embedded_context?: boolean): string|table[], louiselm.ui.ContextItem[]
 ---@field content fun(self: louiselm.ui.ChatDraft, text: string, command_name?: string, embedded_context?: boolean): string|table[], louiselm.ui.ContextItem[]
----@field clear_context fun(self: louiselm.ui.ChatDraft)
 ---@field snapshot fun(self: louiselm.ui.ChatDraft): louiselm.ui.ChatDraft
 ---@field consume fun(self: louiselm.ui.ChatDraft, submitted: louiselm.ui.ChatDraft)
 ---@field staged_context fun(self: louiselm.ui.ChatDraft): louiselm.ui.StagedContext
@@ -277,16 +276,6 @@ function Draft:content(text, command_name, embedded_context)
     final_text = text == "" and ("/" .. command_name) or ("/" .. command_name .. " " .. text)
   end
   return self:with_context(final_text, embedded_context)
-end
-
----Consume staged contexts only after an ordinary prompt or Handoff is accepted.
----Slash prompts leave them pending; queue cancellation is a separate transition.
----@param self louiselm.ui.ChatDraft
-function Draft:clear_context()
-  self.contexts = {}
-  self.context_prefix = ""
-  self.skill_catalog = nil
-  self.pending_skill = nil
 end
 
 ---Capture staged ownership without consuming it or copying immutable context entries.

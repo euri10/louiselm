@@ -867,7 +867,7 @@ T["only the queued submission with the bound staged Skill reaches the reader"] =
     end)
   end
   enqueue()
-  draft:clear_context()
+  draft:consume(draft:snapshot())
   enqueue()
   local function advance(previous)
     local count = #writes
