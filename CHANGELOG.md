@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.2](https://github.com/euri10/louiselm/compare/plugin-v0.4.1...plugin-v0.4.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **chat:** show an empty row above the Agent name ([018d3b2](https://github.com/euri10/louiselm/commit/018d3b230ee9bf5ff290260a5ce576ca9ce06b8a))
+* **docs:** name the current Claude command in the help example ([4309345](https://github.com/euri10/louiselm/commit/4309345d0e5db51749ed3cacdb19688095163ee2))
+* **phone:** keep tool labels from marking history as withheld ([077db35](https://github.com/euri10/louiselm/commit/077db3583a64ed012b95d25dfa371825442ef942))
+* **session:** say which Agent command is missing ([a753611](https://github.com/euri10/louiselm/commit/a7536119f43a2eef8020cd89e11bd58a656c2336))
+* **ui:** name the command beside the permission choices ([99c9647](https://github.com/euri10/louiselm/commit/99c9647bee6be599039711d454275d6e05b3d304))
+
 ## [0.4.1](https://github.com/euri10/louiselm/compare/plugin-v0.4.0...plugin-v0.4.1) (2026-12-28)
 
 
