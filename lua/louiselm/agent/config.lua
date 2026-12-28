@@ -106,18 +106,12 @@ local command_check_allowed_keys = {
 }
 
 ---@type table<"unknown_key"|"wrong_type"|"missing_required"|"validation_failed", louiselm.agent.ConfigErrorType>
-local provider_error_types = {
+local schema_error_types = {
   unknown_key = "unknown_key",
   wrong_type = "wrong_type",
   missing_required = "missing_required",
   validation_failed = "invalid_value",
 }
-
----@param value unknown
----@return string
-local function value_type(value)
-  return type(value)
-end
 
 ---@param path string
 ---@param key string
@@ -147,10 +141,9 @@ local function sorted_keys(value)
 end
 
 ---@param value table
----@param path string
 ---@return integer length
 ---@return boolean dense
-local function sequence_length(value, path)
+local function sequence_length(value)
   local length = 0
   while value[length + 1] ~= nil do
     length = length + 1
@@ -180,12 +173,29 @@ local function add_error(errors, path, error_type, message, expected, got)
   }
 end
 
+---@param errors louiselm.agent.ConfigError[]
+---@param path string
+---@param problems louiselm.schema.ValidationError[]
+---@param fallback string
+local function add_schema_errors(errors, path, problems, fallback)
+  for _, problem in ipairs(problems) do
+    add_error(
+      errors,
+      child_path(path, problem.path),
+      schema_error_types[problem.type],
+      problem.message or fallback,
+      problem.expected,
+      problem.got
+    )
+  end
+end
+
 ---@param value table
 ---@param path string
 ---@param errors louiselm.agent.ConfigError[]
 ---@return string[]? args
 local function copy_args(value, path, errors)
-  local length, dense = sequence_length(value, path)
+  local length, dense = sequence_length(value)
   if not dense then
     add_error(errors, path, "invalid_value", "must be a dense array of strings", "string[]", "table")
     return nil
@@ -199,9 +209,9 @@ local function copy_args(value, path, errors)
         errors,
         item_path(path, index),
         "wrong_type",
-        string.format("expected string, got %s", value_type(argument)),
+        string.format("expected string, got %s", type(argument)),
         "string",
-        value_type(argument)
+        type(argument)
       )
     else
       args[index] = argument
@@ -215,7 +225,7 @@ end
 ---@param errors louiselm.agent.ConfigError[]
 ---@return string[]? capabilities
 local function copy_capabilities(value, path, errors)
-  local length, dense = sequence_length(value, path)
+  local length, dense = sequence_length(value)
   if not dense then
     add_error(errors, path, "invalid_value", "must be a dense array of non-empty strings", "string[]", "table")
     return nil
@@ -229,9 +239,9 @@ local function copy_capabilities(value, path, errors)
         errors,
         item_path(path, index),
         "invalid_value",
-        string.format("expected non-empty string, got %s", value_type(capability)),
+        string.format("expected non-empty string, got %s", type(capability)),
         "string",
-        value_type(capability)
+        type(capability)
       )
     else
       capabilities[index] = capability
@@ -255,9 +265,9 @@ local function copy_env(value, path, errors)
         errors,
         child_path(path, key),
         "wrong_type",
-        string.format("expected string, got %s", value_type(variable)),
+        string.format("expected string, got %s", type(variable)),
         "string",
-        value_type(variable)
+        type(variable)
       )
     else
       env[key] = variable
@@ -289,9 +299,9 @@ local function parse_process_fields(value, path, errors)
       errors,
       child_path(path, "command"),
       "wrong_type",
-      "expected string, got " .. value_type(command),
+      "expected string, got " .. type(command),
       "string",
-      value_type(command)
+      type(command)
     )
   elseif command == "" then
     add_error(errors, child_path(path, "command"), "invalid_value", "command must be a non-empty string")
@@ -304,9 +314,9 @@ local function parse_process_fields(value, path, errors)
         errors,
         child_path(path, "args"),
         "wrong_type",
-        "expected table, got " .. value_type(value.args),
+        "expected table, got " .. type(value.args),
         "string[]",
-        value_type(value.args)
+        type(value.args)
       )
     else
       args = copy_args(value.args, child_path(path, "args"), errors) or {}
@@ -320,9 +330,9 @@ local function parse_process_fields(value, path, errors)
         errors,
         child_path(path, "env"),
         "wrong_type",
-        "expected table, got " .. value_type(value.env),
+        "expected table, got " .. type(value.env),
         "table<string, string>",
-        value_type(value.env)
+        type(value.env)
       )
     else
       env = copy_env(value.env, child_path(path, "env"), errors)
@@ -338,7 +348,7 @@ end
 ---@return louiselm.agent.CommandCheck? check
 local function parse_command_check(value, path, errors)
   if type(value) ~= "table" then
-    add_error(errors, path, "wrong_type", "expected table, got " .. value_type(value), "table", value_type(value))
+    add_error(errors, path, "wrong_type", "expected table, got " .. type(value), "table", type(value))
     return nil
   end
 
@@ -360,7 +370,7 @@ local function skill_policy(value, path, errors, default_policy)
     return default_policy
   end
   if type(value) ~= "table" then
-    add_error(errors, path, "wrong_type", "expected table, got " .. value_type(value), "table", value_type(value))
+    add_error(errors, path, "wrong_type", "expected table, got " .. type(value), "table", type(value))
     return default_policy
   end
 
@@ -393,14 +403,7 @@ function M.normalize(definitions, default_skills_policy)
     default_policy = "off"
   end
   if type(definitions) ~= "table" then
-    add_error(
-      errors,
-      "agents",
-      "wrong_type",
-      "expected table, got " .. value_type(definitions),
-      "table",
-      value_type(definitions)
-    )
+    add_error(errors, "agents", "wrong_type", "expected table, got " .. type(definitions), "table", type(definitions))
     return nil, errors
   end
 
@@ -411,14 +414,7 @@ function M.normalize(definitions, default_skills_policy)
     if type(name) ~= "string" or name == "" then
       add_error(errors, path, "invalid_value", "agent names must be non-empty strings")
     elseif type(definition) ~= "table" then
-      add_error(
-        errors,
-        path,
-        "wrong_type",
-        "expected table, got " .. value_type(definition),
-        "table",
-        value_type(definition)
-      )
+      add_error(errors, path, "wrong_type", "expected table, got " .. type(definition), "table", type(definition))
     else
       for _, key in ipairs(sorted_keys(definition)) do
         if type(key) ~= "string" or not allowed_keys[key] then
@@ -428,16 +424,12 @@ function M.normalize(definitions, default_skills_policy)
 
       local process = parse_process_fields(definition, path, errors)
       local provider, provider_errors = Provider.normalize(definition.provider)
-      for _, provider_error in ipairs(provider_errors) do
-        add_error(
-          errors,
-          child_path(path, provider_error.path),
-          provider_error_types[provider_error.type],
-          provider_error.message or "configure provider as a service name, exact option routes, or option prefixes",
-          provider_error.expected,
-          provider_error.got
-        )
-      end
+      add_schema_errors(
+        errors,
+        path,
+        provider_errors,
+        "configure provider as a service name, exact option routes, or option prefixes"
+      )
 
       local options
       if definition.options ~= nil then
@@ -446,9 +438,9 @@ function M.normalize(definitions, default_skills_policy)
             errors,
             child_path(path, "options"),
             "wrong_type",
-            "expected table, got " .. value_type(definition.options),
+            "expected table, got " .. type(definition.options),
             "table",
-            value_type(definition.options)
+            type(definition.options)
           )
         else
           options = copy_options(definition.options)
@@ -462,9 +454,9 @@ function M.normalize(definitions, default_skills_policy)
             errors,
             child_path(path, "capabilities"),
             "wrong_type",
-            "expected table, got " .. value_type(definition.capabilities),
+            "expected table, got " .. type(definition.capabilities),
             "string[]",
-            value_type(definition.capabilities)
+            type(definition.capabilities)
           )
         else
           capabilities = copy_capabilities(definition.capabilities, child_path(path, "capabilities"), errors)
@@ -477,16 +469,7 @@ function M.normalize(definitions, default_skills_policy)
           delegation_defaults = definition.delegation_defaults,
           comparison_prices = definition.comparison_prices,
         })
-        for _, problem in ipairs(problems) do
-          add_error(
-            errors,
-            child_path(path, problem.path),
-            provider_error_types[problem.type],
-            problem.message or "invalid delegation setting",
-            problem.expected,
-            problem.got
-          )
-        end
+        add_schema_errors(errors, path, problems, "invalid delegation setting")
         if #problems == 0 then
           defaults = definition.delegation_defaults and {}
           for phase, choices in pairs(definition.delegation_defaults or {}) do
@@ -502,16 +485,7 @@ function M.normalize(definitions, default_skills_policy)
       local reader
       if definition.reader ~= nil then
         local problems = Schema.validate(Reader.schema, { reader = definition.reader })
-        for _, problem in ipairs(problems) do
-          add_error(
-            errors,
-            child_path(path, problem.path),
-            provider_error_types[problem.type],
-            problem.message or "invalid reader setting",
-            problem.expected,
-            problem.got
-          )
-        end
+        add_schema_errors(errors, path, problems, "invalid reader setting")
         if #problems == 0 then
           reader = copy_options(definition.reader)
           reader.enabled = reader.enabled == true
@@ -529,16 +503,7 @@ function M.normalize(definitions, default_skills_policy)
       local mcp_servers
       if definition.mcp_servers ~= nil then
         local selection_errors = Schema.validate(MCP.selection_schema, { mcp_servers = definition.mcp_servers })
-        for _, selection_error in ipairs(selection_errors) do
-          add_error(
-            errors,
-            child_path(path, selection_error.path),
-            provider_error_types[selection_error.type],
-            selection_error.message or "must be a dense array of unique MCP server names",
-            selection_error.expected,
-            selection_error.got
-          )
-        end
+        add_schema_errors(errors, path, selection_errors, "must be a dense array of unique MCP server names")
         if #selection_errors == 0 then
           mcp_servers = {}
           for index, server_name in ipairs(definition.mcp_servers) do
@@ -549,14 +514,7 @@ function M.normalize(definitions, default_skills_policy)
 
       for _, key in ipairs({ "share_delegated_process", "terminal_output" }) do
         if definition[key] ~= nil and type(definition[key]) ~= "boolean" then
-          add_error(
-            errors,
-            child_path(path, key),
-            "wrong_type",
-            "must be a boolean",
-            "boolean",
-            value_type(definition[key])
-          )
+          add_error(errors, child_path(path, key), "wrong_type", "must be a boolean", "boolean", type(definition[key]))
         end
       end
 
@@ -564,36 +522,20 @@ function M.normalize(definitions, default_skills_policy)
       if definition.auto ~= nil then
         local auto_path = child_path(path, "auto")
         if type(definition.auto) ~= "table" then
-          add_error(errors, auto_path, "wrong_type", "expected table", "table", value_type(definition.auto))
+          add_error(errors, auto_path, "wrong_type", "expected table", "table", type(definition.auto))
         else
           auto = {}
           for _, key in ipairs(sorted_keys(definition.auto)) do
             local value = definition.auto[key]
             if key == "default" then
               if type(value) ~= "boolean" then
-                add_error(
-                  errors,
-                  child_path(auto_path, key),
-                  "wrong_type",
-                  "must be a boolean",
-                  "boolean",
-                  value_type(value)
-                )
+                add_error(errors, child_path(auto_path, key), "wrong_type", "must be a boolean", "boolean", type(value))
               else
                 auto.default = value
               end
             elseif key == "classifier" then
               local problems = Schema.validate(require("louiselm.agent.helper").schema, { classifier = value })
-              for _, problem in ipairs(problems) do
-                add_error(
-                  errors,
-                  child_path(auto_path, problem.path),
-                  provider_error_types[problem.type],
-                  problem.message or "invalid classifier setting",
-                  problem.expected,
-                  problem.got
-                )
-              end
+              add_schema_errors(errors, auto_path, problems, "invalid classifier setting")
               if #problems == 0 then
                 local owned = copy_options(value)
                 owned.route = copy_options(value.route)
@@ -603,16 +545,7 @@ function M.normalize(definitions, default_skills_policy)
               end
             elseif key == "rules" then
               local rule_errors = Schema.validate(Routing.rules_schema, { rules = value })
-              for _, rule_error in ipairs(rule_errors) do
-                add_error(
-                  errors,
-                  child_path(auto_path, rule_error.path),
-                  provider_error_types[rule_error.type],
-                  rule_error.message or "invalid routing rule",
-                  rule_error.expected,
-                  rule_error.got
-                )
-              end
+              add_schema_errors(errors, auto_path, rule_errors, "invalid routing rule")
               if #rule_errors == 0 then
                 auto.rules = {}
                 for workload, rule in pairs(value) do
@@ -647,9 +580,9 @@ function M.normalize(definitions, default_skills_policy)
             errors,
             child_path(path, "transcript_layout"),
             "wrong_type",
-            "expected string, got " .. value_type(transcript_layout),
+            "expected string, got " .. type(transcript_layout),
             "string",
-            value_type(transcript_layout)
+            type(transcript_layout)
           )
         elseif transcript_layout == "" then
           transcript_layout = nil
@@ -681,7 +614,7 @@ function M.normalize(definitions, default_skills_policy)
             "wrong_type",
             "must be an executable and arguments array or manual update instructions",
             "string[]|string",
-            value_type(definition.upgrade)
+            type(definition.upgrade)
           )
         else
           upgrade = copy_args(definition.upgrade, upgrade_path, errors)
