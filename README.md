@@ -27,7 +27,8 @@ real Neovim UI. No Agent or Provider is connected._
 ## Start here
 
 LouiseLM is tested on Linux. Native Windows is unsupported. Use WSL2 to
-run Neovim and your Agent on Windows. WSL2 and macOS chat are untested.
+run Neovim and your Agent on Windows. WSL2 is untested.
+On macOS the Lua tests pass, but chat with a real Agent is untested.
 Phone actions need Linux.
 
 Already configured? Open the in-editor Tutor:

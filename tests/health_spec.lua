@@ -94,7 +94,8 @@ T["check"]["disabled capabilities explain opt-ins without probing installed tool
     for _, setting in ipairs({
       "LouiseLM is tested on Linux.",
       "Use WSL2",
-      "WSL2 and macOS chat are untested.",
+      "On macOS the Lua tests pass, but real chat is untested.",
+      "WSL2 is untested.",
       "Phone actions need Linux.",
       "attention.enabled = true",
       "beads.enabled = true",

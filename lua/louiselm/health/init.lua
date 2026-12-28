@@ -9,7 +9,8 @@ local Skills = require("louiselm.skills")
 local Config = require("louiselm.config")
 
 local M = { WINDOWS_ERROR = "Native Windows is unsupported. Use WSL2 to run Neovim and your Agent." }
-local systems = "LouiseLM is tested on Linux. WSL2 and macOS chat are untested. Phone actions need Linux."
+local systems = "LouiseLM is tested on Linux. On macOS the Lua tests pass, but real chat is untested. "
+  .. "WSL2 is untested. Phone actions need Linux."
 local configuration ---@type louiselm.health.Configuration?
 
 ---@return table
