@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.4.1](https://github.com/euri10/louiselm/compare/plugin-v0.4.0...plugin-v0.4.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **attention:** show the Capture error and recovery steps in the inbox ([a723587](https://github.com/euri10/louiselm/commit/a723587893cecbca892bef33f8d1a53b687f9105))
+* **context:** preserve literal folder and file names in the picker ([07b84c0](https://github.com/euri10/louiselm/commit/07b84c0f5b1e523eb89779334081cb69e997c31a))
+* **permission:** cancel ambiguous options before policy or review ([d22a3d2](https://github.com/euri10/louiselm/commit/d22a3d2f2d133afc3684ed714d53d84fbf85fe32))
+* **permission:** compare edit targets in the Session workspace ([20cc25f](https://github.com/euri10/louiselm/commit/20cc25f8ea249d0ef972c8b6e8218b8b6d92b89a))
+* **permission:** compare resolved file and workspace paths ([23e3460](https://github.com/euri10/louiselm/commit/23e346008feb5750f74dca013230219b552cedd7))
+* **permission:** match command rules to the reviewed scope ([e30e9e9](https://github.com/euri10/louiselm/commit/e30e9e9ce768b27847f1658a683ce9298b9b5f90))
+* **permission:** require a complete single-file preview for edit review ([8d8bef3](https://github.com/euri10/louiselm/commit/8d8bef3f67eb3547e43fccd8798c596def4334d1))
+* **permissions:** explain unpreviewable edits and keep refusal available ([aa07bc6](https://github.com/euri10/louiselm/commit/aa07bc6cecf8e5b20dd77f29266f161e37533c1b))
+* **setup:** name Neovim 0.13 as the minimum and refuse older versions clearly ([d359b5a](https://github.com/euri10/louiselm/commit/d359b5ab487380ded2fc70a07cb3665258cb929a))
+* **ui:** keep Tutor and sibling workspace paths literal ([be77cb9](https://github.com/euri10/louiselm/commit/be77cb952e04be3681303201b5f13625cefb531d))
+* **ui:** open exact file names when reusing the overview split ([939a0f1](https://github.com/euri10/louiselm/commit/939a0f1170177f839d5907f69b033672bccbdf7a))
+* **ui:** show full commands before permission choices ([d76480a](https://github.com/euri10/louiselm/commit/d76480aefecd91f95bcfcb35cdbfc307c73ea0bf))
+* **usage:** preserve nested JSON in SQLite 3.55 reports ([3a6efb6](https://github.com/euri10/louiselm/commit/3a6efb6ea1aadf74ea507ddb2fc109574d0aa790))
+
 ## [0.4.0](https://github.com/euri10/louiselm/compare/plugin-v0.3.0...plugin-v0.4.0) (2026-12-28)
 
 
