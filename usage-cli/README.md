@@ -173,11 +173,8 @@ JSONL digests include parser and normalizer versioning. SQLite digests
 cover extracted facts. Neither verifies the original bytes. Use `show`
 to inspect indexed facts without exposing transcript content.
 
-**Withdrawal leaves the source rows intact.** When indexing a LouiseLM
-store, the CLI excludes turns and option events owned by withdrawn batches.
-An existing index can still show them until the next successful refresh of
-that store. Use `index --all` for the default store or repeat `index --source`
-for a custom path. No rebuild is needed.
+An older LouiseLM could import turns from other logs. A store that holds such
+turns is no longer indexed, and `index` reports it as a source error.
 
 ## Skill and scope
 

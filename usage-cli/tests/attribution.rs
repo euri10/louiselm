@@ -26,76 +26,45 @@ fn turns(fixture: &Fixture) -> String {
     format!("louiselm={}", path.display())
 }
 
-fn imports(fixture: &Fixture) -> (String, Connection) {
-    let source = turns(fixture);
-    let db = Connection::open(fixture.0.join("turns.sqlite3")).unwrap();
-    db.execute_batch(
-        "PRAGMA user_version=7;
-         CREATE TABLE import_batches(id TEXT PRIMARY KEY);
-         CREATE TABLE import_turns(turn_id TEXT PRIMARY KEY, batch_id TEXT);
-         CREATE TABLE import_options(event_id TEXT PRIMARY KEY, batch_id TEXT);
-         CREATE TABLE import_withdrawals(batch_id TEXT PRIMARY KEY);
-         INSERT INTO import_batches VALUES ('first'), ('second');
-         INSERT INTO import_turns VALUES ('durable-a','first');
-         INSERT INTO import_options VALUES ('changed-and-returned','second');",
-    )
-    .unwrap();
-    (source, db)
+#[test]
+fn stores_with_and_without_the_empty_import_tables_read_the_same() {
+    let counts = |version: &str| {
+        let fixture = Fixture::new();
+        let source = turns(&fixture);
+        Connection::open(fixture.0.join("turns.sqlite3"))
+            .unwrap()
+            .execute_batch(version)
+            .unwrap();
+        fixture.ok(&["index", "--source", &source]);
+        fixture.ok(&["stats", "turns"])["rows"].clone()
+    };
+    let older = counts("PRAGMA user_version=5;");
+    assert_eq!(older[0]["turns"], 2);
+    assert_eq!(counts("PRAGMA user_version=7;"), older);
+    let tables = "PRAGMA user_version=7;
+        CREATE TABLE import_batches(id TEXT PRIMARY KEY);
+        CREATE TABLE import_turns(turn_id TEXT PRIMARY KEY, batch_id TEXT);
+        CREATE TABLE import_options(event_id TEXT PRIMARY KEY, batch_id TEXT);
+        CREATE TABLE import_withdrawals(batch_id TEXT PRIMARY KEY);";
+    assert_eq!(counts(tables), older);
 }
 
 #[test]
-fn withdrawing_one_of_two_imports_removes_only_its_turn_on_refresh() {
-    let fixture = Fixture::new();
-    let (source, db) = imports(&fixture);
-    db.execute("INSERT INTO import_turns VALUES ('durable-b','second')", [])
-        .unwrap();
-    let index = ["index", "--source", &source];
-    let stats = ["stats", "turns"];
-    fixture.ok(&index);
-    assert_eq!(fixture.ok(&stats)["rows"][0]["turns"], 2);
-
-    db.execute("INSERT INTO import_withdrawals VALUES ('second')", [])
-        .unwrap();
-    fixture.ok(&index);
-    let active = fixture.ok(&stats);
-    assert_eq!(active["rows"][0]["turns"], 1);
-    assert_eq!(active["rows"][0]["reported_input_tokens"], 100);
-    assert_eq!(fixture.ok(&index)["unchanged_sources"], 1);
-
-    let fresh = Fixture::new();
-    fresh.ok(&index);
-    assert_eq!(fresh.ok(&stats)["rows"], active["rows"]);
-}
-
-#[test]
-fn withdrawing_an_option_keeps_the_unowned_turn_and_restores_its_fixed_cohort() {
-    let fixture = Fixture::new();
-    let (source, db) = imports(&fixture);
-    let index = ["index", "--source", &source];
-    let fixed = ["stats", "turns", "--cohort", "fixed"];
-    fixture.ok(&index);
-    assert_eq!(fixture.ok(&fixed)["rows"][0]["turns"], 1);
-    db.execute("INSERT INTO import_withdrawals VALUES ('second')", [])
-        .unwrap();
-    fixture.ok(&index);
-    assert_eq!(fixture.ok(&fixed)["rows"][0]["turns"], 2);
-}
-
-#[test]
-fn only_older_stores_can_omit_the_withdrawal_table() {
-    let fixture = Fixture::new();
-    let (source, db) = imports(&fixture);
-    db.execute_batch("DROP TABLE import_withdrawals; PRAGMA user_version=6;")
-        .unwrap();
-    let index = ["index", "--source", &source];
-    fixture.ok(&index);
-    assert_eq!(fixture.ok(&["stats", "turns"])["rows"][0]["turns"], 2);
-
-    db.execute_batch("PRAGMA user_version=7;").unwrap();
-    let result = fixture.run(&index);
-    assert_eq!(result.status.code(), Some(4));
-    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(report["diagnostics"][0]["code"], "storage_error");
+fn a_store_with_imported_history_is_refused_instead_of_counted() {
+    for imported in [
+        "UPDATE turns SET id='import:sha256:aa:bb' WHERE id='durable-a'",
+        "UPDATE option_events SET id='import-option:sha256:aa:bb'",
+    ] {
+        let fixture = Fixture::new();
+        let source = turns(&fixture);
+        let db = Connection::open(fixture.0.join("turns.sqlite3")).unwrap();
+        assert_eq!(db.execute(imported, []).unwrap(), 1);
+        let result = fixture.run(&["index", "--source", &source]);
+        assert_eq!(result.status.code(), Some(4));
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["diagnostics"][0]["code"], "storage_error");
+        assert_eq!(fixture.ok(&["stats", "turns"])["rows"], json!([]));
+    }
 }
 
 #[test]
