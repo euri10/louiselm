@@ -53,17 +53,22 @@ local function normalize_path(path)
   return nvim.fs.normalize(nvim.fn.fnamemodify(path, ":p"))
 end
 
+---Read the original text. A new file has empty content for an insertion.
 ---@param path string
 ---@return string? content
 ---@return string? error_message
+---@return boolean? missing True only if the file did not exist.
 function M.read(path)
   local normalized, path_error = normalize_path(path)
   if normalized == nil then
     return nil, path_error
   end
-  local stat = nvim.uv.fs_stat(normalized)
+  local stat, _, code = nvim.uv.fs_stat(normalized)
   if stat == nil then
-    return ""
+    if code == "ENOENT" then
+      return "", nil, true
+    end
+    return nil, "could not inspect diff file"
   end
   if stat.type ~= "file" then
     return nil, "diff path is not a regular file"
@@ -80,9 +85,11 @@ function M.read(path)
   return content
 end
 
+---@param original string
 ---@param value string
 ---@return string? proposed
 ---@return string? error_message
+---@return boolean? mismatch Whether the patch requires different original text.
 local function apply_unified_diff(original, value)
   local old_lines, old_trailing = split_lines(original)
   local patch_lines = split_lines(value)
@@ -104,7 +111,7 @@ local function apply_unified_diff(original, value)
         old_start = 1
       end
       if old_start < old_cursor or old_start > #old_lines + 1 then
-        return nil, "diff hunk starts outside the original file"
+        return nil, "diff hunk starts outside the original file", true
       end
       while old_cursor < old_start do
         result[#result + 1] = old_lines[old_cursor]
@@ -120,7 +127,7 @@ local function apply_unified_diff(original, value)
         local text = patch_line:sub(2)
         if prefix == " " then
           if old_lines[old_cursor] ~= text then
-            return nil, "diff context does not match the original file"
+            return nil, "diff context does not match the original file", true
           end
           result[#result + 1] = text
           old_cursor = old_cursor + 1
@@ -128,7 +135,7 @@ local function apply_unified_diff(original, value)
           produced_new = produced_new + 1
         elseif prefix == "-" then
           if old_lines[old_cursor] ~= text then
-            return nil, "diff deletion does not match the original file"
+            return nil, "diff deletion does not match the original file", true
           end
           old_cursor = old_cursor + 1
           consumed_old = consumed_old + 1
@@ -188,10 +195,11 @@ end
 ---@param replacement louiselm.ui.DiffReplacement Exact-text replacement.
 ---@return string? proposed Content with the replacement applied.
 ---@return string? error_message Set when the old text is absent.
+---@return boolean? mismatch Whether the original lacks the expected text.
 local function apply_replacement(original, replacement)
   local start = original:find(replacement.old, 1, true)
   if start == nil then
-    return nil, "diff edit replacement text is not in the file"
+    return nil, "diff edit replacement text is not in the file", true
   end
   local parts = {}
   local position = 1
@@ -247,30 +255,32 @@ function M.normalize(edit)
   return { path = path, diff = diff, content = content, replacement = replacement }
 end
 
+---@alias louiselm.ui.DiffConflict "missing"|"mismatch"|"unreadable"
+
 ---Build a file preview from an ACP edit payload without changing the file.
 ---@param edit louiselm.ui.DiffEdit Agent file-edit payload.
 ---@return louiselm.ui.DiffPreview? preview Preview, or nil on invalid input or filesystem error.
 ---@return string? error_message Validation or filesystem error.
+---@return louiselm.ui.DiffConflict? conflict Why the original text could not match.
 function M.preview(edit)
   local normalized, normalize_error = M.normalize(edit)
   if normalized == nil then
     return nil, normalize_error
   end
-  local original, read_error = M.read(normalized.path)
+  local original, read_error, missing = M.read(normalized.path)
   if original == nil then
-    return nil, read_error
+    return nil, read_error, "unreadable"
   end
   local proposed = normalized.content
-  if proposed == nil and normalized.replacement ~= nil then
-    local replaced, replace_error = apply_replacement(original, normalized.replacement)
-    if replaced == nil then
-      return nil, replace_error
+  if proposed == nil then
+    local err, mismatch
+    if normalized.replacement ~= nil then
+      proposed, err, mismatch = apply_replacement(original, normalized.replacement)
+    else
+      proposed, err, mismatch = apply_unified_diff(original, normalized.diff)
     end
-    proposed = replaced
-  elseif proposed == nil then
-    proposed, read_error = apply_unified_diff(original, normalized.diff)
     if proposed == nil then
-      return nil, read_error
+      return nil, err, mismatch and (missing and "missing" or "mismatch") or nil
     end
   end
   return {

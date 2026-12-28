@@ -252,9 +252,13 @@ Session creation/loading options when an operation needs no supplied servers.
   Inline uses the same permission review as chat; `:LouiselmCancel` from its
   source buffer or permission review cancels that inline turn.
 - **Control side effects.** Permission requests require a human decision by
-  default. Review proposed file edits in a diff from the Agent's whole-file
-  content or exact text replacement. Replacement previews preserve the rest
-  of the file and refuse review when the old text does not match.
+  default. Review a patch, a whole file or an exact text replacement in a diff.
+  Replacement previews preserve the rest of the file. If an edit needs text
+  that is missing or different, or LouiseLM cannot read the file, the
+  permission view explains why it cannot show a preview. You cannot approve
+  that request. Press `d`, `q` or `Esc` to reject it once. If the Agent offers
+  no clear one-time rejection, those keys cancel the request. Ask the Agent to
+  read the file again before proposing a new edit.
   Remembered decisions stay scoped to the Agent command and workspace, and
   `:LouiselmCancel` stops only the current turn.
 - **Inspect the work.** Inspect raw tool payloads and Beads issues, browse

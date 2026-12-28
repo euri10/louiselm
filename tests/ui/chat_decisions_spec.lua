@@ -177,6 +177,136 @@ T["a reason without usable permission choices is cancelled without requiring att
   MiniTest.expect.equality(responses, { { id = "invalid", result = { outcome = { outcome = "cancelled" } } } })
 end
 
+T["a missing edit target waits for rejection and never offers approval"] = function()
+  local owner, session, show, request, responses, errors = harness()
+  local first = session("missing-target")
+  show(first)
+  local path = nvim.fn.tempname()
+  -- Same deletion as louiselm.dev.mock_agent in permission mode (louiselm-npmds).
+  request(first, "edit", nil, {
+    operation = { kind = "file_edit", path = path },
+    toolCall = { rawInput = { path = path, diff = "--- a/mock.txt\n+++ b/mock.txt\n@@ -1 +1 @@\n-old\n+new\n" } },
+  })
+  MiniTest.expect.equality(errors, {})
+  MiniTest.expect.equality(owner:active_session(), first)
+  local lines = table.concat(nvim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+  assert(lines:find("Cannot preview this edit", 1, true) and lines:find("file is missing", 1, true), lines)
+  assert(lines:find("reject", 1, true) and not lines:find(path, 1, true))
+  assert(not lines:find("mock.txt", 1, true) and not lines:find("+new", 1, true))
+  -- A lone <Nop> leaves feedkeys waiting for the next command.
+  nvim.api.nvim_feedkeys("a0", "mx!", false)
+  MiniTest.expect.equality(responses, {})
+  nvim.api.nvim_feedkeys("d", "mx!", false)
+  MiniTest.expect.equality(
+    responses,
+    { { id = "edit", result = { outcome = { outcome = "selected", optionId = "deny" } } } }
+  )
+  MiniTest.expect.equality(owner:is_active(), false)
+  MiniTest.expect.equality(nvim.uv.fs_stat(path), nil)
+end
+
+T["mismatched patches and exact replacements expose no file or tool text"] = function()
+  local _, session, show, request, responses, errors = harness()
+  local first = session("changed-target")
+  show(first)
+  local path = nvim.fn.tempname()
+  assert(nvim.fn.writefile({ "private disk text" }, path) == 0)
+  MiniTest.finally(function()
+    nvim.fn.delete(path)
+  end)
+  for index, tool in ipairs({
+    { rawInput = { diff = "@@ -1 +1 @@\n-private old\n+private new\n" } },
+    { rawInput = { diff = "@@ -1 +1 @@\n private context\n" } },
+    { rawInput = { diff = "@@ -5 +5 @@\n-private old\n+private new\n" } },
+    { rawInput = { old_string = "private old", new_string = "private new" } },
+    {
+      rawInput = { path = path },
+      content = { { type = "diff", path = path, oldText = "private old", newText = "private new" } },
+    },
+    { path = path, content = { { type = "diff", path = path, oldText = "private old", newText = "private new" } } },
+  }) do
+    request(first, index, {
+      { optionId = "allow", kind = "allow_once", name = "Reject" },
+      { optionId = "remember", kind = "reject_always" },
+    }, { operation = { kind = "file_edit", path = path }, toolCall = tool })
+    MiniTest.expect.equality(errors, {})
+    local lines = table.concat(nvim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+    assert(lines:find("does not match", 1, true) and lines:find("cancel", 1, true), lines)
+    assert(not lines:find("private", 1, true) and not lines:find(path, 1, true))
+    MiniTest.expect.equality(#responses, index - 1)
+    key(nvim.api.nvim_get_current_buf(), "<Esc>")()
+    MiniTest.expect.equality(responses[index], { id = index, result = { outcome = { outcome = "cancelled" } } })
+  end
+  MiniTest.expect.equality(nvim.fn.readfile(path), { "private disk text" })
+end
+
+T["an unreadable edit target gives a safe reason without an approval"] = function()
+  local _, session, show, request, responses, errors = harness()
+  local first = session("unreadable")
+  show(first)
+  local path = nvim.fn.tempname()
+  assert(nvim.fn.mkdir(path) == 1)
+  MiniTest.finally(function()
+    nvim.fn.delete(path, "d")
+  end)
+  request(first, "edit", nil, {
+    operation = { kind = "file_edit", path = path },
+    toolCall = { rawInput = { content = "private text" } },
+  })
+  MiniTest.expect.equality(errors, {})
+  local lines = table.concat(nvim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+  assert(lines:find("cannot be read", 1, true), lines)
+  assert(not lines:find("private", 1, true) and not lines:find(path, 1, true))
+  key(nvim.api.nvim_get_current_buf(), "q")()
+  MiniTest.expect.equality(
+    responses,
+    { { id = "edit", result = { outcome = { outcome = "selected", optionId = "deny" } } } }
+  )
+end
+
+T["a refusal sharing an option ID with approval cancels the unreviewable request"] = function()
+  local _, session, show, request, responses = harness()
+  local first = session("ambiguous")
+  show(first)
+  request(first, "edit", {
+    { optionId = "shared", kind = "allow_always" },
+    { optionId = "shared", kind = "reject_once" },
+  }, {
+    operation = { kind = "file_edit", path = nvim.fn.tempname() },
+    toolCall = { rawInput = { old_text = "absent", new_text = "replacement" } },
+  })
+  key(nvim.api.nvim_get_current_buf(), "q")()
+  MiniTest.expect.equality(responses, { { id = "edit", result = { outcome = { outcome = "cancelled" } } } })
+end
+
+T["an explained edit mismatch follows its Session and retires its keys on cancellation"] = function()
+  local owner, session, show, request, responses, errors = harness()
+  local first, second = session("explained"), session("other")
+  show(first)
+  local data = explained_permission()
+  data.operation = { kind = "file_edit", path = nvim.fn.tempname() }
+  data.toolCall.rawInput = { old_text = "absent", new_text = "replacement" }
+  request(first, "edit", nil, data)
+  key(nvim.api.nvim_get_current_buf(), "q")()
+  MiniTest.expect.equality(errors, {})
+  local buffer = nvim.api.nvim_get_current_buf()
+  local stale = key(buffer, "q")
+  show(second)
+  stale()
+  show(first)
+  MiniTest.expect.equality(nvim.api.nvim_get_current_buf(), buffer)
+  stale()
+  owner:cancel(first, { "edit" })
+  request(first, "next")
+  stale()
+  MiniTest.expect.equality(responses, {})
+  choose(1)
+  MiniTest.expect.equality(
+    responses,
+    { { id = "next", result = { outcome = { outcome = "selected", optionId = "deny" } } } }
+  )
+end
+
 T["interaction and Diff response failures are reported once by their decision owner"] = function()
   for _, kind in ipairs({ "interaction", "diff" }) do
     local owner, session, show, _, _, errors = harness()

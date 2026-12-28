@@ -49,6 +49,18 @@ T["apply"]["applies a single-file unified diff"] = function()
   nvim.fn.delete(path)
 end
 
+T["apply"]["only a missing file can start a new-file diff from empty text"] = function()
+  local parent = temp_file({ "not a directory" })
+  MiniTest.finally(function()
+    nvim.fn.delete(parent)
+  end)
+  local patch = "@@ -0,0 +1 @@\n+created\n"
+  local preview = assert(Apply.preview({ path = nvim.fn.tempname(), diff = patch }))
+  MiniTest.expect.equality(preview.proposed, "created\n")
+  local invalid, err = Apply.preview({ path = nvim.fs.joinpath(parent, "child"), diff = patch })
+  MiniTest.expect.equality({ invalid, err }, { nil, "could not inspect diff file" })
+end
+
 T["apply"]["previews an exact-text replacement and reports a missing one"] = function()
   local path = temp_file({ "one", "two" })
   local preview = assert(Apply.preview({ path = path, replacement = { old = "two", new = "three" } }))

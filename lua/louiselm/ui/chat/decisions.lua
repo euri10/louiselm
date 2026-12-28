@@ -334,6 +334,67 @@ local function prompt_permission(self, decision, prompt, respond)
   end)
 end
 
+-- An unseen edit may only be rejected once. A duplicate ID can name a different
+-- lifetime or even an approval when the Session reads the answer back.
+local function reject_once(data)
+  local deny = Gates.remembered_response(data, "deny")
+  if deny == nil then
+    return nil
+  end
+  local matches = 0
+  for _, option in ipairs(data.options) do
+    if permission_option(option) == deny.outcome.optionId then
+      matches = matches + 1
+    end
+  end
+  return matches == 1 and deny or nil
+end
+
+---@param self louiselm.ui.Decisions
+---@param decision louiselm.ui.ChatDecision
+---@param respond fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string?
+---@return boolean opened
+---@return string? error_message
+local function open_edit(self, decision, respond)
+  local function can_show()
+    return is_visible(self, decision)
+  end
+  local label = session_label(decision.session)
+  local diff = Diff.new(can_show)
+  decision.ui = diff
+  local opened, err, conflict = diff:open(decision.data, respond, label)
+  if conflict == nil then
+    return opened, err
+  end
+  diff:dispose()
+
+  local prompt = DecisionPrompt.new(can_show)
+  decision.ui = prompt
+  local deny = reject_once(decision.data)
+  local reasons = {
+    missing = "The target file is missing.",
+    mismatch = "The edit does not match the current file.",
+    unreadable = "The target file cannot be read.",
+  }
+  opened, err = prompt:inspect(
+    {
+      "Cannot preview this edit. " .. reasons[conflict],
+      "Check the file and ask the Agent for a new edit.",
+      "",
+      deny and "Press d, q or Esc to reject this edit once." or "Press d, q or Esc to cancel this request.",
+    },
+    label .. " · Edit permission",
+    function()
+      respond(deny or cancellation(decision))
+    end
+  )
+  if opened and prompt.buffer ~= nil then
+    nvim.keymap.set("n", "d", "q", { buffer = prompt.buffer, remap = true, nowait = true })
+    nvim.keymap.set("n", "a", "<Nop>", { buffer = prompt.buffer, nowait = true })
+  end
+  return opened, err
+end
+
 ---@param self louiselm.ui.Decisions
 ---@param decision louiselm.ui.ChatDecision
 ---@return boolean opened
@@ -372,11 +433,7 @@ local function open_decision(self, decision)
     )
   end
   if decision.interaction == nil and type(data.operation) == "table" and data.operation.kind == "file_edit" then
-    local diff = Diff.new(function()
-      return is_visible(self, decision)
-    end)
-    decision.ui = diff
-    return diff:open(data, respond, session_label(decision.session))
+    return open_edit(self, decision, respond)
   end
   local prompt = DecisionPrompt.new(function()
     return is_visible(self, decision)

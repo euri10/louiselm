@@ -15,7 +15,7 @@ local DecisionPrompt = require("louiselm.ui.decision_prompt")
 ---@field package can_show? fun(): boolean Whether the requesting Session currently owns the host.
 ---@field disposed boolean Whether this controller has been disposed.
 ---@field session_label? string Single-line requesting Session identity, when hosted by Chat.
----@field open fun(self: louiselm.ui.Diff, request: table, respond: (fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string?), session_label?: string): boolean, string? Open a permission request.
+---@field open fun(self: louiselm.ui.Diff, request: table, respond: (fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string?), session_label?: string): boolean, string?, louiselm.ui.DiffConflict? Open a permission request.
 ---@field accept fun(self: louiselm.ui.Diff): boolean, string? Allow the displayed edit.
 ---@field reject fun(self: louiselm.ui.Diff): boolean, string? Reject the displayed edit.
 ---@field close fun(self: louiselm.ui.Diff): boolean Close the displayed diff.
@@ -69,6 +69,10 @@ local function request_edit(request)
     diff = raw_input.diff or operation.diff,
     content = raw_input.content,
   }
+  -- ACP content entries on the tool are not whole-file replacement text.
+  if raw_input == tool_call and type(edit.content) == "table" then
+    edit.content = nil
+  end
   local old_text = raw_input.old_text
   if old_text == nil then
     old_text = raw_input.oldText
@@ -307,6 +311,7 @@ end
 ---@param session_label? string Single-line requesting Session identity, when hosted by Chat.
 ---@return boolean opened
 ---@return string? error_message Validation or filesystem error.
+---@return louiselm.ui.DiffConflict? conflict Why the original text could not match.
 function Diff:open(request, response, session_label)
   if self.disposed then
     return false, "diff UI is disposed"
@@ -321,9 +326,9 @@ function Diff:open(request, response, session_label)
   if edit == nil then
     return false, edit_error
   end
-  local preview, preview_error = Apply.preview(edit)
+  local preview, preview_error, conflict = Apply.preview(edit)
   if preview == nil then
-    return false, preview_error
+    return false, preview_error, conflict
   end
   self.request = request
   self.preview = preview
