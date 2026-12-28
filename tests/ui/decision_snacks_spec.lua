@@ -166,6 +166,8 @@ T["command review"]["shows every argument before choices"] = function(snacks, co
       local picker = Snacks.picker.get()[1]
       assert(picker.resolved_layout.layout.width == 46)
       assert(picker:items()[1].text:find("No", 1, true))
+      assert(vim.startswith(picker.title, '[mock test] · Permission: ["example","'))
+      assert(vim.api.nvim_strwidth(picker.title) <= 76)
     ]])
   else
     MiniTest.expect.equality(child.api.nvim_get_current_line(), "No")

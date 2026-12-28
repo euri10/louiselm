@@ -5767,7 +5767,10 @@ T["chat"]["sends the exact permission option chosen in the owned selector"] = fu
   picker.choose(2)
   rawset(nvim, "schedule", original_schedule)
 
-  MiniTest.expect.equality(picker.prompt, "[claude session-1] · Permission")
+  MiniTest.expect.equality(
+    picker.prompt,
+    "[claude session-1] · Permission: git add nvim/.config/nvim/nvim-pack-lock.j…"
+  )
   MiniTest.expect.equality(picker.labels, { "Deny", "Allow Once", "Always Allow", "View request details" })
   MiniTest.expect.equality(response, { outcome = { outcome = "selected", optionId = "allow" } })
   chat:dispose()
@@ -5881,6 +5884,53 @@ T["chat"]["Sessions can reuse a permission request ID without sharing a decision
   MiniTest.expect.equality(replies[2], { "first", { outcome = "cancelled" } })
 end
 
+for name, case in pairs({
+  ["a command"] = {
+    tool = { title = "Run the tests", rawInput = { command = "npm test -- checkout" } },
+    title = "Permission: npm test -- checkout",
+  },
+  ["separate arguments"] = {
+    operation = { kind = "command", command = { "rm", "my file" } },
+    title = 'Permission: ["rm","my file"]',
+  },
+  ["a script on several lines"] = {
+    tool = { rawInput = { command = "cd shop\nnpm test" } },
+    title = "Permission: cd shop npm test",
+  },
+  ["wide characters"] = {
+    tool = { rawInput = { command = string.rep("中", 300) } },
+    title = "Permission: " .. string.rep("中", 21) .. "…",
+  },
+  ["only a title"] = { tool = { title = "Open the browser" }, title = "Permission: Open the browser" },
+  ["nothing to name"] = { title = "Permission" },
+}) do
+  T["chat"]["permission choices after a review name " .. name] = function()
+    local first = fake_session("session-1", "claude")
+    local chat = assert(Chat.new(fake_api()))
+    assert(chat:attach(first))
+    MiniTest.finally(function()
+      chat:dispose()
+    end)
+    first:emit({
+      type = "permission_requested",
+      session_id = "session-1",
+      data = {
+        operation = case.operation or { kind = "unknown" },
+        toolCall = case.tool,
+        options = { { optionId = "once", name = "Allow once", kind = "allow_once" } },
+        -- A reason always opens the review window first.
+        _meta = { jetbrains = { air = { version = 1, permission = { version = 1, description = "Why" } } } },
+      },
+      respond = function()
+        return true
+      end,
+    })
+    settle_decision_focus()
+    decision_view().cancel()
+    MiniTest.expect.equality(decision_view().prompt, "[claude session-1] · " .. case.title)
+  end
+end
+
 T["chat"]["shows OpenCode permission context and scrollable details without changing the gate"] = function()
   local first = fake_session("session-1", "opencode")
   local chat = assert(Chat.new(fake_api()))
@@ -5912,7 +5962,7 @@ T["chat"]["shows OpenCode permission context and scrollable details without chan
   MiniTest.expect.equality(nvim.tbl_contains(review.labels, nvim.json.encode({ data.toolCall.rawInput.command })), true)
   review.cancel()
   local picker = decision_view()
-  MiniTest.expect.equality(picker.prompt, "[opencode session-1] · Permission")
+  MiniTest.expect.equality(nvim.startswith(picker.prompt, "[opencode session-1] · Permission: "), true)
   MiniTest.expect.equality(picker.labels[1], "Reject")
   MiniTest.expect.equality(picker.labels[4], "View request details")
   picker.choose(4)

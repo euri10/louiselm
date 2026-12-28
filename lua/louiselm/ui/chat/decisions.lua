@@ -136,6 +136,40 @@ local function needs_review(session, data)
   return command and not DecisionPrompt.fits_select_title(session_label(session) .. " · " .. title)
 end
 
+-- Snacks' select window is at least 80 columns wide by default. A longer title
+-- would lose its start, which names the requester.
+local CHOICES_TITLE_WIDTH = 76
+
+---Name the reviewed request again beside its choices.
+---@param session louiselm.session.Session
+---@param data table ACP permission request, already shown in full.
+---@return string title One line; "…" marks a cut.
+local function reviewed_title(session, data)
+  local title = session_label(session) .. " · Permission"
+  local argv = Display.argv(data)
+  local subject = Display.command(data)
+  if subject == nil then
+    subject = field(data.toolCall or data.tool_call, "title")
+  elseif #argv == 1 then
+    -- Quoting only matters between arguments.
+    subject = argv[1]
+  end
+  if subject == nil then
+    return title
+  end
+  title = title .. ": "
+  subject = subject:gsub("%c", " ")
+  -- A long Session name must not push the command out again.
+  local room = math.max(20, CHOICES_TITLE_WIDTH - nvim.api.nvim_strwidth(title))
+  if nvim.api.nvim_strwidth(subject) > room then
+    repeat
+      subject = nvim.fn.strcharpart(subject, 0, math.min(room, nvim.fn.strchars(subject)) - 1)
+    until nvim.api.nvim_strwidth(subject) < room
+    subject = subject .. "…"
+  end
+  return title .. subject
+end
+
 ---@param session louiselm.session.Session
 ---@param data table ACP permission request.
 ---@return string[] lines Display-only explanation and tool details.
@@ -313,9 +347,10 @@ local function prompt_permission(self, decision, prompt, respond)
   if type(tool_call) == "table" or decision.reviewed then
     options[#options + 1] = details
   end
-  local title = decision.reviewed and "Permission" or permission_prompt(data)
+  local title = decision.reviewed and reviewed_title(decision.session, data)
+    or session_label(decision.session) .. " · " .. permission_prompt(data)
   return prompt:select(options, {
-    prompt = session_label(decision.session) .. " · " .. title,
+    prompt = title,
     format_item = function(option)
       if option == details then
         return "View request details"
