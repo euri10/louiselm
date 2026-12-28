@@ -96,9 +96,16 @@ if you want to use a phone.
 
 ## Use it in your own Neovim
 
-When you like it, copy the `vim.pack.add` and `setup` parts of
-`quickstart.lua` into your own configuration. With another plugin manager,
-add `https://github.com/euri10/louiselm.git` there and keep only `setup`.
+Open your usual `init.lua`. Choose one way to load LouiseLM.
+
+- **With `vim.pack`**, copy the whole `quickstart.lua` into `init.lua`.
+- **With another plugin manager**, add `https://github.com/euri10/louiselm.git`
+  there. After the plugin loads, run just the block from
+  `assert(require("louiselm").setup({` through the closing `}))`.
+
+If you already call `setup`, add the Agent to your existing `agents` table
+instead of calling `setup` twice. Restart Neovim as usual, without the trial
+settings. Run `:checkhealth louiselm` and `:LouiselmChat`.
 
 You need nothing else for chat. [Optional tools](optional-tools.md) add a task
 list, skills, and search in old Sessions.
@@ -127,9 +134,7 @@ as `quickstart.lua` in that new folder. Use the same
 [launch command](#quick-start-codex) above.
 
 ```lua
-local nvim = vim
-
-nvim.pack.add({
+vim.pack.add({
   {
     src = "https://github.com/euri10/louiselm.git",
     name = "louiselm.nvim",
@@ -143,13 +148,16 @@ assert(require("louiselm").setup({
 
 If the plugin download itself is blocked, put a local copy in a Neovim package
 directory or load it with your plugin manager. Use the same `setup` call
-and omit `nvim.pack.add`.
+and omit `vim.pack.add`.
 
 ## Choosing another Agent
 
-Install the Agent and set up its login before starting Neovim. In either
-quickstart, replace the **whole `agents = { ... },` field** inside `setup`
-with one example below. Keep secrets out of the file. Restart Neovim, run
+Install the Agent and set up its login before starting Neovim. To switch
+Agents, replace the **whole `agents = { ... },` field** inside `setup` with
+one example below. To keep Codex too, add only the named entry inside
+your existing `agents` table. If it is already there as a comment, remove
+the `--` from its code lines.
+Keep secrets out of the file. Restart Neovim, run
 `:checkhealth louiselm`, then choose the Agent with `:LouiselmSessionNew`.
 
 ### Claude Agent ACP: API key path
@@ -173,20 +181,26 @@ agents = {
 
 ### DeepSeek through `acp-llm-adapter`
 
-DeepSeek, GLM and Groq offer an API, not an ACP Agent. `acp-llm-adapter` is our
-small program that turns such an API into an Agent. It reads and edits files
-and runs commands behind permission prompts. For GLM or Groq, change
-`deepseek` in the command below to `glm` or `groq` and use that Provider's key.
-
-The Lua profile passes `DEEPSEEK_API_KEY` to the adapter as `LLM_API_KEY`.
-Set it before startup. If it is missing or empty, setup stops and names it.
-See the [adapter setup guide](https://github.com/euri10/acp-llm-adapter#editor-setup)
-for requirements.
+One adapter connects LouiseLM to DeepSeek, GLM or Groq. It can read and
+edit files and run commands, subject to your permission settings.
+Install it once with Cargo (Rust 1.95 or newer) or use the
+[Linux x86-64 binary](https://github.com/euri10/acp-llm-adapter#install).
 
 ```sh
 cargo install --locked acp-llm-adapter
-export DEEPSEEK_API_KEY=your-key
+acp-llm-adapter --version
 ```
+
+Pick **one** example. Set its key in the terminal before starting Neovim.
+For DeepSeek, use `export DEEPSEEK_API_KEY=your-key`.
+The Lua block passes that key to the adapter as `LLM_API_KEY`. A missing
+or blank key stops setup and names the variable to set.
+
+The value after `--backend` picks the Provider's default address and Model.
+Leave `LLM_BASE_URL` and `LLM_MODEL` unset for these examples. They override
+those defaults, including where the adapter sends your key.
+
+**DeepSeek** uses `DEEPSEEK_API_KEY`.
 
 ```lua
 agents = {
@@ -195,7 +209,37 @@ agents = {
     command = "acp-llm-adapter",
     args = { "serve", "--backend", "deepseek" },
     env = {
-      LLM_API_KEY = assert(vim.env.DEEPSEEK_API_KEY ~= "" and vim.env.DEEPSEEK_API_KEY, "Set DEEPSEEK_API_KEY first"),
+      LLM_API_KEY = assert(vim.trim(vim.env.DEEPSEEK_API_KEY or ""):match(".+"), "Set DEEPSEEK_API_KEY first"),
+    },
+  },
+},
+```
+
+**GLM from Z.ai** uses `GLM_API_KEY`.
+
+```lua
+agents = {
+  glm = {
+    provider = "Z.ai",
+    command = "acp-llm-adapter",
+    args = { "serve", "--backend", "glm" },
+    env = {
+      LLM_API_KEY = assert(vim.trim(vim.env.GLM_API_KEY or ""):match(".+"), "Set GLM_API_KEY first"),
+    },
+  },
+},
+```
+
+**Groq** uses `GROQ_API_KEY`.
+
+```lua
+agents = {
+  groq = {
+    provider = "Groq",
+    command = "acp-llm-adapter",
+    args = { "serve", "--backend", "groq" },
+    env = {
+      LLM_API_KEY = assert(vim.trim(vim.env.GROQ_API_KEY or ""):match(".+"), "Set GROQ_API_KEY first"),
     },
   },
 },
@@ -227,17 +271,18 @@ LouiseLM cannot complete terminal authentication for you.
 
 Get the ACP server from the [ACP registry](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json).
 The `agy` terminal application is separate. Use the executable and arguments
-for your platform. On Linux, keep both files together and pass the empty
-`--uid=` argument. This example uses 1.1.1 for Linux x86-64.
-It takes about 2 GB on disk.
+for your platform. The example below is for **Linux x86-64** only.
+It needs `curl`, `unzip` and about 2 GB on disk. Keep both files together
+and pass the empty `--uid=` argument. If the 1.1.1 folder already exists,
+the download stops. Check the existing files before continuing.
 
 ```sh
-curl -fL https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-agy_acp_server_1.1.1-linux-x86_64.zip \
-  -o antigravity-acp.zip
-mkdir -p ~/.local/share/antigravity-acp/1.1.1
-unzip -n antigravity-acp.zip -d ~/.local/share/antigravity-acp/1.1.1
-chmod u+x ~/.local/share/antigravity-acp/1.1.1/agy_acp_server.par \
-  ~/.local/share/antigravity-acp/1.1.1/localharness_external
+agy="$HOME/.local/share/antigravity-acp"
+mkdir -p "$agy" && mkdir "$agy/1.1.1" &&
+  curl -fL https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-agy_acp_server_1.1.1-linux-x86_64.zip \
+    -o "$agy/1.1.1/server.zip" &&
+  unzip -n "$agy/1.1.1/server.zip" -d "$agy/1.1.1" &&
+  chmod u+x "$agy/1.1.1/agy_acp_server.par" "$agy/1.1.1/localharness_external"
 ```
 
 ```lua

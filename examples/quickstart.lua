@@ -1,7 +1,5 @@
 ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
-local nvim = vim
-
-nvim.pack.add({
+vim.pack.add({
   {
     src = "https://github.com/euri10/louiselm.git",
     name = "louiselm.nvim",
@@ -22,7 +20,7 @@ assert(require("louiselm").setup({
     -- claude = { command = "claude-agent-acp", provider = "Anthropic" },
 
     -- Optional DeepSeek profile.
-    -- Install with: cargo install acp-llm-adapter
+    -- Install with: cargo install --locked acp-llm-adapter
     -- Authenticate before launching Neovim:
     --   export DEEPSEEK_API_KEY=...
     -- deepseek = {
@@ -30,7 +28,7 @@ assert(require("louiselm").setup({
     --   command = "acp-llm-adapter",
     --   args = { "serve", "--backend", "deepseek" },
     --   env = {
-    --     LLM_API_KEY = assert(nvim.env.DEEPSEEK_API_KEY ~= "" and nvim.env.DEEPSEEK_API_KEY, "Set DEEPSEEK_API_KEY first"),
+    --     LLM_API_KEY = assert(vim.trim(vim.env.DEEPSEEK_API_KEY or ""):match(".+"), "Set DEEPSEEK_API_KEY first"),
     --   },
     -- },
 
@@ -38,12 +36,12 @@ assert(require("louiselm").setup({
     -- Follow docs/onboarding.md to install Kimi and run `kimi login` in a terminal.
     -- kimi = { provider = "Moonshot AI", command = "kimi", args = { "acp" } },
 
-    -- Optional Google Antigravity profile (Linux).
+    -- Optional Google Antigravity profile (Linux x86-64).
     -- Install Google's ACP archive and configure its Google login as described
     -- in docs/onboarding.md. Keep the companion localharness_external beside it.
     -- antigravity = {
     --   provider = "Google Antigravity",
-    --   command = nvim.fn.expand("~/.local/share/antigravity-acp/1.1.1/agy_acp_server.par"),
+    --   command = vim.fn.expand("~/.local/share/antigravity-acp/1.1.1/agy_acp_server.par"),
     --   args = { "--uid=" },
     -- },
   },
@@ -51,4 +49,5 @@ assert(require("louiselm").setup({
 
 -- Optional provider commands and environment mappings were verified against
 -- upstream sources on 2026-08-28 (Antigravity: 2026-09-16, Kimi: 2026-12-17).
--- See docs/onboarding.md for authentication alternatives and limits.
+-- Installation, sign-in and examples for other Agents:
+-- https://github.com/euri10/louiselm/blob/main/docs/onboarding.md#choosing-another-agent
