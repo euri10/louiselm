@@ -7,6 +7,7 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -25,10 +26,15 @@ QUERY_TEMPLATES = HOST.query_templates
 
 
 class PhoneHostTest(unittest.TestCase):
+    def set_directory_mode(self, path, mode):
+        # mkdir applies the caller's umask, even when passed an explicit mode.
+        path.chmod(mode)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode, path)
+
     def setUp(self):
         self.tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.base = Path(self.tmp)
-        self.base.chmod(0o755)
+        self.set_directory_mode(self.base, 0o755)
         self.root = self.base / "capture"
         self.root.mkdir()
         self.alias = self.base / "alias"
@@ -225,7 +231,8 @@ class PhoneHostTest(unittest.TestCase):
 
     def test_installer_copies_only_a_trusted_writer_to_the_fixed_location(self):
         build = self.base / "trusted-build"
-        build.mkdir(mode=0o755)
+        build.mkdir(mode=0o700)
+        self.set_directory_mode(build, 0o755)
         source = build / "phone-writer"
         data = b"fixture executable\n" * 5000
         source.write_bytes(data)
@@ -272,7 +279,7 @@ class PhoneHostTest(unittest.TestCase):
         mounts = [(123, device, os.fsencode(self.base), b"ext4")]
         root_fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
         self.addCleanup(os.close, root_fd)
-        self.base.chmod(0o775)
+        self.set_directory_mode(self.base, 0o775)
         with mock.patch.object(HOST, "host_mounts", return_value=mounts), \
                 mock.patch.object(HOST, "mount_id", return_value=123):
             with self.assertRaisesRegex(ValueError, "trusted.*mount"):
@@ -294,7 +301,8 @@ class PhoneHostTest(unittest.TestCase):
         device = self.root.stat().st_dev
         mounts = [(123, device, os.fsencode(self.base), b"ext4")]
         stage = self.base / HOST.STAGE_NAME
-        stage.mkdir(mode=0o755)
+        stage.mkdir(mode=0o700)
+        self.set_directory_mode(stage, 0o755)
         (stage / "keep").write_text("prior state", encoding="utf-8")
         root_fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
         self.addCleanup(os.close, root_fd)
@@ -303,7 +311,7 @@ class PhoneHostTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "staging directory is untrusted"):
                 HOST.open_filesystem_stage(self.paths, root_fd)
         self.assertEqual((stage / "keep").read_text(encoding="utf-8"), "prior state")
-        self.assertEqual(stage.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(stat.S_IMODE(stage.stat().st_mode), 0o755)
 
     def test_conflicting_registration_preserves_existing_records(self):
         self.install(self.root, self.receiver)
@@ -559,14 +567,14 @@ class PhoneHostTest(unittest.TestCase):
 
     def test_managed_setup_preserves_and_refuses_an_unsafe_private_state(self):
         state = self.base / "var/lib/louiselm-phone-authority"
-        state.mkdir(parents=True, mode=0o755)
-        state.parent.chmod(0o755)
-        state.parent.parent.chmod(0o755)
+        state.mkdir(parents=True, mode=0o700)
+        for directory in (state.parent.parent, state.parent, state):
+            self.set_directory_mode(directory, 0o755)
         (state / "prior").write_text("keep", encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "private state"):
+        with self.assertRaisesRegex(ValueError, "private state is untrusted"):
             self.install_managed(self.root, self.receiver)
         self.assertEqual((state / "prior").read_text(encoding="utf-8"), "keep")
-        self.assertEqual(state.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o755)
         self.assertFalse((self.base / HOST.CATALOG).exists())
 
     def test_managed_refresh_refuses_a_reparented_capture_before_mounting(self):
@@ -679,9 +687,12 @@ class PhoneHostTest(unittest.TestCase):
         self.assertIn("ExecStart=/opt/louiselm/bin/capture managed-pairing-status\n", unit)
 
     def test_unsafe_executable_parent_is_rejected(self):
-        binary = self.base / "capture-bin"
+        parent = self.base / "writable"
+        parent.mkdir(mode=0o700)
+        binary = parent / "capture-bin"
         binary.write_text("fixture", encoding="utf-8")
         binary.chmod(0o755)
+        self.set_directory_mode(parent, 0o775)
         with self.assertRaisesRegex(ValueError, "untrusted owner or writable component"):
             SAFE_EXECUTABLE(binary, os.geteuid(), os.getegid())
 
