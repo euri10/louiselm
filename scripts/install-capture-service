@@ -1,24 +1,145 @@
 #!/bin/sh
 set -eu
 
+fail() {
+    printf '%s\n' "$1" >&2
+    exit 1
+}
+
+need() {
+    for tool do
+        command -v "$tool" >/dev/null || fail "Missing tool: $tool"
+    done
+}
+
+usage='Usage: scripts/install-capture-service [--release 0.3.0]'
+if [ "$#" -ne 0 ]; then
+    [ "$#" -eq 2 ] && [ "$1" = --release ] || fail "$usage"
+    need jq
+    jq -en --arg v "$2" '$v != "0.0.0" and ($v | test("\\A0[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)\\z"))' >/dev/null ||
+        fail "$usage"
+    need curl uname getconf sha256sum cmp tar gzip chmod
+    [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] ||
+        fail 'The download needs Linux x86-64. Try building from source.'
+    libc=$(getconf GNU_LIBC_VERSION 2>/dev/null) || libc=
+    jq -en --arg libc "$libc" '
+        $libc | capture("^glibc (?<major>[0-9]+)[.](?<minor>[0-9]+)$")
+        | [(.major, .minor) | tonumber] >= [2, 39]' >/dev/null ||
+        fail 'The download needs glibc 2.39 or newer. Try building from source.'
+else
+    need cargo
+fi
+need dirname mkdir install mktemp ln mv rm systemctl
+
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 config_root=${XDG_CONFIG_HOME:-"$HOME/.config"}
 data_root=${XDG_DATA_HOME:-"$HOME/.local/share"}
 state_root=${XDG_STATE_HOME:-"$HOME/.local/state"}
 unit_root="$config_root/systemd/user"
+program="$HOME/.local/bin/louiselm-capture"
+unit="$unit_root/louiselm-capture.service"
+settings="$config_root/louiselm/capture.env"
+contrib="$project_root/capture-service/contrib/systemd"
 
-cargo build --release --locked --manifest-path "$project_root/capture-service/Cargo.toml"
-install -d "$HOME/.local/bin" "$config_root/louiselm" "$data_root/louiselm" "$state_root/louiselm" "$unit_root"
-install -m 0755 "$project_root/capture-service/target/release/louiselm-capture" "$HOME/.local/bin/louiselm-capture"
-install -m 0644 "$project_root/capture-service/contrib/systemd/louiselm-capture.service" "$unit_root/louiselm-capture.service"
+download() (
+    cd "$download_dir"
+    version=$1
+    target=x86_64-unknown-linux-gnu
+    url="https://github.com/euri10/louiselm/releases/download/capture-v$version"
+    name="louiselm-capture-$version-$target"
+    for ext in tar.gz json sha256; do
+        curl -q -fsSL --proto '=https' --proto-redir '=https' -O "$url/$name.$ext" ||
+            fail "Could not download $name.$ext. Check the release version."
+    done
 
-if [ ! -e "$config_root/louiselm/capture.env" ]; then
-    install -m 0600 "$project_root/capture-service/contrib/systemd/capture.env.example" "$config_root/louiselm/capture.env"
+    # Check exactly the two published names. Never read paths from a download.
+    sha256sum "$name.tar.gz" "$name.json" > checksums
+    cmp -s checksums "$name.sha256" || fail 'Release checksum mismatch.'
+    entries=$(tar -tzf "$name.tar.gz") || fail 'Cannot read the release archive.'
+    [ "$entries" = 'louiselm-capture
+metadata.json' ] || fail 'Unexpected release archive contents.'
+    # Stream only the two files. No archive path or link is installed.
+    tar -xOzf "$name.tar.gz" metadata.json > metadata.json
+    cmp -s "$name.json" metadata.json || fail 'Release metadata differs from the archive.'
+    tar -xOzf "$name.tar.gz" louiselm-capture > louiselm-capture
+    digest=$(sha256sum louiselm-capture)
+    jq -es --arg version "$version" --arg target "$target" --arg digest "${digest%% *}" '
+        length == 1 and (.[0] | .component == "capture" and .version == $version
+        and .target == $target and .binary_sha256 == $digest
+        and (.source_commit | test("^[0-9a-f]{40}$"))
+        and (.rust | test("^1[.][0-9]+[.][0-9]+$"))
+        and (.interfaces | [.capture, .attention, .receiver] | all(type == "number" and . > 0)))' \
+        metadata.json >/dev/null || fail 'Invalid release metadata or binary checksum.'
+
+    chmod 0755 louiselm-capture
+    actual=$(./louiselm-capture --version) && [ "$actual" = "louiselm-capture $version" ] ||
+        fail 'The program does not report the requested version.'
+    ./louiselm-capture metadata > runtime.json || fail 'Cannot read program metadata.'
+    jq -es 'length == 2 and (.[0] | {component, version, interfaces}) == .[1]' \
+        metadata.json runtime.json >/dev/null || fail 'Program metadata does not match the release.'
+)
+
+# Keep the old inode next to its replacement until daemon-reload succeeds.
+prepare() {
+    install -m "$1" "$2" "$3/new"
+    if [ -e "$4" ] || [ -L "$4" ]; then
+        ln -PT "$4" "$3/old"
+    fi
+}
+
+restore() {
+    if [ -e "$1/old" ] || [ -L "$1/old" ]; then
+        mv -fT "$1/old" "$2"
+    else
+        rm -f "$2"
+    fi
+}
+
+download_dir= bin_dir= unit_dir= env_dir=
+rollback=false
+cleanup() {
+    trap '' HUP INT TERM PIPE
+    if "$rollback"; then
+        if [ -n "$env_dir" ] && [ "$env_dir/new" -ef "$settings" ]; then
+            rm -f "$settings"
+        fi
+        if [ ! -e "$unit_dir/new" ]; then restore "$unit_dir" "$unit"; fi
+        if [ ! -e "$bin_dir/new" ]; then restore "$bin_dir" "$program"; fi
+    fi
+    for dir in "$download_dir" "$bin_dir" "$unit_dir" "$env_dir"; do
+        if [ -n "$dir" ]; then rm -rf "$dir"; fi
+    done
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM PIPE
+
+if [ "$#" -eq 0 ]; then
+    cargo build --release --locked --manifest-path "$project_root/capture-service/Cargo.toml"
+    binary="$project_root/capture-service/target/release/louiselm-capture"
+else
+    download_dir=$(mktemp -d)
+    download "$2"
+    binary="$download_dir/louiselm-capture"
 fi
 
-systemctl --user daemon-reload
+mkdir -p "$HOME/.local/bin" "$config_root/louiselm" "$data_root/louiselm" "$state_root/louiselm" "$unit_root"
+bin_dir=$(mktemp -d "$HOME/.local/bin/.capture.XXXXXXXX")
+unit_dir=$(mktemp -d "$unit_root/.capture.XXXXXXXX")
+prepare 0755 "$binary" "$bin_dir" "$program"
+prepare 0644 "$contrib/louiselm-capture.service" "$unit_dir" "$unit"
+rollback=true
+if [ ! -e "$settings" ] && [ ! -L "$settings" ]; then
+    env_dir=$(mktemp -d "$config_root/louiselm/.capture.XXXXXXXX")
+    install -m 0600 "$contrib/capture.env.example" "$env_dir/new"
+    ln -T "$env_dir/new" "$settings"
+fi
+mv -fT "$bin_dir/new" "$program"
+mv -fT "$unit_dir/new" "$unit"
+systemctl --user daemon-reload || fail 'systemctl --user daemon-reload failed.'
 printf '%s\n' 'Installed LouiseLM capture service.' \
-    "Choose explicit capabilities in $config_root/louiselm/capture.env (see capture-service/README.md)." \
-    'After active recordings are safe, start it manually:' \
+    "Choose what to turn on in $settings (see capture-service/README.md)." \
+    'To start it for the first time, run' \
     '  systemctl --user enable --now louiselm-capture.service' \
-    'For an already-running service, restart manually at the same safe boundary.'
+    'If it is already running, wait for recordings to finish. Then run' \
+    '  systemctl --user restart louiselm-capture.service'
+rollback=false
