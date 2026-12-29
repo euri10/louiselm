@@ -1443,9 +1443,11 @@ local function handle_event(self, view, event, completed_state)
   if ready then
     -- Load replay can end with a reasoning paragraph and no trailing answer, so
     -- the turn boundary only shows up here.
-    view.renderer:close_reasoning()
     if view.replay_active then
+      view.renderer:finish_turn()
       restore_turn_usage(self, view, view.replay_turn)
+    else
+      view.renderer:close_reasoning()
     end
   end
   -- Historical tool updates still say "starting" even if the Session is already ready.
@@ -1463,13 +1465,16 @@ local function handle_event(self, view, event, completed_state)
 
   if event.type == "user_chunk" then
     view.renderer:close_reasoning()
-    local message_id = type(event.data) == "table" and event.data.messageId or nil
+    local message_id = field(event.data, "messageId")
     if view.replay_message_id and message_id ~= view.replay_message_id then
       view.replay_user_open = false
     end
     view.replay_message_id = message_id
     local continuing_prompt = view.replay_active and view.replay_user_open
     if view.replay_active and not view.replay_user_open then
+      if view.replay_turn > 0 then
+        view.renderer:finish_turn()
+      end
       restore_turn_usage(self, view, view.replay_turn)
       view.replay_turn = view.replay_turn + 1
       view.replay_user_open = true
@@ -1552,7 +1557,7 @@ local function handle_event(self, view, event, completed_state)
       self.attention:permissions_retired(state.acp_session_id, event.data.request_ids)
     end
   elseif event.type == "turn_done" then
-    view.renderer:finish_turn()
+    view.renderer:finish_turn(field(event.data, "stopReason") == "cancelled")
     local state = completed_state or view.session:inspect()
     local line = usage_line(state.usage)
     if line ~= nil then

@@ -551,6 +551,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "Each turn has at most one reply stop. ]r and [r skip progress messages. If the Agent marks a final answer, you can jump to its first non-blank line as it streams. Without a label, the last message becomes reachable when the turn finishes. During Resume, the next prompt or the end of the load completes a turn.",
+        context
+      )
+      append_prose(
+        lines,
         "Submitted messages keep their > prefix. The Agent name appears above replies when space permits. With an empty 'foldtext', closed thinking blocks and runs of 2 to 100 completed tools show compact summaries. Selection and highlighted searches reveal the native folds.",
         context
       )

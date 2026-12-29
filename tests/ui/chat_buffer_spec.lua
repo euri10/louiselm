@@ -284,6 +284,7 @@ T["reply navigation skips actual tools and preserves indented examples in prose"
   })
   local example = "    Completed Read"
   owner:render({ type = "chunk", session_id = "buffer-test", data = { text = example } })
+  owner:finish_turn()
   nvim.api.nvim_win_set_cursor(0, { 1, 0 })
   nvim.api.nvim_feedkeys("]x", "mx", false)
   MiniTest.expect.equality(nvim.api.nvim_get_current_line(), example)
@@ -291,6 +292,121 @@ T["reply navigation skips actual tools and preserves indented examples in prose"
   nvim.api.nvim_feedkeys("]r", "mx", false)
   MiniTest.expect.equality(nvim.api.nvim_get_current_line(), example)
   MiniTest.expect.equality(owner:tool_at_cursor(), nil)
+end
+
+local function reply_keys(keys, line, col)
+  nvim.api.nvim_feedkeys(keys, "mx", false)
+  MiniTest.expect.equality(nvim.api.nvim_get_current_line(), line)
+  MiniTest.expect.equality(nvim.api.nvim_win_get_cursor(0)[2], col or 0)
+  MiniTest.expect.equality(nvim.api.nvim_get_mode().mode, "n")
+end
+
+T["marked answers start at their first visible text even without intervening activity"] = function()
+  local view = new_buffer()
+  view:accept_prompt("Question", {}, "", false)
+  local function chunk(text, phase)
+    view:render({
+      type = "chunk",
+      session_id = "buffer-test",
+      data = { text = text, _meta = { codex = { phase = phase } } },
+    })
+  end
+  nvim.api.nvim_win_set_cursor(0, { 6, 0 })
+  chunk("Checking", "commentary")
+  chunk(" again", "commentary")
+  chunk("\n  \n", "final_answer")
+  reply_keys("]r", "> Question")
+  chunk("  [answer]", "final_answer")
+  reply_keys("]r", "  [answer]", 2)
+  chunk("(doc)\n\n> quoted\n    code")
+  reply_keys("G[r", "  [answer](doc)", 2)
+  view:finish_turn()
+  reply_keys("]r", "  [answer](doc)", 2)
+  MiniTest.expect.equality(nvim.tbl_contains(buffer_lines(view.buffer), "Checking again"), true)
+end
+
+T["unlabelled replies wait for completion and follow message IDs or activity"] = function()
+  local view = new_buffer()
+  local function chunk(text, id)
+    view:render({
+      type = "chunk",
+      session_id = "buffer-test",
+      data = { text = text, messageId = id, _meta = { jetbrains = 42, codex = false } },
+    })
+  end
+  view:accept_prompt("Question", {}, "", false)
+  chunk("Working", "one")
+  chunk("  Direct", "two")
+  chunk(" answer\n\nnext", "two")
+  nvim.api.nvim_win_set_cursor(0, { 6, 0 })
+  reply_keys("]r", "> Question")
+  view:finish_turn()
+  reply_keys("]r", "  Direct answer", 2)
+  view:queued_prompt("Queued", {})
+  chunk("More work", {})
+  view:render({ type = "thought_chunk", session_id = "buffer-test", data = { text = "idea" } })
+  chunk("Last")
+  chunk("\n\nparagraph")
+  reply_keys("]r", "  Direct answer", 2)
+  view:finish_turn()
+  view:accept_prompt("Next", {}, "", false)
+  chunk("\n\tLone\n\ncontinued")
+  view:finish_turn()
+  reply_keys("2]r", "\tLone", 1)
+  reply_keys("2[r", "  Direct answer", 2)
+  local messages = nvim.api.nvim_exec2("messages", { output = true }).output
+  reply_keys("3]r", "  Direct answer", 2)
+  reply_keys("[r", "  Direct answer", 2)
+  reply_keys("]r", "Last")
+  reply_keys("2[r", "Last")
+  reply_keys("]r", "\tLone", 1)
+  reply_keys("]r", "\tLone", 1)
+  MiniTest.expect.equality(nvim.api.nvim_exec2("messages", { output = true }).output, messages)
+  view:rewind(2)
+  view:replace_prompt("draft\ncontinued")
+  reply_keys("G[r", "  Direct answer", 2)
+  reply_keys("]r", "  Direct answer", 2)
+end
+
+T["only rendered answers count, including a late terminal completion"] = function()
+  local view = new_buffer({ markdown_highlighting = true })
+  view:accept_prompt("First", { { label = "file", text = "not prose" } }, "", false)
+  view:render({
+    type = "chunk",
+    session_id = "buffer-test",
+    data = { text = "Progress", _meta = { codex = { phase = "commentary" } } },
+  })
+  view:render({ type = "chunk", session_id = "buffer-test", data = { text = " only" } })
+  view:finish_turn()
+  view:accept_prompt("Empty", {}, "", false)
+  view:render({ type = "chunk", session_id = "buffer-test", data = { text = "  \n", messageId = 42, _meta = 42 } })
+  view:finish_turn()
+  view:accept_prompt("Thought", {}, "", false)
+  view:render({ type = "thought_chunk", session_id = "buffer-test", data = { text = "reason" } })
+  view:finish_turn()
+  view:accept_prompt("Tool", {}, "", false)
+  view:render({
+    type = "tool_call_finished",
+    session_id = "buffer-test",
+    data = { toolCallId = "t", title = ("x"):rep(110), status = "completed" },
+  })
+  view:finish_turn()
+  view:usage("[usage] tokens")
+  view:append({ "Warning: warning", "continued" })
+  nvim.api.nvim_win_set_cursor(0, { 1, 0 })
+  reply_keys("]u", "> First")
+  reply_keys("]r", "> First")
+  view:accept_prompt("Terminal", {}, "", false)
+  view:render({ type = "chunk", session_id = "buffer-test", data = { text = "Working" } })
+  view:finish_turn()
+  view:render({
+    type = "tool_call_finished",
+    session_id = "buffer-test",
+    data = { toolCallId = "last", title = "task_complete", status = "completed", rawOutput = { content = "\nDone" } },
+  })
+  reply_keys("]r", "Done")
+  reply_keys("[r", "Done")
+  reply_keys("G[r", "Done")
 end
 
 T["terminal echoes match across chunks and reset on the next replayed prompt"] = function()

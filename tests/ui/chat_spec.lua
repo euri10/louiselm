@@ -9990,28 +9990,110 @@ T["chat"]["jumps to assistant replies with ]r and [r"] = function()
   chat:dispose()
 end
 
+-- D1 (louiselm-bvdb): synthetic screen positions, original wire log unavailable.
+-- Equivalent live order in ~/.local/state/acp-llm-adapter/proxy/sessions/
+-- 01a11589-1c8d-7fc1-8088-a228fead87e0/log.jsonl:9-65 (progress, thought, tool, answer).
+T["chat"]["reply keys skip D1 progress live and on repeated loads"] = function()
+  for attempt = 0, 2 do
+    local session = fake_session("d1-" .. attempt, "mock")
+    local replay = attempt > 0
+    if replay then
+      session.state.source, session.state.status = "loaded", "starting"
+    end
+    local chat = assert(Chat.new(fake_api()))
+    MiniTest.finally(function()
+      chat:dispose()
+    end)
+    assert(chat:attach(session))
+    local buffer = assert(chat:buffer())
+    local function emit(kind, data)
+      session:emit({ type = kind, session_id = session.state.id, data = data })
+    end
+    local function prompt(text)
+      if replay then
+        emit("user_chunk", { text = text })
+      else
+        assert(submit(chat, text))
+      end
+    end
+    prompt(string.rep("line\n", 186) .. "first")
+    emit("chunk", { text = "Previous\nmore\nmore" })
+    if not replay then
+      emit("turn_done", { stopReason = "end_turn" })
+    end
+    prompt("Second\nline\nline\nline")
+    emit("chunk", { text = "Progress", messageId = "p", _meta = { jetbrains = { air = { phase = "commentary" } } } })
+    emit("thought_chunk", { text = string.rep("step\n", 10) .. "step" })
+    emit("tool_call_started", { toolCallId = "t", title = "Read" })
+    emit("tool_call_finished", { toolCallId = "t", status = "completed" })
+    emit("chunk", { text = "Answer", messageId = "a", _meta = { jetbrains = { air = { phase = "final_answer" } } } })
+    if replay then
+      session.state.status = "ready"
+      emit("state_changed", { status = "ready" })
+    else
+      emit("turn_done", { stopReason = "end_turn" })
+    end
+    assert(nvim.wait(1000, function()
+      return nvim.tbl_contains(buffer_lines(buffer), "Answer")
+    end))
+    for row, text in pairs({ [194] = "Previous", [198] = "> Second", [203] = "Progress", [220] = "Answer" }) do
+      MiniTest.expect.equality(buffer_lines(buffer)[row], text)
+    end
+    for _, row in ipairs({ 194, 198, 203 }) do
+      nvim.api.nvim_win_set_cursor(0, { row, 0 })
+      nvim.api.nvim_feedkeys("]r", "mx", false)
+      MiniTest.expect.equality(nvim.api.nvim_win_get_cursor(0), { 220, 0 })
+    end
+    nvim.api.nvim_feedkeys("[r", "mx", false)
+    MiniTest.expect.equality(nvim.api.nvim_win_get_cursor(0), { 194, 0 })
+    MiniTest.expect.equality(nvim.fn.foldclosed(206), 205)
+    chat:dispose()
+  end
+end
+
 T["chat"]["navigates replayed prompts by rendered origin"] = function()
   local session = fake_session("session-1", "codex")
   session.state.source = "loaded"
   session.state.status = "starting"
   local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
   assert(chat:attach(session))
   local buffer = assert(chat:buffer())
 
+  -- ~/.local/state/acp-llm-adapter/proxy/sessions/01a1de95-b12a-7d80-9688-33f8bed27ebb/log.jsonl:1-12
+  -- Load order, shared user ID and distinct prose IDs. Second turn below is synthetic.
   session:emit({
     type = "user_chunk",
     session_id = "session-1",
-    data = { content = { type = "text", text = "First question" } },
+    data = { messageId = "q", content = { type = "text", text = "First question" } },
   })
   session:emit({
     type = "user_chunk",
     session_id = "session-1",
-    data = { content = { type = "text", text = "Attached context" } },
+    data = { messageId = "q", content = { type = "text", text = "Attached context" } },
   })
+  session:emit({ type = "thought_chunk", session_id = "session-1", data = { text = "Thinking" } })
   session:emit({
     type = "chunk",
     session_id = "session-1",
-    data = { content = { type = "text", text = "First answer\n> Assistant quote\nFirst answer continued" } },
+    data = { messageId = "p", text = "Checking", _meta = { jetbrains = { air = { phase = "commentary" } } } },
+  })
+  session:emit({
+    type = "tool_call_finished",
+    session_id = "session-1",
+    data = { toolCallId = "t", title = "Read", status = "completed" },
+  })
+  session:emit({ type = "tool_call_started", session_id = "session-1", data = { toolCallId = "t" } })
+  session:emit({
+    type = "chunk",
+    session_id = "session-1",
+    data = {
+      messageId = "a",
+      _meta = { jetbrains = { air = { phase = "final_answer" } } },
+      content = { type = "text", text = "First answer\n> Assistant quote\nFirst answer continued" },
+    },
   })
   session:emit({
     type = "user_chunk",
@@ -10045,10 +10127,36 @@ T["chat"]["navigates replayed prompts by rendered origin"] = function()
   MiniTest.expect.equality(nvim.api.nvim_win_get_cursor(0), { second, 0 })
 
   local next_reply = assert(normal_map(buffer, "]r"))
-  nvim.api.nvim_win_set_cursor(0, { line_of(buffer, "First answer"), 0 })
+  nvim.api.nvim_win_set_cursor(0, { first, 0 })
+  nvim.api.nvim_buf_call(buffer, next_reply)
+  MiniTest.expect.equality(nvim.api.nvim_win_get_cursor(0), { line_of(buffer, "First answer"), 0 })
   nvim.api.nvim_buf_call(buffer, next_reply)
   MiniTest.expect.equality(nvim.api.nvim_win_get_cursor(0), { line_of(buffer, "Second answer"), 0 })
-  chat:dispose()
+end
+
+T["chat"]["unfinished prose"] = MiniTest.new_set({ parametrize = { { "cancelled" }, { "error" } } })
+T["chat"]["unfinished prose"]["never becomes an answer"] = function(outcome)
+  local session = fake_session("stopped", "mock")
+  local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(session))
+  assert(submit(chat, "Question"))
+  session:emit({ type = "chunk", session_id = "stopped", data = { text = "In progress" } })
+  if outcome == "cancelled" then
+    session:emit({ type = "turn_done", session_id = "stopped", data = { stopReason = "cancelled" } })
+  else
+    session:emit({ type = "error", session_id = "stopped", data = { message = "Stopped\ndetails" } })
+  end
+  assert(nvim.wait(1000, function()
+    return outcome == "cancelled" and session:queue_inspect().active == nil
+      or nvim.tbl_contains(buffer_lines(chat:buffer()), "details")
+  end))
+  MiniTest.expect.equality(nvim.tbl_contains(buffer_lines(chat:buffer()), "In progress"), true)
+  nvim.api.nvim_win_set_cursor(0, { 1, 0 })
+  nvim.api.nvim_feedkeys("]r", "mx", false)
+  MiniTest.expect.equality(nvim.api.nvim_win_get_cursor(0), { 1, 0 })
 end
 
 T["chat"]["honors counts on navigation motions"] = function()

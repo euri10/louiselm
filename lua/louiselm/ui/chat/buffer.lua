@@ -20,9 +20,9 @@ local nvim = vim
 ---@field package prompt_mark integer Extmark tracking the prompt boundary through buffer edits.
 ---@field package prompt_namespace integer Extmark namespace for the prompt boundary.
 ---@field package transcript_tail integer? Zero-based last rendered transcript line.
----@field package response_tail integer? Zero-based last streamed response line.
----@field package pending_breaks string? Line breaks at the end of the streamed response, written only when more text follows.
----@field package response_started boolean Whether the assistant has rendered response text for this turn.
+---@field package message? { id?: string, phase?: string, tail?: integer, breaks?: string } Current prose stream and its deferred trailing newlines.
+---@field package reply? { candidate?: integer, mark?: integer } Last unlabelled start or selected answer for the submitted turn.
+---@field package reply_namespace integer Undo-restored answer rows.
 ---@field package pending_terminal_completion? string Text from a terminal completion tool, flushed at turn end or immediately if it arrives after turn end.
 ---@field package turn_prose string Assistant chunk text rendered during the current turn; suppresses a terminal-completion echo only when that exact text was already shown.
 ---@field package turn_done_fired boolean Whether `turn_done` already ran for the current turn; a terminal completion arriving after this flushes immediately instead of waiting for a `turn_done` that already passed.
@@ -68,7 +68,7 @@ local nvim = vim
 ---@field queued_prompt fun(self: louiselm.ui.ChatBuffer, text: string, contexts: louiselm.ui.ContextItem[])
 ---@field render fun(self: louiselm.ui.ChatBuffer, event: louiselm.session.GenericEvent, replay_active?: boolean, continuing_prompt?: boolean)
 ---@field compaction fun(self: louiselm.ui.ChatBuffer, entity: louiselm.session.Compaction): boolean
----@field finish_turn fun(self: louiselm.ui.ChatBuffer)
+---@field finish_turn fun(self: louiselm.ui.ChatBuffer, cancelled?: boolean)
 ---@field reset_response fun(self: louiselm.ui.ChatBuffer)
 ---@field error fun(self: louiselm.ui.ChatBuffer, message: string)
 ---@field tool_at_cursor fun(self: louiselm.ui.ChatBuffer): string?
@@ -411,6 +411,12 @@ end
 ---@param id? integer Existing range to extend.
 ---@return integer mark_id
 local function mark_submitted_prompt(view, first_line, end_line, id)
+  if not id then
+    view.reply = {}
+    view.turn_prose, view.turn_done_fired = "", false
+    view.pending_terminal_completion = nil
+    view:reset_response()
+  end
   return nvim.api.nvim_buf_set_extmark(view.buffer, view.prompt_namespace, first_line, 0, {
     id = id,
     end_row = end_line,
@@ -503,9 +509,8 @@ function Buffer:reconcile()
   end
   self.prompt_line = position[1]
   self.transcript_tail = self.prompt_line - 1
-  self.response_tail = nil
-  self.response_started = false
-  self.last_block_kind = nil
+  self:reset_response()
+  self.reply = nil
   self.trailing_blank = false
   self.thought_run = nil
   self.tool_fold_run = nil
@@ -632,8 +637,29 @@ function Buffer:queued_prompt(text, contexts)
   end
   mark_submitted_prompt(self, prompt_start, last)
   apply_incremental_folds(self, self.window, self.context_folds, self.fold_counts)
-  self.response_tail, self.response_started = nil, false
-  self.turn_prose, self.turn_done_fired, self.last_block_kind = "", false, nil
+end
+
+---@param view louiselm.ui.ChatBuffer
+---@param line integer Zero-based answer row.
+local function mark_reply(view, line)
+  local reply = view.reply
+  if reply then
+    reply.mark = nvim.api.nvim_buf_set_extmark(view.buffer, view.reply_namespace, line, 0, {
+      id = reply.mark,
+      end_row = line + 1,
+      end_col = 0,
+      end_right_gravity = false,
+      invalidate = true,
+    })
+  end
+end
+
+local function first_nonblank(first, lines)
+  for index, line in ipairs(lines) do
+    if line:find("%S") then
+      return first + index - 1
+    end
+  end
 end
 
 ---Render a terminal-completion tool's retained text inline unless that exact
@@ -651,6 +677,10 @@ local function flush_terminal_completion(view, text)
   nvim.list_extend(lines, nvim.split(text, "\n", { plain = true }))
   lines[#lines + 1] = ""
   local first = insert_transcript(view, lines)
+  local answer = first_nonblank(first, lines)
+  if answer then
+    mark_reply(view, answer)
+  end
   if view.decorations then
     view.decorations:answer(view.buffer, first + (lines[1] == "" and 1 or 0))
   end
@@ -680,11 +710,8 @@ end
 
 ---Collect the Normal-mode navigation targets in the transcript history above
 ---the live prompt, in document order. A `prompt` target is the first line of
----each range recorded at a trusted user-prompt render boundary. A `reply`
----target is the first prose line of a turn's response: thinking content is
----excluded via the recorded thought-fold runs (text alone cannot distinguish
----it from prose), and so are blank lines, `[…` marker lines, and
----`Error:`/`Warning:` lines. A tool-only turn contributes no reply target.
+---each range recorded at a trusted user-prompt render boundary. Reply rows
+---are recorded by the renderer, independent of how their text looks.
 ---Usage/diagnostic rows exclude submitted context, prompts and thinking.
 ---Activity targets are thinking headers and the first row of each tool run,
 ---including single tools and reasoning that has not become a fold yet.
@@ -692,7 +719,17 @@ end
 ---@param kind string "prompt", "reply", "usage", "diagnostic" or "activity"
 ---@return integer[] targets Zero-based lines in document order.
 local function navigation_targets(view, kind)
-  local lines = nvim.api.nvim_buf_get_lines(view.buffer, 0, current_prompt_line(view), false)
+  local stop = current_prompt_line(view)
+  local targets = {}
+  if kind == "reply" then
+    for _, mark in ipairs(nvim.api.nvim_buf_get_extmarks(view.buffer, view.reply_namespace, 0, -1, { details = true })) do
+      if not mark[4].invalid and mark[2] < stop then
+        targets[#targets + 1] = mark[2]
+      end
+    end
+    return targets
+  end
+  local lines = nvim.api.nvim_buf_get_lines(view.buffer, 0, stop, false)
   local prompt_lines = {}
   local prompt_starts = {}
   for _, mark in ipairs(nvim.api.nvim_buf_get_extmarks(view.buffer, view.prompt_namespace, 0, -1, { details = true })) do
@@ -721,10 +758,7 @@ local function navigation_targets(view, kind)
       thinking_lines[line] = true
     end
   end
-  local targets = {}
   local in_context_block = false
-  local after_prompt = false
-  local seen_reply = false
   for index, line in ipairs(lines) do
     local zero_based = index - 1
     if line:sub(1, #CONTEXTS_HEADER_PREFIX) == CONTEXTS_HEADER_PREFIX then
@@ -734,8 +768,6 @@ local function navigation_targets(view, kind)
       if prompt_starts[zero_based] and kind == "prompt" then
         targets[#targets + 1] = zero_based
       end
-      after_prompt = true
-      seen_reply = false
     else
       local text = line:match("^%s*(.*)$")
       if not in_context_block then
@@ -754,21 +786,6 @@ local function navigation_targets(view, kind)
         then
           targets[#targets + 1] = zero_based
         end
-      end
-      if
-        kind == "reply"
-        and after_prompt
-        and not seen_reply
-        and not in_context_block
-        and line ~= ""
-        and not view.tool_ids[zero_based]
-        and line:sub(1, 1) ~= "["
-        and not thinking_lines[zero_based]
-        and line:sub(1, 6) ~= "Error:"
-        and line:sub(1, 8) ~= "Warning:"
-      then
-        targets[#targets + 1] = zero_based
-        seen_reply = true
       end
     end
   end
@@ -878,10 +895,6 @@ function Buffer:accept_prompt(text, contexts, next_prefix, focus)
   local prompt_line_count = replace_submitted_prompt(self, text, contexts)
   local response_line = self.prompt_line + prompt_line_count
   nvim.api.nvim_buf_set_lines(self.buffer, response_line, response_line, false, { "", "> " .. next_prefix })
-  self.response_tail = response_line
-  self.response_started = false
-  self.pending_terminal_completion = nil
-  self.last_block_kind = nil
   self.transcript_tail = response_line
   mark_prompt(self, response_line + 1)
   if focus and nvim.api.nvim_get_current_buf() == self.buffer then
@@ -912,10 +925,77 @@ function Buffer:compaction(entity)
     view.compaction_lines[entity.id] = line
     view.compaction_ids[line] = entity.id
     anchor_row(view, view.compaction_marks, entity.id, line)
-    view.response_tail = nil
-    view.response_started = false
-    view.last_block_kind = nil
+    view:reset_response()
     return true
+  end
+end
+
+local function message_phase(data)
+  local meta = type(data) == "table" and data._meta
+  if type(meta) ~= "table" then
+    return nil
+  end
+  local air = type(meta.jetbrains) == "table" and meta.jetbrains.air
+  local first, second = field(air, "phase"), field(meta.codex, "phase")
+  if first == "commentary" or second == "commentary" then
+    return "commentary"
+  elseif first == "final_answer" or second == "final_answer" then
+    return "final_answer"
+  end
+  return nil
+end
+
+---@param view louiselm.ui.ChatBuffer
+---@param data unknown
+---@param text string
+local function render_prose(view, data, text)
+  view.turn_prose = view.turn_prose .. text
+  close_tool_fold_run(view)
+  close_thought_fold_run(view)
+  local id, phase = field(data, "messageId"), message_phase(data)
+  local message, reply = view.message, view.reply
+  -- A peer can start a new message without a tool or a newline. Missing
+  -- metadata on a later chunk does not end the current message.
+  if not message or (id and id ~= message.id) or (phase and phase ~= message.phase) then
+    message = { id = id, phase = phase }
+    view.message = message
+    if reply then
+      reply.candidate = nil
+    end
+  end
+  -- Hold trailing newlines until more text follows within this message.
+  text = (message.breaks or "") .. text
+  local body = text:gsub("\n+$", "")
+  message.breaks = text:sub(#body + 1)
+  if body == "" then
+    return
+  end
+  local lines = nvim.split(body, "\n", { plain = true })
+  local first = message.tail
+  if first == nil then
+    if view.last_block_kind == "tool" or view.last_block_kind == "reasoning" then
+      insert_transcript(view, { "" })
+    end
+    lines[#lines + 1] = ""
+    first = insert_transcript(view, lines)
+    if view.decorations then
+      view.decorations:answer(view.buffer, first)
+    end
+    message.tail = first + #lines - 2
+    view.last_block_kind = "prose"
+    view.trailing_blank = true
+  else
+    -- Append without replacing the row carrying the answer mark.
+    nvim.api.nvim_buf_set_text(view.buffer, first, -1, first, -1, lines)
+    message.tail = first + #lines - 1
+    view.transcript_tail = message.tail + 1
+    mark_prompt(view, view.prompt_line + #lines - 1)
+  end
+  if reply and not reply.mark and not reply.candidate and message.phase ~= "commentary" then
+    reply.candidate = first_nonblank(first, lines)
+    if reply.candidate and message.phase == "final_answer" then
+      mark_reply(view, reply.candidate)
+    end
   end
 end
 
@@ -957,62 +1037,11 @@ function Buffer:render(event, replay_active, continuing_prompt)
     if replay_active then
       view.replay_prompt_mark = mark
     end
-    view.response_tail = nil
-    view.response_started = false
-    view.turn_prose = ""
-    view.turn_done_fired = false
-    view.last_block_kind = nil
   elseif event.type == "chunk" then
     local text = chunk_text(event.data)
-    if text == nil then
-      return
+    if text ~= nil then
+      render_prose(view, event.data, text)
     end
-    view.turn_prose = view.turn_prose .. text
-    close_tool_fold_run(view)
-    close_thought_fold_run(view)
-    -- An Agent can end a message with line breaks before a tool call. Hold
-    -- them until more text follows, or they widen the separator below.
-    text = (view.response_started and view.pending_breaks or "") .. text
-    local body = text:gsub("\n+$", "")
-    view.pending_breaks = text:sub(#body + 1)
-    if body == "" then
-      return
-    end
-    text = body
-    if not view.response_started then
-      local lines = nvim.split(text, "\n", { plain = true })
-      local insertion_line = view.response_tail
-        or (view.transcript_tail == nil and view.prompt_line or view.transcript_tail + 1)
-      if view.response_tail ~= nil then
-        insertion_line = insertion_line + 1
-      end
-      local separator = 0
-      if view.last_block_kind == "tool" or view.last_block_kind == "reasoning" then
-        nvim.api.nvim_buf_set_lines(view.buffer, insertion_line, insertion_line, false, { "" })
-        insertion_line = insertion_line + 1
-        separator = 1
-      end
-      local response_line_count = #lines
-      lines[#lines + 1] = ""
-      nvim.api.nvim_buf_set_lines(view.buffer, insertion_line, insertion_line, false, lines)
-      if view.decorations then
-        view.decorations:answer(view.buffer, insertion_line)
-      end
-      view.response_tail = insertion_line + response_line_count - 1
-      view.transcript_tail = view.response_tail + 1
-      mark_prompt(view, view.prompt_line + separator + #lines)
-      view.response_started = true
-      view.last_block_kind = "prose"
-      view.trailing_blank = true
-      return
-    end
-    local current = nvim.api.nvim_buf_get_lines(view.buffer, view.response_tail, view.response_tail + 1, false)[1] or ""
-    local lines = nvim.split(current .. text, "\n", { plain = true })
-    nvim.api.nvim_buf_set_lines(view.buffer, view.response_tail, view.response_tail + 1, false, lines)
-    local added = #lines - 1
-    view.response_tail = view.response_tail + added
-    view.transcript_tail = view.response_tail + 1
-    mark_prompt(view, view.prompt_line + added)
   elseif event.type == "thought_chunk" then
     local text = chunk_text(event.data)
     if text == nil or text == "" then
@@ -1035,8 +1064,7 @@ function Buffer:render(event, replay_active, continuing_prompt)
       view.thought_run = run
       -- Inserting below the submitted prompt invalidates its response bookkeeping,
       -- exactly like a tool paragraph does.
-      view.response_tail = nil
-      view.response_started = false
+      view.message = nil
       view.last_block_kind = "reasoning"
     end
     if run.last == run.first then
@@ -1150,8 +1178,7 @@ function Buffer:render(event, replay_active, continuing_prompt)
     if tool_line ~= nil then
       anchor_row(view, view.tool_marks, id, tool_line)
     end
-    view.response_tail = nil
-    view.response_started = false
+    view.message = nil
   end
 end
 
@@ -1214,6 +1241,7 @@ function Buffer:rewind(count)
   self.pending_terminal_completion, self.replay_prompt_mark = nil, nil
   nvim.api.nvim_buf_clear_namespace(self.buffer, self.fold_namespace, first, self.prompt_line)
   nvim.api.nvim_buf_clear_namespace(self.buffer, self.prompt_namespace, first, self.prompt_line)
+  nvim.api.nvim_buf_clear_namespace(self.buffer, self.reply_namespace, first, self.prompt_line)
   nvim.api.nvim_buf_set_lines(self.buffer, first, self.prompt_line, false, {})
   self:reconcile()
   self:reset_response()
@@ -1222,9 +1250,10 @@ function Buffer:rewind(count)
   end
 end
 
----Close folds and flush the retained terminal completion at the turn boundary.
+---Close folds, flush terminal text and settle an unlabelled answer at completion.
 ---@param self louiselm.ui.ChatBuffer
-function Buffer:finish_turn()
+---@param cancelled? boolean A cancelled turn cannot promote unlabelled progress.
+function Buffer:finish_turn(cancelled)
   close_tool_fold_run(self)
   close_thought_fold_run(self)
   local terminal_completion = self.pending_terminal_completion
@@ -1232,14 +1261,17 @@ function Buffer:finish_turn()
   if terminal_completion ~= nil then
     flush_terminal_completion(self, terminal_completion)
   end
+  local reply = self.reply
+  if not cancelled and reply and not reply.mark and reply.candidate then
+    mark_reply(self, reply.candidate)
+  end
   self.turn_done_fired = true
 end
 
 ---Forget active response coordinates after completion or error.
 ---@param self louiselm.ui.ChatBuffer
 function Buffer:reset_response()
-  self.response_tail = nil
-  self.response_started = false
+  self.message = nil
   self.last_block_kind = nil
 end
 
@@ -1248,6 +1280,7 @@ end
 ---@param message string
 function Buffer:error(message)
   self.pending_terminal_completion = nil
+  self.reply = nil
   close_thought_fold_run(self)
   local line = insert_transcript(self, { "Error: " .. message })
   nvim.api.nvim_buf_set_extmark(self.buffer, nvim.api.nvim_create_namespace("louiselm.chat.errors"), line, 0, {
@@ -1351,8 +1384,7 @@ function M.new(state, options)
     window = window,
     prompt_line = HEADER_LINE_COUNT + 1,
     transcript_tail = nil,
-    response_tail = nil,
-    response_started = false,
+    reply_namespace = nvim.api.nvim_create_namespace("louiselm.chat.reply"),
     turn_prose = "",
     turn_done_fired = false,
     last_block_kind = nil,
