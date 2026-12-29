@@ -1,5 +1,5 @@
 ---@class louiselm.dev.MockAgentOptions
----@field mode? "echo"|"static"|"permission"|"crash"|"hold" Response behavior. Defaults to echo.
+---@field mode? "echo"|"static"|"permission"|"permission_cancel"|"crash"|"hold" Response behavior. Defaults to echo.
 ---@field response? string Static response text.
 ---@field chunks? fun(): string? Iterator of text chunks to emit before the final response.
 ---@field crash_on? "initialize"|"session/new"|"session/load"|"session/prompt" Crash before handling a request.
@@ -141,6 +141,16 @@ local function handle_message(message, state, options, interaction)
       state.pending_request = nil
       local prompt = state.pending_prompt
       if prompt ~= nil then
+        local choice = type(message.result) == "table" and message.result.outcome
+        if
+          options.mode == "permission_cancel"
+          and type(choice) == "table"
+          and choice.outcome == "selected"
+          and choice.optionId == "reject"
+        then
+          finish_cancelled_prompt(state)
+          return true
+        end
         local response = interaction
             and nvim.json.encode({ id = message.id, result = message.result, error = message.error })
           or configured_response(options)
@@ -318,7 +328,8 @@ local function handle_message(message, state, options, interaction)
     for _, update in ipairs(options.prompt_updates or {}) do
       write_notification("session/update", { sessionId = prompt.session_id, update = update })
     end
-    if interaction ~= nil or options.mode == "permission" then
+    local permission_mode = options.mode == "permission" or options.mode == "permission_cancel"
+    if interaction ~= nil or permission_mode then
       state.pending_request = 1000 + state.next_request
       state.next_request = state.next_request + 1
     end
@@ -328,7 +339,7 @@ local function handle_message(message, state, options, interaction)
       request.params.sessionId = prompt.session_id
       request.params.toolCallId = "mock-interaction-" .. state.pending_request
       write_message(request)
-    elseif options.mode == "permission" then
+    elseif permission_mode then
       local permission = options.permission
         or {
           toolCall = {

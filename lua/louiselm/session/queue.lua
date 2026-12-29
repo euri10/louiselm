@@ -1761,7 +1761,8 @@ pump = function(self)
             completed.active, completed.active_status, completed.active_turn_id = nil, nil, nil
             self.current_turn_id = nil
           end
-          if outcome ~= "completed" then
+          local cancelled = turn_error == nil and type(result) == "table" and result.stopReason == "cancelled"
+          if outcome ~= "completed" and not (cancelled and dispatched and empty_and_certain(completed)) then
             completed.paused = true
             completed.reason = turn_error or (delivery_unknown and "turn outcome is unknown" or "turn cancelled")
             self.pause_requested = true
@@ -1841,7 +1842,10 @@ function Queue:observe(event)
       )
     end
   elseif event.type == "turn_done" and type(event.data) == "table" and event.data.stopReason == "cancelled" then
-    self:pause("turn cancelled; review the queue")
+    -- The queued turn's callback checks dispatch and earlier admissions in order.
+    if self.current_turn_id == nil or self.current_turn_id ~= self.session.state.turn_id then
+      self:pause("turn cancelled; review the queue")
+    end
   elseif event.type == "admission_settled" and self.replacement_turn_id == event.data.turn_id then
     local data = event.data
     if data.result == "dispatched" then

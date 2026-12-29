@@ -1321,6 +1321,75 @@ T["a full queue refuses Chat Send and preserves the private draft"] = function()
   MiniTest.expect.equality(notifications[1]:find("queue is full", 1, true) ~= nil, true)
 end
 
+-- louiselm-wfae7 observed a refusal and a cancelled turn, without a wire
+-- capture. The mock orders the cancellation after the operator's reply.
+local function refuse_edit(when)
+  local _, session = fixture(nil, nil, "permission_cancel")
+  local permissions, dispatched, order = {}, {}, {}
+  session:on(function(event)
+    if event.type == "prompt_dispatched" then
+      dispatched[#dispatched + 1] = event.data.display_text
+    elseif event.type == "permission_requested" then
+      permissions[#permissions + 1] = event
+    elseif event.type == "permission_resolved" then
+      order[#order + 1] = event.type
+    elseif event.type == "turn_done" then
+      order[#order + 1] = event.data.stopReason
+      if when == "during" then
+        assert(session:enqueue("waiting", function(id, err)
+          assert(id, err)
+        end))
+      end
+    end
+  end)
+  assert(admit(session, "first edit"))
+  wait_for(function()
+    return #permissions == 1
+  end)
+  if when == "before" then
+    assert(admit(session, "waiting"))
+  end
+  assert(permissions[1].respond({ outcome = { outcome = "selected", optionId = "reject" } }))
+  wait_for(function()
+    local queue = session:queue_inspect()
+    return #order == 2 and not queue.pending and queue.active == nil
+  end)
+  MiniTest.expect.equality(order, { "permission_resolved", "cancelled" })
+  MiniTest.expect.equality(session:queue_inspect().stop, nil)
+  MiniTest.expect.equality(dispatched, { "first edit" })
+  return session, permissions, dispatched
+end
+
+T["a refused edit followed by Agent cancellation lets one fresh Send through"] = function()
+  local session, permissions, dispatched = refuse_edit()
+  local settled = session:queue_inspect()
+  assert(admit(session, "second edit"))
+  wait_for(function()
+    local queue = session:queue_inspect()
+    return #permissions == 2 or (queue.paused and not queue.pending)
+  end)
+  MiniTest.expect.equality(#session:queue_inspect().entries, 0)
+  MiniTest.expect.equality({ settled.paused, settled.uncertain, settled.reason }, { false, false })
+  MiniTest.expect.equality(dispatched, { "first edit", "second edit" })
+  MiniTest.expect.equality(#permissions, 2)
+end
+
+for _, when in ipairs({ "before", "during" }) do
+  T["Send " .. when .. " Agent cancellation waits for Continue after a refused edit"] = function()
+    local session, permissions, dispatched = refuse_edit(when)
+    local queue = session:queue_inspect()
+    MiniTest.expect.equality(queue.paused, true)
+    MiniTest.expect.equality(queue.entries[1].display_text, "waiting")
+    assert(change(function(callback)
+      return session:queue_continue(queue.revision, callback)
+    end))
+    wait_for(function()
+      return #permissions == 2
+    end)
+    MiniTest.expect.equality(dispatched, { "first edit", "waiting" })
+  end
+end
+
 T["a confirmed Stop on an empty queue lets the next Send dispatch"] = function()
   local _, session = fixture(nil, nil, "hold")
   local dispatched = 0
