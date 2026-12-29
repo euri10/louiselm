@@ -58,6 +58,7 @@ local nvim = vim
 ---@field acp_session_id? string Agent-side conversation identifier, once available.
 ---@field temporary? boolean True for a live-only conversation requested without a Codex transcript.
 ---@field status louiselm.session.Status Lifecycle state.
+---@field stop_recovery? {revision: integer, siblings: string[]} Silent Stop offer and other local Session IDs sharing this process.
 ---@field disposal_reason? string Operator-facing reason retained after explicit disposal.
 ---@field working_dir string ACP working directory.
 ---@field current_turn integer Accepted prompt attempts in this local Session, including failed admission; not durable identity.
@@ -146,6 +147,8 @@ local nvim = vim
 ---@field history louiselm.session.History Bounded projection of this Session's owned conversation.
 ---@field client louiselm.acp.Client? ACP client.
 ---@field shared_member? louiselm.session.SharedMember Internal registration for a delegated worker sharing its ACP connection.
+---@field stop_watch? {progress?: boolean, revision?: integer} Owned by one pending Stop.
+---@field stop_revision? integer Distinguishes successive offers even within one turn.
 ---@field attention_stop_verified fun(self: louiselm.session.Session): boolean Confirmed process exit.
 ---@field acp_session_id string? Agent-side session identifier.
 ---@field load_session_id string? Agent-side session identifier to load.
@@ -233,6 +236,7 @@ local ACP_RESOURCE_NOT_FOUND = -32002
 -- ACP: without a bound, a Session stuck "starting" stays there forever with
 -- no error (louiselm-8hau).
 local DEFAULT_START_TIMEOUT_MS = 20000
+local STOP_CHECK_MS = 5000
 
 -- Keep only the most recent stderr output so an agent that prints
 -- continuously cannot grow this without bound; the failure text that matters
@@ -485,6 +489,7 @@ local function set_status(self, status)
     return
   end
   local previous_status = self.state.status
+  self.stop_watch = nil
   self.state.status = status
   local completed
   if status == "ready" then
@@ -509,6 +514,42 @@ local function set_status(self, status)
     "state_changed",
     { status = status, previous_status = previous_status, activity = self.state.activity, unread_turn_id = completed }
   )
+end
+
+-- One timer per pending Stop, even if the Agent streams while winding down.
+-- Silence is never proof of cancellation. Only offer a choice.
+---@param self louiselm.session.Session
+local function watch_stop(self)
+  if self.state.status ~= "cancelling" then
+    return
+  end
+  local watch = {}
+  self.stop_watch = watch
+  local function check()
+    if self.stop_watch ~= watch then
+      return
+    end
+    if watch.progress then
+      watch.progress = false
+      self.schedule(STOP_CHECK_MS, check)
+      return
+    end
+    self.stop_revision = (self.stop_revision or 0) + 1
+    watch.revision = self.stop_revision
+    emit(self, "state_changed", { status = "cancelling", activity = self.state.activity })
+  end
+  self.schedule(STOP_CHECK_MS, check)
+end
+
+---@param self louiselm.session.Session
+local function stop_progress(self)
+  local watch = self.stop_watch
+  if watch and watch.revision then
+    watch_stop(self)
+    emit(self, "state_changed", { status = "cancelling", activity = self.state.activity })
+  elseif watch then
+    watch.progress = true
+  end
 end
 
 ---@type fun(self: louiselm.session.Session, result: "dispatched"|"not_sent"|"cancelled"|"uncertain", reason?: string)
@@ -1046,6 +1087,7 @@ local function handle_notification(self, message)
   end
 
   local update_type = update.sessionUpdate
+  stop_progress(self)
   if update_type == "tool_call_update" or update_type == "tool_call" then
     update = TerminalOutput.consume(self, update)
     if not update then
@@ -1379,6 +1421,9 @@ end
 ---@param request louiselm.acp.JsonRpcRequest
 ---@param respond fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string?
 local function handle_request(self, request, respond)
+  if type(request.params) == "table" and request.params.sessionId == self.acp_session_id then
+    stop_progress(self)
+  end
   if request.method == "_louiselm/bulkRead" then
     BulkRead.request(self, request.params, function(result)
       local sent, err = respond(result)
@@ -2285,6 +2330,18 @@ end
 ---@return louiselm.session.State state Copy of current state.
 function Session:inspect()
   local state = nvim.deepcopy(self.state)
+  local revision = self.stop_watch and self.stop_watch.revision
+  if revision then
+    local siblings = {}
+    if self.shared_member then
+      for _, member in ipairs(self.shared_member.process.members) do
+        if member.session ~= self and not member.closing then
+          siblings[#siblings + 1] = member.session.state.id
+        end
+      end
+    end
+    state.stop_recovery = { revision = revision, siblings = siblings }
+  end
   state.reader = BulkRead.inspect(self)
   local admission = self.admission
   if admission and admission.decision_recorded and state.auto_available then
@@ -3498,7 +3555,7 @@ function Session:prompt_phone(text, gate, callback, identity)
   return prompt_session(self, text, callback, nil, text, gate)
 end
 
-local function cancel_turn(self)
+local function cancel_turn(self, replacing)
   if
     self.state.status == "ready"
     and self.queue ~= nil
@@ -3599,10 +3656,13 @@ local function cancel_turn(self)
     return false, cancellation_error
   end
   clear_session_failure(self)
+  if not replacing and not self.stop_watch then
+    watch_stop(self)
+  end
   return true
 end
 
-local function tracked_cancel(self, target)
+local function tracked_cancel(self, target, replacing)
   if self.queue == nil then
     local queue, err = Queue.new(self, self.owner.queue_store)
     if queue == nil then
@@ -3615,7 +3675,7 @@ local function tracked_cancel(self, target)
     or self.state.status == "preparing"
     or (self.state.status == "prompting" and self.recording_turn ~= nil and not self.recording_turn.dispatched)
   queue:record_stop(target, "requesting")
-  local sent, err = cancel_turn(self)
+  local sent, err = cancel_turn(self, replacing)
   queue:record_stop(target, sent and (local_only and "not_sent" or "requested") or "unknown")
   return sent, err
 end
@@ -3630,6 +3690,7 @@ function Session:cancel()
     vetoed = self.queue:veto_replacement(self.state.turn_id)
   end
   if vetoed and self.state.status == "cancelling" then
+    watch_stop(self)
     if not self.queue.stop_pending then
       self.queue:record_stop(self.state.turn_id, "vetoed")
     end
@@ -3662,6 +3723,7 @@ function Session:stop(turn_id)
     return true
   end
   if vetoed and self.state.status == "cancelling" then
+    watch_stop(self)
     if not self.queue.stop_pending then
       self.queue:record_stop(turn_id, "vetoed")
     end
@@ -3714,7 +3776,7 @@ local function stop_and_send(self, turn_id, prompt, callback, correlation, displ
     contexts or {},
     callback,
     function()
-      return tracked_cancel(self, turn_id)
+      return tracked_cancel(self, turn_id, true)
     end,
     phone_authority
   )

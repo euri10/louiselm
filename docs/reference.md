@@ -260,6 +260,14 @@ queue resumes on its own. If you reject an edit and the Agent confirms
 cancellation, you can send a fresh question as soon as the queue is empty.
 Instructions submitted before cancellation finishes still wait for Continue.
 
+If the Agent stays silent for five seconds after Stop, Chat shows **No reply**.
+Run `:LouiselmCancel` again to review the affected Session and any others
+sharing its process. **Keep waiting** leaves everything open. **Close this
+Session** keeps your draft and discards queued prompts. Other Sessions stay
+open. The outcome of the interrupted turn is uncertain. Check the work before
+sending again. Use `:LouiselmResume` to reload a saved conversation yourself.
+A reply clears the offer. Ordinary prompts have no silence timeout.
+
 If recording fails before dispatch, fix the reported problem
 and choose **Continue queue** in `:LouiselmQueue`. The held instruction goes
 first with its original context. **Replace** creates a new text-only instruction.

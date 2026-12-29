@@ -454,7 +454,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Prompt silence has no time limit. A quiet or reconnecting Agent keeps its Session active until it responds, reports an error, or you dispose it. Use :LouiselmCancel to request cancellation; dispose the Session if the Agent cannot respond. LouiseLM never resubmits an interrupted prompt automatically.",
+        "Prompt silence has no time limit. Use :LouiselmCancel to request Stop. After five seconds of silence, Chat shows No reply. Run :LouiselmCancel again to see which Sessions share the process. Keep waiting leaves them open. Close this Session keeps your draft and discards queued prompts. Other Sessions stay open. The outcome is uncertain. Check the work before sending again. A reply clears the offer. LouiseLM never resubmits an interrupted prompt automatically.",
         context
       )
       append_prose(

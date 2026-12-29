@@ -200,6 +200,11 @@ local STATUS_LABELS = {
 ---@param state louiselm.session.State
 ---@return string
 local function turn_label(state)
+  if state.stop_recovery then
+    local siblings = state.stop_recovery.siblings
+    return "No reply · :LouiselmCancel for options"
+      .. (#siblings > 0 and " · Process shared with " .. table.concat(siblings, ", ") or "")
+  end
   if state.status == "disposed" and state.disposal_reason ~= nil then
     return single_line(state.disposal_reason)
   end

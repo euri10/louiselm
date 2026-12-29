@@ -646,6 +646,147 @@ local function worker_pair()
   return api, processes, a, b, advance
 end
 
+-- Silent hold mock in louiselm-onwi6. Use the same order with a controlled
+-- clock. Activity while the picker is open and the shared worker are synthetic.
+local function stop_chat(api, session)
+  local chat =
+    assert(require("louiselm.ui.chat").new(api, { start_insert_on_switch = false, markdown_highlighting = false }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(session))
+  local function shows(text)
+    local lines = nvim.api.nvim_buf_get_lines(assert(chat:buffer()), 0, -1, false)
+    return table.concat(lines, "\n"):find(text, 1, true) ~= nil
+  end
+  assert(submit(session, "read"))
+  assert(nvim.wait(1000, function()
+    return shows("> read")
+  end))
+  chat.views[session:inspect().id].renderer:replace_prompt("keep draft")
+  return chat, shows
+end
+
+T["Stop"] = MiniTest.new_set()
+T["Stop"]["old timers cannot offer recovery on a different Stop or after Disposal"] = function()
+  local _, processes, a, b, advance = worker_pair()
+  local process = processes[1]
+  local first = assert(submit(a, "first"))
+  assert(a:stop(first))
+  advance(4000)
+  respond(process, 4, { stopReason = "cancelled" })
+  assert(submit(a, "second"))
+  assert(a:cancel())
+  advance(1000)
+  MiniTest.expect.equality(a:inspect().stop_recovery, nil)
+  notification(process, "session/update", {
+    sessionId = "a",
+    update = { sessionUpdate = "agent_message_chunk", content = { type = "text", text = "working" } },
+  })
+  advance(4000)
+  MiniTest.expect.equality(a:inspect().stop_recovery, nil)
+  advance(5000)
+  assert(a:inspect().stop_recovery, "no recovery after a quiet interval")
+  assert(submit(b, "sibling"))
+  assert(b:cancel())
+  assert(b:dispose())
+  advance(10000)
+  MiniTest.expect.equality(b:inspect().stop_recovery, nil)
+  MiniTest.expect.equality(a:inspect().stop_recovery.siblings, {})
+end
+
+T["Stop"]["silence only offers a choice after Stop and a late answer withdraws it"] = function()
+  local api, processes, a, _, advance = worker_pair()
+  local process = processes[1]
+  local chat, shows = stop_chat(api, a)
+  advance(720000)
+  MiniTest.expect.equality({ a:inspect().status, a:inspect().stop_recovery }, { "prompting" })
+  assert(chat:cancel())
+  local writes = #process.writes
+  advance(4999)
+  MiniTest.expect.equality(a:inspect().stop_recovery, nil)
+  advance(1)
+  assert(
+    nvim.wait(1000, function()
+      return shows(":LouiselmCancel")
+    end),
+    "missing recovery action after Stop"
+  )
+  for _, choice in ipairs({ "1", "0" }) do
+    nvim.api.nvim_feedkeys(choice .. "\r", "nt", false)
+    assert(chat:cancel())
+    MiniTest.expect.equality({ a:inspect().status, process.closed, #process.writes }, { "cancelling", false, writes })
+    assert(shows("> keep draft"))
+  end
+  -- The native selector pumps scheduled events. A late chunk invalidates
+  -- the choice even though the same Session is still cancelling.
+  nvim.schedule(function()
+    notification(process, "session/update", {
+      sessionId = "a",
+      update = { sessionUpdate = "agent_message_chunk", content = { type = "text", text = "late" } },
+    })
+    nvim.api.nvim_input("2\r")
+  end)
+  assert(chat:cancel())
+  MiniTest.expect.equality({ a:inspect().status, a:inspect().stop_recovery }, { "cancelling" })
+  assert(nvim.wait(1000, function()
+    return shows("late") and not shows(":LouiselmCancel")
+  end))
+  advance(5000)
+  assert(a:inspect().stop_recovery)
+  respond(process, 4, { stopReason = "cancelled" })
+  advance(720000)
+  assert(nvim.wait(1000, function()
+    return shows("status=ready") and not shows(":LouiselmCancel")
+  end))
+  MiniTest.expect.equality({ process.closed, #process.writes, a:inspect().stop_recovery }, { false, writes })
+end
+
+for _, shared in ipairs({ false, true }) do
+  T["Stop"]["explicit close retains draft without resend, shared: " .. tostring(shared)] = function()
+    local api, processes, a, b, advance
+    if shared then
+      api, processes, a, b, advance = worker_pair()
+    else
+      processes = fake_processes()
+      local schedule
+      schedule, advance = fake_clock()
+      api = shared_api()
+      a = assert(api:create_session("agent", { schedule = schedule }))
+      respond(processes[1], 1, { protocolVersion = 1, agentCapabilities = {} })
+      respond(processes[1], 2, { sessionId = "a" })
+    end
+    local process = processes[1]
+    local chat, shows = stop_chat(api, a)
+    assert(chat:cancel())
+    advance(5300)
+    local recovery = assert(a:inspect().stop_recovery, "no recovery after Stop")
+    MiniTest.expect.equality(recovery.siblings, shared and { b:inspect().id } or {})
+    assert(nvim.wait(1000, function()
+      return shows(":LouiselmCancel") and (not shared or shows(b:inspect().id))
+    end))
+    local writes = #process.writes
+    nvim.api.nvim_feedkeys("2\r", "nt", false)
+    assert(chat:cancel())
+    if shared then
+      local close = assert(Protocol.decode(process.writes[writes + 1]:sub(1, -2)))
+      MiniTest.expect.equality({ close.method, close.params.sessionId }, { "session/close", "a" })
+      advance(2000)
+      assert(nvim.wait(3000, function()
+        return shows("Close was not confirmed")
+      end))
+      MiniTest.expect.equality(b:inspect().status, "ready")
+    end
+    assert(nvim.wait(3000, function()
+      return shows("outcome uncertain") and shows(":LouiselmResume") and shows("> keep draft")
+    end))
+    respond(process, shared and 4 or 3, { stopReason = "cancelled" })
+    advance(720000)
+    MiniTest.expect.equality({ a:inspect().status, a:inspect().stop_recovery }, { "disposed" })
+    MiniTest.expect.equality({ process.closed, #process.writes }, { not shared, writes + (shared and 1 or 0) })
+  end
+end
+
 T["delegated processes"]["reject duplicate loads without dropping a replacement created in the callback"] = function()
   local api, _, a, b = worker_pair()
   local replacement

@@ -309,6 +309,7 @@ string|table
 - `skills_policy: "inject"|"native"|"off"` -- Effective session-static Agent Skills policy.
 - `source: "loaded"|"new"` -- Whether the session was created or restored.
 - `status: "admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+8)` -- Lifecycle state.
+- `stop_recovery: { revision: integer, siblings: string[] }?` -- Silent Stop offer and other local Session IDs sharing this process.
 - `temporary: boolean?` -- True for a live-only conversation requested without a Codex transcript.
 - `turn_id: string?` -- Durable identity of the latest accepted prompt attempt; independent of local turn ordinal.
 - `turn_identity: (louiselm.session.TurnIdentity)?` -- Owned identity for the latest accepted attempt; later option changes never rewrite it.
@@ -449,6 +450,8 @@ string|table
 - `stderr_buffer: string` -- Recent stderr output from the agent process, most-recent-last.
 - `stop: fun(self: louiselm.session.Session, turn_id: string):boolean, string?` -- Stop an exact reviewed turn.
 - `stop_and_send: fun(self: louiselm.session.Session, turn_id: string, prompt: string|table, callback: fun(id?: string, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]):boolean, string?` -- Reserve one replacement and stop the exact turn.
+- `stop_revision: integer?` -- Distinguishes successive offers even within one turn.
+- `stop_watch: { progress: boolean?, revision: integer? }?` -- Owned by one pending Stop.
 - `terminal_output: (louiselm.session.TerminalOutput)?` -- Negotiated command output owned by this Session.
 - `transcript: louiselm.session.Transcript` -- Conversation owned for this Session's lifetime.
 - `transcript_turn: integer` -- Observed replay turns plus locally dispatched prompts, excluding unsent attempts.

@@ -3088,7 +3088,43 @@ function Chat:cancel()
   if view == nil then
     return false, "no chat session is attached"
   end
-  return view.session:cancel()
+  local state = view.session:inspect()
+  local offer = state.stop_recovery
+  if not offer then
+    return view.session:cancel()
+  end
+  local prompt = "No reply to Stop in " .. state.id .. ". The turn outcome is uncertain."
+  if #offer.siblings > 0 then
+    prompt = prompt .. " The shared process stays open for " .. table.concat(offer.siblings, ", ") .. "."
+  end
+  if state.temporary then
+    prompt = prompt .. " This temporary Session cannot resume."
+  end
+  if has_queued_work(view.session) then
+    prompt = prompt .. " Closing discards queued prompts."
+  end
+  local close = "Close this Session and keep the draft"
+  Picker.select({ "Keep waiting", close }, { prompt = prompt }, function(choice)
+    if choice ~= close or self.disposed or self.current_id ~= state.id or self.views[state.id] ~= view then
+      return
+    end
+    -- The Agent can answer or a shared worker can join while the picker is open.
+    if not nvim.deep_equal(view.session:inspect().stop_recovery, offer) then
+      return
+    end
+    local function finished(ok)
+      if
+        not ok
+        and not self.disposed
+        and self.views[state.id] == view
+        and nvim.api.nvim_buf_is_valid(view.renderer.buffer)
+      then
+        view.renderer:failure("Close was not confirmed. Check the Agent before sending again.")
+      end
+    end
+    view.session:dispose("Closed after Stop · turn outcome uncertain", finished)
+  end)
+  return true
 end
 
 ---Stop the exact active turn and reserve the current visible draft and context.
