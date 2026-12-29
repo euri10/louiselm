@@ -1828,6 +1828,10 @@ Session API                                                     *louiselm-api*
   contents. If nobody answered or saved the function successfully, the Session
   cancels that request once. A failed listener cannot approve it later.
 
+  Session and Account limits observers also keep receiving updates when
+  another observer fails. The source Session emits listener_failed once per
+  affected update. Its data.event_type is session_observer or agent_limits.
+
   session:read_history({ before = 0, limit = 50, revision = 0 }, callback)
   reads a bounded conversation page. Continue with its subject, revision and
   next_before as before; changes or Disposal return stale_subject and require

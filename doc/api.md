@@ -1410,7 +1410,7 @@ louiselm.session.InteractionCancelled|louiselm.session.PlanReviewResponse|louise
 
 ### louiselm.session.ListenerFailedEvent
 
-- `data: { event_type: "admission_decided"|"admission_settled"|"answer_seen"|"chunk"|"classifier_changed"...(+25), message: string }` -- One diagnostic per failed delivery. Contains no exception text or event payload. The turn continues.
+- `data: { event_type: "admission_decided"|"admission_settled"|"agent_limits"|"answer_seen"|"chunk"...(+27), message: string }` -- One diagnostic per failed delivery, including Session and Account limits observers. Contains no exception text or event payload. The turn continues.
 - `session_id: string` -- Local session identifier.
 - `type: "listener_failed"`
 

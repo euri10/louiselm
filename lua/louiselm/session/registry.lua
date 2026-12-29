@@ -1,6 +1,7 @@
 local Agent = require("louiselm.agent")
 local Acp = require("louiselm.acp")
 local Permission = require("louiselm.permission")
+local Events = require("louiselm.session.events")
 local Lifecycle = require("louiselm.session.lifecycle")
 local Limits = require("louiselm.session.limits")
 local Quota = require("louiselm.session.quota")
@@ -97,6 +98,13 @@ end
 local registries = {} ---@type louiselm.session.Registry[]
 local session_observers = {} ---@type table<fun(session: louiselm.session.Session, present: boolean, existing: boolean), boolean>
 
+local function publish_session(session, present, initial)
+  local observers = initial and { [initial] = true } or session_observers
+  Events.notify_observers(session, "session_observer", observers, function(callback)
+    callback(session, present, initial ~= nil)
+  end)
+end
+
 ---Observe Session creation and removal across explicitly owned registries.
 ---The returned function releases the observer; callbacks run on the creating
 ---or disposing Session's existing event boundary. The third argument distinguishes
@@ -109,18 +117,12 @@ function M.observe_sessions(callback)
     for _, id in ipairs(registry.order) do
       local session = registry.sessions[id]
       if session ~= nil then
-        callback(session, true, true)
+        publish_session(session, true, callback)
       end
     end
   end
   return function()
     session_observers[callback] = nil
-  end
-end
-
-local function publish_session(session, present)
-  for callback in pairs(session_observers) do
-    callback(session, present, false)
   end
 end
 
@@ -133,14 +135,14 @@ end
 ---@field turn_active boolean Whether a prompt or autonomous agent processing is still active.
 
 ---@param self louiselm.session.Registry
----@param agent_name string
+---@param source louiselm.session.Session
 ---@param state louiselm.session.LimitsState
 ---@return louiselm.session.LimitsState state
-local function set_agent_limits(self, agent_name, state)
-  self.agent_limits[agent_name] = state
-  for listener in pairs(self.agent_limits_listeners) do
+local function set_agent_limits(self, source, state)
+  self.agent_limits[state.agent] = state
+  Events.notify_observers(source, "agent_limits", self.agent_limits_listeners, function(listener)
     listener(nvim.deepcopy(state))
-  end
+  end)
   return state
 end
 
@@ -1297,11 +1299,12 @@ local function superseded(self, agent_name, capability)
 end
 
 ---@param self louiselm.session.Registry
----@param agent_name string
+---@param source louiselm.session.Session
 ---@param message string
 ---@param rejection? louiselm.session.QuotaExceeded
 ---@return louiselm.session.LimitsState state
-local function limits_failure(self, agent_name, message, rejection)
+local function limits_failure(self, source, message, rejection)
+  local agent_name = source.state.agent
   local previous = self.agent_limits[agent_name]
   local state = {
     agent = agent_name,
@@ -1311,28 +1314,28 @@ local function limits_failure(self, agent_name, message, rejection)
     error = message,
     quota_exceeded = rejection or (previous and previous.quota_exceeded),
   }
-  return set_agent_limits(self, agent_name, state)
+  return set_agent_limits(self, source, state)
 end
 
 ---@param self louiselm.session.Registry
----@param agent_name string
+---@param source louiselm.session.Session
 ---@param value unknown
 ---@param capability louiselm.session.LimitsCapability
 ---@return louiselm.session.LimitsState state
 ---@return string? error_message
-local function accept_limits(self, agent_name, value, capability)
+local function accept_limits(self, source, value, capability)
   local snapshot, validation_error = Limits.snapshot(value, capability)
   if snapshot == nil then
     local message = "malformed ACP account limits snapshot: " .. (validation_error or "invalid data")
-    return limits_failure(self, agent_name, message), message
+    return limits_failure(self, source, message), message
   end
   local state = {
-    agent = agent_name,
+    agent = source.state.agent,
     status = snapshot_status(snapshot),
     snapshot = snapshot,
     updated_at = os.time(),
   }
-  return set_agent_limits(self, agent_name, state)
+  return set_agent_limits(self, source, state)
 end
 
 ---Return the current Agent-level account-limit state without starting or refreshing an Agent.
@@ -1400,10 +1403,10 @@ function Registry:refresh_agent_limits(agent_name, callback)
     updated_at = previous and previous.updated_at or nil,
     quota_exceeded = previous and previous.quota_exceeded,
   }
-  set_agent_limits(self, agent_name, loading)
+  set_agent_limits(self, source, loading)
   local client = source.client
   if client == nil then
-    local state = limits_failure(self, agent_name, "ACP account limits source disappeared")
+    local state = limits_failure(self, source, "ACP account limits source disappeared")
     callback(nvim.deepcopy(state), state.error)
     return true
   end
@@ -1430,17 +1433,17 @@ function Registry:refresh_agent_limits(agent_name, callback)
         else
           message = "ACP quota/status failed (error " .. rpc_error.code .. ")"
         end
-        local state = limits_failure(self, agent_name, message, rejection)
+        local state = limits_failure(self, source, message, rejection)
         callback(nvim.deepcopy(state), message)
         return
       end
-      local state, validation_error = accept_limits(self, agent_name, result, capability)
+      local state, validation_error = accept_limits(self, source, result, capability)
       callback(nvim.deepcopy(state), validation_error)
     end
   )
   if request_id == nil then
     local message = "ACP account limits read failed: " .. (request_error or "request could not be sent")
-    local state = limits_failure(self, agent_name, message)
+    local state = limits_failure(self, source, message)
     callback(nvim.deepcopy(state), message)
     return false, message
   end
@@ -1461,7 +1464,7 @@ function Registry:quota_exceeded(session, data)
   local state = self:inspect_agent_limits(agent)
   if state then
     state.quota_exceeded = Quota.exceeded(state.snapshot, data)
-    set_agent_limits(self, agent, state)
+    set_agent_limits(self, session, state)
   end
 end
 
@@ -1513,7 +1516,7 @@ function Registry:handle_agent_notification(session, message)
   if superseded(self, session_state.agent, capability) then
     return
   end
-  accept_limits(self, session_state.agent, message.params, capability)
+  accept_limits(self, session, message.params, capability)
 end
 
 ---List persistent and live remembered permission rules.

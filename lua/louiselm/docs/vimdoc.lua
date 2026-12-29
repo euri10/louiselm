@@ -296,6 +296,11 @@ local function emit_api(lines, context)
   )
   append_prose(
     lines,
+    "Session and Account limits observers also keep receiving updates when another observer fails. The source Session emits listener_failed once per affected update. Its data.event_type is session_observer or agent_limits.",
+    context
+  )
+  append_prose(
+    lines,
     "session:read_history({ before = 0, limit = 50, revision = 0 }, callback) reads a bounded conversation page. Continue with its subject, revision and next_before as before; changes or Disposal return stale_subject and require a fresh first page. The page reports replay and archive availability, redaction, missing content and truncation. The returned function cancels the callback. Remote delivery requires independent authorization for the exact Session.",
     context
   )

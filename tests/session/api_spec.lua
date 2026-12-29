@@ -2343,6 +2343,96 @@ T["identity"]["rejects a caller identity that is missing or not a string"] = fun
   MiniTest.expect.equality({ Session.identity(42) }, { nil, "acp_session_id must be a non-empty string" })
 end
 
+T["new"]["Session observers survive failures on creation, initial enumeration and removal"] = function()
+  local observe = require("louiselm.session.registry").observe_sessions
+  local processes = fake_processes()
+  local calls, seen, failures = 0, {}, {}
+  -- The set has no iteration order. Make the first two deliveries fail either way.
+  local function listen(session, present, existing)
+    calls = calls + 1
+    if calls % 3 ~= 0 then
+      error("PRIVATE observer")
+    end
+    seen[#seen + 1] = { session:inspect().id, present, existing }
+  end
+  for _ = 1, 3 do
+    MiniTest.finally(observe(function(...)
+      listen(...)
+    end))
+  end
+  local api = assert(new_api({ agent = { provider = "test-service", command = "agent" } }))
+  local session = assert(api:create_session("agent", {
+    on_event = function(event)
+      if event.type == "listener_failed" then
+        failures[#failures + 1] = event.data
+        error("PRIVATE diagnostic")
+      end
+    end,
+  }))
+  respond(processes[1], 1, { protocolVersion = 1 })
+  respond(processes[1], 2, { sessionId = "agent-acp" })
+  wait_ready(session)
+
+  local initial
+  local unsubscribe = observe(function(current, present, existing)
+    initial = { current:inspect().id, present, existing }
+    error("PRIVATE enumeration")
+  end)
+  MiniTest.finally(unsubscribe)
+  unsubscribe()
+  assert(session:dispose())
+  MiniTest.expect.equality(initial, { "session-1", true, true })
+  MiniTest.expect.equality(seen, { { "session-1", true, false }, { "session-1", false, false } })
+  MiniTest.expect.equality(api:list_sessions(), {})
+  local diagnostic = { event_type = "session_observer", message = "A Session event listener failed." }
+  MiniTest.expect.equality(failures, { diagnostic, diagnostic, diagnostic })
+end
+
+T["new"]["Account limits observers survive failures on refresh and incoming updates"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test-service", command = "agent" } }))
+  local session, process = start_ready_session(api, processes, "agent", "/tmp", limits_capabilities())
+  local calls, seen, failures = 0, {}, {}
+  session:on(function(event)
+    if event.type == "listener_failed" then
+      failures[#failures + 1] = event.data
+    end
+  end)
+  local function listen(state)
+    calls = calls + 1
+    if calls % 2 == 1 then
+      state.status = "PRIVATE"
+      error("PRIVATE limits")
+    end
+    seen[#seen + 1] = state.status
+  end
+  local one = assert(api:on_agent_limits(listen))
+  local two = assert(api:on_agent_limits(function(state)
+    listen(state)
+  end))
+  local refreshed
+  assert(api:refresh_agent_limits("agent", function(state)
+    refreshed = state.status
+  end))
+  respond(process, 3, { buckets = {}, unlimited = true })
+  local timer = assert(nvim.uv.new_timer())
+  timer:start(0, 0, function()
+    timer:close()
+    notification(process, LIMITS_UPDATED_METHOD, { buckets = {} })
+  end)
+  assert(nvim.wait(1000, function()
+    return #seen == 3
+  end))
+  one()
+  two()
+  notification(process, LIMITS_UPDATED_METHOD, { buckets = {}, unlimited = true })
+  MiniTest.expect.equality(refreshed, "unlimited")
+  MiniTest.expect.equality(seen, { "loading", "unlimited", "empty" })
+  MiniTest.expect.equality(assert(api:inspect_agent_limits("agent")).status, "unlimited")
+  local diagnostic = { event_type = "agent_limits", message = "A Session event listener failed." }
+  MiniTest.expect.equality(failures, { diagnostic, diagnostic, diagnostic })
+end
+
 T["new"]["reads and receives normalized Agent account limits through an advertised ACP extension"] = function()
   local processes, original_system = fake_processes()
   local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))

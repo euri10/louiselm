@@ -4185,10 +4185,10 @@ local function dispose(self, reason, callback, abandoning)
             return false, "Session changed before its local view was released"
           end
           queue:detach()
-          self.emitter:clear()
           if current == self then
             self.owner:remove_session(self.state.id)
           end
+          self.emitter:clear()
           return true
         end
       end
@@ -4196,12 +4196,12 @@ local function dispose(self, reason, callback, abandoning)
       return
     end
     set_status(self, "disposed")
-    self.emitter:clear()
     if retire_now then
       self.owner.stopping[self.state.id] = nil
     else
       self.owner:remove_session(self.state.id)
     end
+    self.emitter:clear()
     if needs_fence then
       notify_callbacks(self.disposal_local_failure == nil, self.disposal_local_failure)
     else

@@ -280,7 +280,7 @@
 
 ---@class louiselm.session.ListenerFailedEvent: louiselm.session.EventBase
 ---@field type "listener_failed"
----@field data { event_type: louiselm.session.EventType, message: string } One diagnostic per failed delivery. Contains no exception text or event payload. The turn continues.
+---@field data { event_type: louiselm.session.EventType|"session_observer"|"agent_limits", message: string } One diagnostic per failed delivery, including Session and Account limits observers. Contains no exception text or event payload. The turn continues.
 
 ---@class louiselm.session.ErrorEvent: louiselm.session.EventBase
 ---@field type "error"
@@ -340,6 +340,40 @@ local function listener_error()
   return "A Session event listener failed."
 end
 
+-- Bind arguments in the caller's closure. Plain Lua 5.1 ignores extra xpcall arguments.
+local function call_listener(deliver)
+  return xpcall(deliver, listener_error)
+end
+
+local function report_failure(emitter, session_id, event_type, failure)
+  if failure and event_type ~= "listener_failed" then
+    emitter:emit({
+      type = "listener_failed",
+      session_id = session_id,
+      data = { event_type = event_type, message = failure },
+    })
+  end
+end
+
+---Deliver a registry update and report failures once on its source Session.
+---@generic T
+---@param session louiselm.session.Session
+---@param source "session_observer"|"agent_limits"
+---@param observers table<T, boolean>
+---@param notify fun(observer: T)
+function M.notify_observers(session, source, observers, notify)
+  local failure
+  for observer in pairs(observers) do
+    local ok, err = call_listener(function()
+      notify(observer)
+    end)
+    if not ok then
+      failure = err
+    end
+  end
+  report_failure(session.emitter, session.state.id, source, failure)
+end
+
 -- Chat and Inline take the responder during delivery and present it later.
 -- Observers that only inspect the request must not keep a failed handler's
 -- request alive. Give each listener a responder we can revoke independently.
@@ -361,10 +395,9 @@ local function deliver_permission(callback, event)
       end
     end,
   })
-  -- Plain Lua 5.1 drops extra xpcall() arguments, unlike LuaJIT.
-  local ok, err = xpcall(function()
+  local ok, err = call_listener(function()
     callback(delivery)
-  end, listener_error)
+  end)
   failed = not ok
   return ok, err, ok and taken
 end
@@ -384,22 +417,16 @@ function Emitter:emit(event)
         ok, err, claimed = deliver_permission(callback, event)
         taken = taken or claimed
       else
-        ok, err = xpcall(function()
+        ok, err = call_listener(function()
           callback(event)
-        end, listener_error)
+        end)
       end
       if not ok then
         failure = err
       end
     end
   end
-  if failure and event.type ~= "listener_failed" then
-    self:emit({
-      type = "listener_failed",
-      session_id = event.session_id,
-      data = { event_type = event.type, message = failure },
-    })
-  end
+  report_failure(self, event.session_id, event.type, failure)
   return failure ~= nil, taken
 end
 

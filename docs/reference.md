@@ -78,6 +78,9 @@ use the [install guide](onboarding.md). For every command and setting, run
   `event.respond` during `permission_requested`. If no handler answers or
   keeps the reply function after a failure, LouiseLM cancels that request
   once. The `listener_failed` event omits the error text and request contents.
+  If a Session or Account limits observer fails, the other observers still
+  receive the update. The source Session reports `listener_failed` once for
+  that update, with `data.event_type` set to `session_observer` or `agent_limits`.
 
   Review a patch, a whole file or an exact text replacement in a diff.
   The diff compares the Agent's proposal with the file on disk. It warns
