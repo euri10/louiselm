@@ -7,6 +7,9 @@ use crate::{
 };
 use rusqlite::{Connection, params_from_iter, types::Value as SqlValue};
 use serde_json::{Map, Value, json};
+
+const PAGE_BYTES: usize = 32768;
+
 pub(super) fn rows(
     connection: &Connection,
     query: &Query,
@@ -33,8 +36,16 @@ pub(super) fn rows(
     let sql = format!("{sql} LIMIT ?{limit_slot} OFFSET ?{}", limit_slot + 1);
     let mut statement = connection.prepare(&sql)?;
     let mut records = statement.query(params_from_iter(parameters))?;
+    let mut response = json!({"schema_version":1,"generation":generation,"rows":[],"scope":query,"coverage":store::coverage(connection)?,"next_cursor":null});
+    let overhead = serde_json::to_vec(&response)?.len();
+    let mut row_bytes = 0;
+    let mut more = false;
     let mut result = Vec::new();
     while let Some(row) = records.next()? {
+        if result.len() == query.limit as usize {
+            more = true;
+            break;
+        }
         let value = if documents {
             serde_json::from_str::<Value>(&row.get::<_, String>(0)?)?
         } else {
@@ -53,19 +64,24 @@ pub(super) fn rows(
             }
             Value::Object(object)
         };
-        result.push(project(value, query.fields.as_deref()));
+        // The empty envelope already includes both array brackets.
+        let value = project(value, query.fields.as_deref());
+        row_bytes += serde_json::to_vec(&value)?.len() + usize::from(!result.is_empty());
+        result.push(value);
+        if overhead + row_bytes > PAGE_BYTES {
+            break;
+        }
     }
-    let mut more = result.len() > query.limit as usize;
-    result.truncate(query.limit as usize);
+    // Only the cursor can grow after the last row has been read.
     loop {
-        let next = more.then(|| {
-            format!(
-                "{generation}:{}:{signature}",
-                offset + i64::try_from(result.len()).unwrap_or(i64::MAX)
-            )
-        });
-        let response = json!({"schema_version":1,"generation":generation,"rows":result,"scope":query,"coverage":store::coverage(connection)?,"next_cursor":next});
-        if serde_json::to_vec(&response)?.len() <= 32768 {
+        if more {
+            let end = offset
+                .checked_add_unsigned(result.len() as u64)
+                .ok_or_else(|| Failure::query("Cursor offset too large"))?;
+            response["next_cursor"] = json!(format!("{generation}:{end}:{signature}"));
+        }
+        if serde_json::to_vec(&response)?.len() + row_bytes <= PAGE_BYTES {
+            response["rows"] = Value::Array(result);
             return Ok(response);
         }
         if result.len() <= 1 {
@@ -73,7 +89,9 @@ pub(super) fn rows(
                 "One row exceeds the response budget; select fewer --fields",
             ));
         }
-        result.pop();
+        if let Some(last) = result.pop() {
+            row_bytes -= serde_json::to_vec(&last)?.len() + 1;
+        }
         more = true;
     }
 }
@@ -120,4 +138,94 @@ pub(super) fn cursor(cursor: Option<&str>, generation: i64, signature: &str) -> 
         .ok()
         .filter(|n| *n >= 0)
         .ok_or_else(|| Failure::query("Invalid cursor offset"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query::calls;
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    fn query() -> Query {
+        Query {
+            limit: 1000,
+            level: "all".into(),
+            children: "all".into(),
+            ..Query::default()
+        }
+    }
+
+    #[test]
+    fn capped_page_reads_coverage_once_and_resumes_at_first_omitted_call() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../schema.sql"))?;
+        for id in 100..164 {
+            db.execute(
+                "INSERT INTO call_facts VALUES(?1,'source',json_object('id',?1,'tool',?2))",
+                rusqlite::params![id, "é".repeat(512)],
+            )?;
+        }
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        db.trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(move |event: TraceEvent<'_>| {
+                if let TraceEvent::Stmt(_, sql) = event
+                    && sql.starts_with("SELECT count(*)")
+                {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+            }),
+        )?;
+        let page = calls(&db, &query())?;
+        assert_eq!(page["coverage"]["canonical_calls"], 64);
+        assert!(serde_json::to_vec(&page)?.len() <= 32768);
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            2,
+            "one source and one call count"
+        );
+        let cursor = serde_json::from_value::<String>(page["next_cursor"].clone())?;
+        let next = calls(
+            &db,
+            &Query {
+                cursor: Some(cursor),
+                ..query()
+            },
+        )?;
+        let count = page["rows"].as_array().map_or(0, Vec::len);
+        assert!(count > 0 && count < 64);
+        assert_eq!(next["rows"][0]["id"], 100 + count);
+        Ok(())
+    }
+
+    #[test]
+    fn final_row_can_use_the_full_budget_without_a_cursor() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../schema.sql"))?;
+        db.execute(
+            "INSERT INTO call_facts VALUES('1','source','{\"tool\":\"\"}')",
+            [],
+        )?;
+        let free = 32768 - serde_json::to_vec(&calls(&db, &query())?)?.len();
+        db.execute(
+            "UPDATE call_facts SET data=json_object('tool',?1)",
+            ["x".repeat(free)],
+        )?;
+        let full = calls(&db, &query())?;
+        assert_eq!(serde_json::to_vec(&full)?.len(), 32768);
+        assert!(full["next_cursor"].is_null());
+        db.execute(
+            "UPDATE call_facts SET data=json_object('tool',?1)",
+            ["x".repeat(free + 1)],
+        )?;
+        assert!(
+            matches!(calls(&db,&query()), Err(e) if e.exit==2 && e.message.contains("select fewer --fields"))
+        );
+        Ok(())
+    }
 }

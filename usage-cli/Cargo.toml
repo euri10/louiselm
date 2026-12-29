@@ -27,6 +27,10 @@ time = { version = "0.3", features = ["formatting", "parsing"] }
 tokenizers = { version = "1", default-features = false }
 ureq = "3"
 
+[dev-dependencies]
+# Count statements on the test connection only.
+rusqlite = { version = "0.44", features = ["trace"] }
+
 [lints.rust]
 missing_docs = "deny"
 unsafe_code = "forbid"
