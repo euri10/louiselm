@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Pair an Android phone with Capture, follow a voice note into the laptop inbox and see what can leave your computer.">
+<title>How a voice note reaches your laptop</title>
+<style>
+:root{--bg:#f3f5f8;--card:#fff;--ink:#17202c;--soft:#566274;--line:#d3dae3;--p:#1f66d1;--c:#8a4bb8;--n:#1d7f4e;--a:#ae4d08;--sel:#e4ecf9;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#11161d;--card:#1a212b;--ink:#e7ecf3;--soft:#9eabbd;--line:#323d4b;--p:#74a9ff;--c:#cf9bf2;--n:#66cf98;--a:#f5a064;--sel:#233146;color-scheme:dark}}
+html{overflow-y:scroll;overflow-anchor:none}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:1180px;margin:auto;padding:28px 16px 60px}
+h1{font-size:clamp(1.5rem,4vw,2.1rem);line-height:1.2;margin:0 0 8px;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:0}
+.lead{max-width:70ch;margin:0 0 16px}
+a{color:var(--p)}
+button{cursor:pointer;background:none;color:inherit;font:inherit;border:0}
+:focus-visible{outline:3px solid var(--p);outline-offset:2px}
+.cols{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:20px;align-items:start}
+.map,.info{background:var(--card);border:1px solid var(--line);border-radius:10px}
+.info{padding:18px;scroll-margin-top:10px}
+.info p{margin:4px 0 0}
+.info h3{font-size:.88rem;margin:14px 0 0;color:var(--soft)}
+.info .path{font-size:.9rem;margin:0 0 4px;font-weight:650}
+.screen{border:2px solid var(--line);border-radius:14px;padding:10px 14px;margin-top:6px;background:var(--bg)}
+details{margin-top:14px}
+summary{cursor:pointer;font-weight:600;font-size:.92rem}
+.src{list-style:none;padding:0;margin:6px 0 0;font:.82rem/1.45 ui-monospace,monospace;overflow-wrap:anywhere}
+.src li{margin-top:8px}
+.src span{color:var(--soft);display:block}
+.nav{display:flex;gap:10px;margin-bottom:16px}
+.nav button{flex:1;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-weight:600}
+.nav button:disabled{opacity:.45;cursor:default}
+.nav button:enabled:hover{background:var(--sel)}
+#return{display:none}
+.quiz{margin-top:32px;max-width:70ch}
+.quiz details{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.quiz p{margin:6px 0 0}
+footer{margin-top:32px;color:var(--soft);font-size:.88rem;max-width:75ch}
+@media(max-width:820px){
+  main{padding:18px 12px 40px}
+  .cols{grid-template-columns:minmax(0,1fr);gap:14px}
+  .info{padding:14px}
+  #return{display:block}
+}
+.key{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:.9rem;margin:0 0 14px}
+.key span{display:flex;align-items:center;gap:8px}
+.key i{width:34px;border-top:5px solid var(--ink)}
+.key i.local{width:12px;height:12px;border:0;border-radius:50%;background:var(--ink)}
+.map{overflow:clip}
+.head,.row{display:grid;grid-template-columns:min(218px,44%) minmax(0,1fr);align-items:center}
+.head{position:sticky;top:0;background:var(--card);z-index:1;border-bottom:1px solid var(--line);font-size:.82rem;font-weight:650;padding:8px 0}
+.head>b{padding-left:12px}
+.lanes{display:grid;grid-template-columns:repeat(4,1fr);text-align:center}
+.part{padding:9px 12px 5px;font-size:.85rem;font-weight:650;color:var(--soft);border-top:1px solid var(--line)}
+.head+.part{border:0}
+.row{width:100%;text-align:left;padding:0;min-height:40px;scroll-margin-top:40px}
+.row:hover{background:var(--bg)}
+.row[aria-current]{background:var(--sel);box-shadow:inset 4px 0 var(--p)}
+.row:focus-visible{outline-offset:-3px}
+.name{display:flex;gap:8px;padding:4px 4px 4px 12px;font-size:.92rem;line-height:1.25}
+.name b{min-width:1.5em;text-align:right;font-variant-numeric:tabular-nums;color:var(--soft)}
+.track{position:relative;height:100%;background:linear-gradient(to right,transparent calc(50% - .5px),var(--line) 0 calc(50% + .5px),transparent 0) 0 0/25% 100%}
+.dot,.bar{position:absolute;top:50%;left:var(--start);background:currentColor;transform:translateY(-50%)}
+.dot{width:12px;height:12px;border-radius:50%;margin-left:-6px}
+.bar{height:5px;width:calc(var(--length) - 10px)}
+.bar::after{content:"";position:absolute;left:100%;top:50%;transform:translateY(-50%);border:7px solid transparent;border-left:11px solid;border-right:0}
+.bar.left{transform:translateY(-50%) rotate(180deg);transform-origin:left center}
+.screen{border-radius:3px}
+.screen small{display:block;color:var(--soft)}
+.screen pre{margin:6px 0 0;font: .94rem/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+#try{min-height:36px;margin-top:8px;color:var(--p);text-decoration:underline;padding:0;font-size:.9rem}
+@media(max-width:820px){
+  .head,.row{grid-template-columns:40% minmax(0,1fr)}
+  .head{font-size:clamp(.65rem,2.4vw,.82rem)}
+  .head>b{padding-left:6px}
+  .name{padding-left:4px;font-size:.85rem;gap:5px}
+  .row{min-height:44px}
+}
+</style>
+</head>
+<body>
+<main>
+<h1>How a voice note reaches your laptop</h1>
+<p class="lead">You recorded the length of a shelf on your phone. Will it fit the gap in your plan? Pair the phone with <b>Capture</b>, close Neovim and see where your words go.</p>
+<p class="lead">Pick a step or use the arrow keys. In step 8, compare what leaves your laptop with transcription on and off.</p>
+<div class="key"><span><i></i>Pass information</span><span><i class="local"></i>Stay in one place</span></div>
+
+<div class="cols">
+<nav class="map" id="map" aria-label="Pairing and receiving a note on a laptop">
+  <div class="head"><b>Step</b><div class="lanes" id="lanes"></div></div>
+</nav>
+<section class="info" id="info" aria-labelledby="title" tabindex="-1">
+  <div class="nav"><button id="back">Back</button><button id="return">Steps</button><button id="next">Next</button></div>
+  <div aria-live="polite" aria-atomic="true">
+    <p class="path" id="path"></p>
+    <h2 id="title"></h2>
+    <p id="story"></p>
+    <div class="screen">
+      <small id="caption"></small>
+      <pre id="sample"></pre>
+      <button id="try" hidden></button>
+    </div>
+    <h3>Why this way?</h3>
+    <p id="why"></p>
+    <h3>What it costs</h3>
+    <p id="cost"></p>
+  </div>
+  <details><summary>Show the code files</summary><ul class="src" id="files"></ul></details>
+</section>
+</div>
+
+<section class="quiz">
+<h2>Can you explain it now?</h2>
+<details><summary>Does the recording go to an Agent?</summary>
+<p>No. It goes to your private inbox. Turning it into text does not start a conversation. You decide whether to share any of it with an Agent.</p></details>
+<details><summary>Can I stop sharing chats and still receive notes?</summary>
+<p>Yes. In <b>:LouiselmPhone</b>, choose <b>Turn off Session access</b>. That keeps the pairing. <b>Forget phone</b> stops both uploads and Session access.</p></details>
+<details><summary>What else can leave the laptop?</summary>
+<p>An approved phone can receive chat text. If you also enable alerts, Capture sends Firebase a number and delivery details. The alert carries no words from your chat or note. An Agent that uses a remote Model may send your prompts and context to its Provider.</p></details>
+</section>
+<footer>
+<p><b>Capture</b> and <b>Neovim</b> run on the laptop. <b>OpenAI</b> is an outside service. A <b>Session</b> is one conversation with one Agent.</p>
+<p>The example is invented. It starts with one note saved before pairing. The phone and laptop can reach each other at home. The code lists start in the LouiseLM repository.</p>
+<p>Explore <a href="map.html">the map of LouiseLM</a>, see <a href="android-journey.html">how Android saves notes offline</a> or follow <a href="phone-journey.html">an instruction from your phone</a>.</p>
+</footer>
+</main>
+<script>
+const S=[
+{
+  "t": "Meet Capture",
+  "a": 1,
+  "b": 1,
+  "w": "The Capture service runs in the background on your Linux laptop. It is a Rust program called louiselm-capture. For now you enable just the receiver. It takes notes from a phone.",
+  "label": "For this example",
+  "s": "Receiver          On\nTranscription     Off\nPhone control     Off\nAlerts            Off",
+  "y": "An inbox inside Neovim could only receive notes while the editor was open. A separate service can keep listening after you quit.",
+  "cost": "You have another program to set up and keep running. You can skip it if you only want to chat in Neovim.",
+  "f": [
+    ["capture-service/contrib/systemd/louiselm-capture.service", []],
+    ["capture-service/src/cli/service.rs", ["read", "prepare", "serve", "serve_prepared"]],
+    ["capture-service/src/receiver.rs", ["router"]],
+    ["capture-service/src/fcm.rs", ["payload"]]
+  ]
+},
+{
+  "t": "Pick an address",
+  "a": 1,
+  "b": 1,
+  "w": "Choose an address on your home network and start Capture. Your phone will talk directly to that address over HTTPS, an encrypted connection.",
+  "label": "With a home address",
+  "s": "At home   Can connect\nAway      Note waits",
+  "y": "The phone can hold a note until you get home. That avoids opening a public server just to deliver it sooner.",
+  "cost": "The phone has to reach that address. For access away from home, you can set up a private network between the two devices.",
+  "f": [
+    ["capture-service/src/cli.rs", ["configure_network", "pair"]],
+    ["capture-service/src/network.rs", ["load_or_default", "validate_bind", "validate_url"]]
+  ]
+},
+{
+  "t": "Scan the code",
+  "a": 2,
+  "b": 0,
+  "w": "In Neovim, run :LouiselmPhone and choose Pair phone. On Android, tap Set up access, then “Scan QR code”.",
+  "label": "What the QR code carries",
+  "s": "Private address\nKey fingerprint\nOne use · 10 minutes",
+  "y": "An address can change. The code gives the phone a fingerprint of the laptop’s public key. The phone recognizes that key even if you update the address or renew the certificate.",
+  "cost": "A new key means pairing again. Keep the code private. Closing the window does not cancel the invitation.",
+  "f": [
+    ["lua/louiselm/capture/phone.lua", ["M.register", "pair"]],
+    ["capture-service/src/cli.rs", ["pair", "pairing_qr"]],
+    ["capture-service/src/pairing.rs", ["issue"]],
+    ["android/app/src/main/java/dev/louiselm/capture/PhoneSetup.kt", ["begin", "requestScan"]],
+    ["android/app/src/main/java/dev/louiselm/capture/PinnedHttps.kt", ["parse", "checkServerTrusted"]]
+  ]
+},
+{
+  "t": "Check the destination",
+  "a": 0,
+  "b": 1,
+  "w": "The phone shows the address and the number of waiting notes. You check both and confirm. The phone checks the key and presents the invitation.",
+  "label": "Your first pairing",
+  "s": "Waiting       1 note\nDestination   Home laptop",
+  "y": "You recorded the shelf measurement before pairing. Sending every waiting note to the first computer you scan could put your recordings on the wrong laptop.",
+  "cost": "You agree to send all notes that have no destination. You cannot pick just one on this screen.",
+  "f": [
+    ["android/app/src/main/java/dev/louiselm/capture/PhoneSetup.kt", ["confirmPairing"]],
+    ["android/app/src/main/java/dev/louiselm/capture/MainActivity.kt", ["preparePairing", "executePairing"]],
+    ["android/app/src/main/java/dev/louiselm/capture/PinnedHttps.kt", ["pair", "verifyEndpoint"]],
+    ["android/app/src/main/java/dev/louiselm/capture/CaptureStore.kt", ["assignUnowned", "migratePending"]]
+  ]
+},
+{
+  "t": "Pair the phone",
+  "a": 1,
+  "b": 0,
+  "w": "Capture accepts the invitation once. It gives the phone a secret for future uploads. The app saves it in encrypted form. You close Neovim.",
+  "label": "What pairing gives this phone",
+  "s": "Upload a note     Yes\nSee a chat        No",
+  "y": "Each phone has its own secret. A shared password would make it hard to cut off one phone and keep the others paired.",
+  "cost": "Each phone needs a separate invitation. If one expires, show a fresh code on the laptop.",
+  "f": [
+    ["capture-service/src/receiver.rs", ["pair"]],
+    ["capture-service/src/pairing.rs", ["consume", "revoke"]],
+    ["android/app/src/main/java/dev/louiselm/capture/PairingStore.kt", ["save", "key"]]
+  ]
+},
+{
+  "t": "Check the upload",
+  "a": 0,
+  "b": 1,
+  "w": "The phone sends the sound, an ID, the time and the duration. Capture checks the phone and writes a temporary file. Both devices calculate a number from the sound, called a checksum. Capture compares the two.",
+  "label": "A complete transfer",
+  "s": "Duration     4 seconds\nChecksums    Match",
+  "y": "A transfer can break off early. Checking for a match helps keep a partial copy out of the inbox.",
+  "cost": "Capture needs space for a temporary copy. It refuses empty files and recordings larger than 20 MiB.",
+  "f": [
+    ["android/app/src/main/java/dev/louiselm/capture/PinnedHttps.kt", ["putCapture"]],
+    ["capture-service/src/receiver.rs", ["upload", "authenticate", "stream_body"]],
+    ["capture-service/src/pairing.rs", ["with_authenticated_device"]]
+  ]
+},
+{
+  "t": "Keep the original",
+  "a": 1,
+  "b": 1,
+  "w": "Capture checks that the phone is still paired. It puts the sound, details and status in a private folder. The whole folder appears at once. Then the phone gets confirmation.",
+  "label": "On the laptop with Neovim closed",
+  "s": "Original       Saved\nTranscript     Pending",
+  "y": "Saving the sound first means you keep the exact words you spoke even if turning them into text fails.",
+  "cost": "Recordings take space. Both devices keep a copy, even after the text arrives.",
+  "f": [
+    ["capture-service/src/receiver.rs", ["upload", "ingest_upload"]],
+    ["capture-service/src/store.rs", ["ingest", "ingest_into"]],
+    ["capture-service/src/model.rs", ["default"]]
+  ]
+},
+{
+  "t": "Ask for text",
+  "a": 1,
+  "b": 3,
+  "w": "You turn on transcription and restart the service. Capture sends the audio to OpenAI. It saves the text that comes back alongside the original.",
+  "off": "What if you leave transcription off? Capture keeps the recording. It will still be waiting if you turn transcription on later.",
+  "label": "What happens to the shelf note",
+  "s": "On    Audio goes to OpenAI\n      Text comes back",
+  "other": "Off   No audio to OpenAI\n      No transcript",
+  "try": "Show transcription off",
+  "reset": "Show transcription on",
+  "y": "The project put accuracy first and chose an online service over a local speech tool. You can leave transcription off and still keep the sound.",
+  "cost": "Transcription needs an API key. When you turn it on, even old notes waiting for text go to OpenAI. Each request can cost money.",
+  "f": [
+    ["capture-service/src/cli/service.rs", ["transcribe"]],
+    ["capture-service/src/transcription.rs", ["process_ready", "process"]],
+    ["capture-service/src/openai.rs", ["transcribe"]],
+    ["capture-service/src/store.rs", ["complete_transcription"]]
+  ]
+},
+{
+  "t": "Read the note",
+  "a": 1,
+  "b": 2,
+  "w": "Open Neovim again. With desktop capture enabled, run :LouiselmCaptureInbox. Neovim asks the local program to list your notes. You see the status, the audio file’s location and any text.",
+  "label": "From the read-only inbox",
+  "s": "Cut the shelf to ninety centimeters.",
+  "y": "The inbox keeps reminders separate from tasks. You can save an idea first and decide later whether to ask an Agent to do anything.",
+  "cost": "The inbox shows what was ready when you opened it. Open it again to see a later result.",
+  "f": [
+    ["lua/louiselm/capture/command.lua", ["M.register", "inbox_lines", "open_buffer"]],
+    ["lua/louiselm/capture/init.lua", ["Capture:list", "Capture:run_service"]],
+    ["capture-service/src/cli.rs", ["list"]]
+  ]
+},
+{
+  "t": "Allow reading",
+  "a": 2,
+  "b": 1,
+  "w": "To read the plan on your phone, enable phone control in Capture and restart it. In :LouiselmPhone, pick the phone, folders, Agents and “Read content”. Start the request. Open Phone access on Android. Approve only if all eight digits match.",
+  "label": "The access you choose",
+  "s": "Read content       Yes\nOperate Sessions   No",
+  "y": "A phone that uploads notes has no need to see your chats. Separate approval lets you share just the projects you choose.",
+  "cost": "There is a second setup. It also covers future Sessions in those folders with those Agents.",
+  "f": [
+    ["lua/louiselm/capture/phone.lua", ["scope", "access", "decide", "end_access"]],
+    ["capture-service/src/phone_control/authority.rs", ["approve", "require_action_group", "disable", "forget"]]
+  ]
+},
+{
+  "t": "Check the shelf plan",
+  "a": 1,
+  "b": 2,
+  "w": "You open the Session on your unlocked phone. Capture checks access and passes the read request to Neovim over a local connection. Neovim checks the folder and Agent. The chat comes back through Capture.",
+  "label": "The gap is wide enough for your shelf",
+  "s": "The plan shows a 92 cm gap.",
+  "y": "Neovim holds the live conversation. Asking that editor for the exact Session avoids opening a different chat with the same name.",
+  "cost": "Neovim must stay open. To pass on actions like Send or Stop, Capture also needs “Operate Sessions” approval, actions enabled in Neovim and a separate unlock on the phone.",
+  "f": [
+    ["capture-service/src/phone_control/http.rs", ["begin_http", "process_http"]],
+    ["capture-service/src/phone_control/authority.rs", ["begin_read", "finish_read_delivery", "unlock"]],
+    ["capture-service/src/phone_control/socket.rs", ["serve_controller"]],
+    ["lua/louiselm/phone_control/init.lua", ["M.start"]],
+    ["lua/louiselm/phone_control/controller.lua", ["Controller:read", "current"]],
+    ["lua/louiselm/capture/phone.lua", ["summary"]]
+  ]
+}
+];
+
+const byId = id => document.getElementById(id);
+const info = byId("info"), back = byId("back"), next = byId("next");
+const narrow = matchMedia("(max-width:820px)");
+let current = 0;
+
+function showCode(files) {
+  byId("files").replaceChildren(...files.map(([path, names]) => {
+    const item = document.createElement("li"), functions = document.createElement("span");
+    functions.textContent = names.join(", ");
+    for (const segment of path.split(/(?<=\/)/)) item.append(segment, document.createElement("wbr"));
+    item.append(functions);
+    return item;
+  }));
+}
+
+// Source files are siblings. The site puts each guide in its own directory.
+if (location.pathname.endsWith("/") || location.pathname.endsWith("/index.html")) {
+  for (const link of document.querySelectorAll("a[href$='.html']")) {
+    link.href = "../" + link.getAttribute("href").slice(0, -5) + "/" + (location.protocol === "file:" ? "index.html" : "");
+  }
+}
+
+const lanes = ["Phone", "Capture", "Neovim", "OpenAI"];
+const colors = ["var(--p)", "var(--c)", "var(--n)", "var(--a)"];
+const sections = {0:"On the laptop", 2:"Pair your phone", 5:"From sound to text", 9:"A separate choice about chats"};
+const map = byId("map");
+function element(tag, style, text) {
+  const node = document.createElement(tag);
+  node.className = style;
+  if (text) node.textContent = text;
+  return node;
+}
+lanes.forEach((lane, i) => {
+  const name = element("span", "", lane);
+  name.style.color = colors[i];
+  byId("lanes").append(name);
+});
+
+function setRoute(row, index, off = false) {
+  const {a, b, t} = S[index];
+  const path = a === b || off ? "On the laptop · Capture" : lanes[a] + " → " + lanes[b];
+  row.setAttribute("aria-label", "Step " + (index + 1) + ". " + t + ". " + path);
+  if (a !== b) row.querySelector(".bar").hidden = off;
+  return path;
+}
+const rows = S.map((step, index) => {
+  if (sections[index]) map.append(element("div", "part", sections[index]));
+  const row = element("button", "row");
+  row.tabIndex = -1;
+  const name = element("span", "name");
+  name.append(element("b", "", index + 1), element("span", "", step.t));
+  const track = element("span", "track");
+  track.style.color = colors[step.a];
+  track.style.setProperty("--start", 12.5 + 25 * step.a + "%");
+  track.append(element("span", "dot"));
+  if (step.a !== step.b) {
+    track.style.setProperty("--length", 25 * Math.abs(step.b - step.a) + "%");
+    track.append(element("span", step.b > step.a ? "bar" : "bar left"));
+  }
+  row.append(name, track);
+  setRoute(row, index);
+  row.onclick = () => select(index);
+  map.append(row);
+  return row;
+});
+
+function example(step) {
+  const sample = byId("sample"), toggle = byId("try");
+  byId("caption").textContent = step.label;
+  sample.textContent = step.s;
+  if (!step.other && document.activeElement === toggle) info.focus({preventScroll:true});
+  toggle.hidden = !step.other;
+  if (step.other) {
+    let alternate = false;
+    toggle.textContent = step.try;
+    toggle.onclick = () => {
+      alternate = !alternate;
+      byId("path").textContent = setRoute(rows[current], current, alternate);
+      byId("story").textContent = alternate ? step.off : step.w;
+      sample.textContent = alternate ? step.other : step.s;
+      toggle.textContent = alternate ? step.reset : step.try;
+    };
+  }
+}
+
+function show(index) {
+  if (S[current].other) setRoute(rows[current], current);
+  rows[current].removeAttribute("aria-current");
+  rows[current].tabIndex = -1;
+  current = index;
+  const part = S[index];
+  rows[index].tabIndex = 0;
+  rows[index].setAttribute("aria-current", "step");
+  byId("title").textContent = (index + 1) + ". " + part.t;
+  byId("story").textContent = part.w;
+  byId("why").textContent = part.y;
+  byId("cost").textContent = part.cost;
+  showCode(part.f);
+  back.disabled = index === 0;
+  next.disabled = index === S.length - 1;
+  byId("path").textContent = setRoute(rows[index], index);
+  byId("path").style.color = colors[part.a];
+  example(part);
+}
+
+function select(index) {
+  show(index);
+  if (narrow.matches) {
+    info.focus({preventScroll:true});
+  }
+  if (narrow.matches || info.getBoundingClientRect().top < 0) {
+    info.scrollIntoView({block:"start"});
+  }
+}
+function move(index) {
+  // A shorter step must not force a tall viewport back up the page.
+  document.body.style.minHeight = scrollY + innerHeight + "px";
+  show(index);
+  if (back.disabled) next.focus({preventScroll:true});
+  if (next.disabled) back.focus({preventScroll:true});
+}
+back.onclick = () => move(current - 1);
+next.onclick = () => move(current + 1);
+byId("return").onclick = () => rows[current].focus();
+document.querySelector(".cols").addEventListener("keydown", event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const delta = {ArrowRight:1, ArrowDown:1, ArrowLeft:-1, ArrowUp:-1}[event.key];
+  if (!delta) return;
+  const row = rows.indexOf(event.target);
+  if (row < 0 && (event.key === "ArrowUp" || event.key === "ArrowDown")) return;
+  event.preventDefault();
+  const index = Math.max(0, Math.min(S.length - 1, (row < 0 ? current : row) + delta));
+  if (row < 0) move(index);
+  else {
+    show(index);
+    rows[current].focus();
+  }
+});
+show(0);
+</script>
+</body>
+</html>

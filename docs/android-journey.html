@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Follow one voice note from an offline Android phone to a laptop. See how the upload queue handles a lost connection and a missing reply.">
+<title>How Android saves a note offline</title>
+<style>
+:root{--bg:#f3f5f8;--card:#fff;--ink:#17202c;--soft:#566274;--line:#d3dae3;--p:#1f66d1;--c:#8a4bb8;--n:#1d7f4e;--a:#ae4d08;--sel:#e4ecf9;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#11161d;--card:#1a212b;--ink:#e7ecf3;--soft:#9eabbd;--line:#323d4b;--p:#74a9ff;--c:#cf9bf2;--n:#66cf98;--a:#f5a064;--sel:#233146;color-scheme:dark}}
+html{overflow-y:scroll;overflow-anchor:none}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:1180px;margin:auto;padding:28px 16px 60px}
+h1{font-size:clamp(1.5rem,4vw,2.1rem);line-height:1.2;margin:0 0 8px;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:0}
+.lead{max-width:70ch;margin:0 0 16px}
+a{color:var(--p)}
+button{cursor:pointer;background:none;color:inherit;font:inherit;border:0}
+:focus-visible{outline:3px solid var(--p);outline-offset:2px}
+.cols{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:20px;align-items:start}
+.map,.info{background:var(--card);border:1px solid var(--line);border-radius:10px}
+.info{padding:18px;scroll-margin-top:10px}
+.info p{margin:4px 0 0}
+.info h3{font-size:.88rem;margin:14px 0 0;color:var(--soft)}
+.info .path{font-size:.9rem;margin:0 0 4px;font-weight:650}
+.screen{border:2px solid var(--line);border-radius:14px;padding:10px 14px;margin-top:6px;background:var(--bg)}
+details{margin-top:14px}
+summary{cursor:pointer;font-weight:600;font-size:.92rem}
+.src{list-style:none;padding:0;margin:6px 0 0;font:.82rem/1.45 ui-monospace,monospace;overflow-wrap:anywhere}
+.src li{margin-top:8px}
+.src span{color:var(--soft);display:block}
+.nav{display:flex;gap:10px;margin-bottom:16px}
+.nav button{flex:1;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-weight:600}
+.nav button:disabled{opacity:.45;cursor:default}
+.nav button:enabled:hover{background:var(--sel)}
+#return{display:none}
+.quiz{margin-top:32px;max-width:70ch}
+.quiz details{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.quiz p{margin:6px 0 0}
+footer{margin-top:32px;color:var(--soft);font-size:.88rem;max-width:75ch}
+@media(max-width:820px){
+  main{padding:18px 12px 40px}
+  .cols{grid-template-columns:minmax(0,1fr);gap:14px}
+  .info{padding:14px}
+  #return{display:block}
+}
+.key{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:.9rem;margin:0 0 14px}
+.key span{display:flex;align-items:center;gap:8px}
+.key i{width:34px;border-top:5px solid var(--ink)}
+.key i.local{width:12px;height:12px;border:0;border-radius:50%;background:var(--ink)}
+.map{overflow:clip}
+.head,.row{display:grid;grid-template-columns:min(218px,44%) minmax(0,1fr);align-items:center}
+.head{position:sticky;top:0;background:var(--card);z-index:1;border-bottom:1px solid var(--line);font-size:.82rem;font-weight:650;padding:8px 0}
+.head>b{padding-left:12px}
+.lanes{display:grid;grid-template-columns:repeat(4,1fr);text-align:center}
+.part{padding:9px 12px 5px;font-size:.85rem;font-weight:650;color:var(--soft);border-top:1px solid var(--line)}
+.head+.part{border:0}
+.row{width:100%;text-align:left;padding:0;min-height:40px;scroll-margin-top:40px}
+.row:hover{background:var(--bg)}
+.row[aria-current]{background:var(--sel);box-shadow:inset 4px 0 var(--p)}
+.row:focus-visible{outline-offset:-3px}
+.name{display:flex;gap:8px;padding:4px 4px 4px 12px;font-size:.92rem;line-height:1.25}
+.name b{min-width:1.5em;text-align:right;font-variant-numeric:tabular-nums;color:var(--soft)}
+.track{position:relative;height:100%;background:linear-gradient(to right,transparent calc(50% - .5px),var(--line) 0 calc(50% + .5px),transparent 0) 0 0/25% 100%}
+.dot,.bar{position:absolute;top:50%;left:var(--start);background:currentColor;transform:translateY(-50%)}
+.dot{width:12px;height:12px;border-radius:50%;margin-left:-6px}
+.bar{height:5px;width:calc(var(--length) - 10px)}
+.bar::after{content:"";position:absolute;left:100%;top:50%;transform:translateY(-50%);border:7px solid transparent;border-left:11px solid;border-right:0}
+.bar.left{transform:translateY(-50%) rotate(180deg);transform-origin:left center}
+.screen{border-radius:3px}
+.screen small{display:block;color:var(--soft)}
+.screen pre{margin:6px 0 0;font: .94rem/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+#try{min-height:36px;margin-top:8px;color:var(--p);text-decoration:underline;padding:0;font-size:.9rem}
+@media(max-width:820px){
+  .head,.row{grid-template-columns:40% minmax(0,1fr)}
+  .head{font-size:clamp(.65rem,2.4vw,.82rem)}
+  .head>b{padding-left:6px}
+  .name{padding-left:4px;font-size:.85rem;gap:5px}
+  .row{min-height:44px}
+}
+</style>
+</head>
+<body>
+<main>
+<h1>How Android saves a note offline</h1>
+<p class="lead">From the train you spot a water fountain missing from your cycle map. Then the train enters a tunnel. Your phone has no signal and your laptop is off at home. You can still <b>record a note</b>.</p>
+<p class="lead">Pick a step or use the arrow keys. In step 9, switch between the two devices after the connection drops.</p>
+<div class="key"><span><i></i>Pass information</span><span><i class="local"></i>Stay in one place</span></div>
+
+<div class="cols">
+<nav class="map" id="map" aria-label="Saving a note and retrying an upload on Android">
+  <div class="head"><b>Step</b><div class="lanes" id="lanes"></div></div>
+</nav>
+<section class="info" id="info" aria-labelledby="title" tabindex="-1">
+  <div class="nav"><button id="back">Back</button><button id="return">Steps</button><button id="next">Next</button></div>
+  <div aria-live="polite" aria-atomic="true">
+    <p class="path" id="path"></p>
+    <h2 id="title"></h2>
+    <p id="story"></p>
+    <div class="screen">
+      <small id="caption"></small>
+      <pre id="sample"></pre>
+      <button id="try" hidden></button>
+    </div>
+    <h3>Why this way?</h3>
+    <p id="why"></p>
+    <h3>What it costs</h3>
+    <p id="cost"></p>
+  </div>
+  <details><summary>Show the code files</summary><ul class="src" id="files"></ul></details>
+</section>
+</div>
+
+<section class="quiz">
+<h2>Can you explain it now?</h2>
+<details><summary>What if I have never paired a laptop?</summary>
+<p>You can record offline. The phone keeps the notes. When you first pair, check how many will go to that laptop before you agree.</p></details>
+<details><summary>Which failures get another try?</summary>
+<p>The app retries a lost connection, a timeout or a busy server. If Capture rejects the phone’s access, the job stops. Check <b>Recording uploads</b> for the reason. Fix the problem before tapping <b>Sync now</b>.</p></details>
+<details><summary>Can one long note hold up the others?</summary>
+<p>A recording over 20 MiB stays on the phone and needs attention. Retrying the same file cannot make it smaller. The app skips it so other notes can go through. Use shorter recordings for uploads.</p></details>
+</section>
+<footer>
+<p>The first three columns are on your phone. The <b>App</b> records the sound. Its private <b>Files</b> hold the note. <b>Android</b> schedules the upload. <b>Capture</b> receives it on your laptop.</p>
+<p>The example is invented. It starts with a paired phone and an empty upload queue. The counts show what each device knows. The code lists start in the LouiseLM repository.</p>
+<p>See <a href="map.html">the map of LouiseLM</a> or <a href="capture-journey.html">how to pair with Capture</a>. A note on the home screen never gives work to an Agent. For that, follow <a href="phone-journey.html">an instruction from your phone</a>.</p>
+</footer>
+</main>
+<script>
+const S=[
+{
+  "t": "Start a note",
+  "a": 0,
+  "b": 0,
+  "w": "Tap “Record a note” at the bottom of the Sessions screen. Allow the microphone if Android asks. Speak when the timer starts.",
+  "label": "On the train, with no signal",
+  "s": "Add the fountain by the bridge to the map.",
+  "y": "You might forget an idea while you pick a project or wait for a connection. The recorder needs neither. It even works before pairing.",
+  "cost": "You sort the idea out later. This recording stays separate from every Session draft.",
+  "f": [
+    ["android/app/src/main/java/dev/louiselm/capture/MainActivity.kt", ["toggleRecording", "startRecording"]],
+    ["android/app/src/main/java/dev/louiselm/capture/CaptureRecorder.kt", ["startCaptureRecorder"]],
+    ["android/app/src/main/java/dev/louiselm/capture/CaptureStore.kt", ["begin"]]
+  ]
+},
+{
+  "t": "Stop and save",
+  "a": 0,
+  "b": 1,
+  "w": "Tap “Stop and save”. The app puts the sound, its ID and its details in a private folder on the phone. Then it tells you the note is saved.",
+  "label": "Where your note is now",
+  "s": "Phone     1 saved note\nLaptop    No copy yet",
+  "y": "Streaming the sound would need a signal while you speak. A saved file can wait for a connection and survive an app restart.",
+  "cost": "The file needs space on your phone. If the save fails, you see a warning. Wait for confirmation.",
+  "f": [
+    ["android/app/src/main/java/dev/louiselm/capture/MainActivity.kt", ["stopRecording", "showCaptureResult"]],
+    ["android/app/src/main/java/dev/louiselm/capture/CaptureRecorder.kt", ["saveRecording"]],
+    ["android/app/src/main/java/dev/louiselm/capture/CaptureStore.kt", ["complete", "manifest", "initialState"]]
+  ]
+},
+{
+  "t": "Join the upload queue",
+  "a": 1,
+  "b": 1,
+  "w": "A note stays in the queue until the laptop confirms delivery. You paired the phone at home, so the app already knows where this note should go.",
+  "label": "One note in the queue",
+  "s": "Destination   Home laptop\nStatus        Pending",
+  "y": "The app saves a destination with each note. Always sending to the last computer you paired could send a private note to the wrong place.",
+  "cost": "Changing laptops means confirming the move. Notes made before your first pairing have no destination until you pair.",
+  "f": [
+    ["android/app/src/main/java/dev/louiselm/capture/CaptureStore.kt", ["pendingDirectories", "uploadableFor", "assignUnowned", "migratePending"]],
+    ["android/app/src/main/java/dev/louiselm/capture/Protocol.kt", ["queueBelongsToReceiver"]],
+    ["android/app/src/main/java/dev/louiselm/capture/PhoneSetup.kt", ["confirmPairing"]]
+  ]
+},
+{
+  "t": "Let Android wait",
+  "a": 0,
+  "b": 2,
+  "w": "The app asks Android to upload in the background when a network is available. You put the phone away.",
+  "label": "In the tunnel",
+  "s": "Note saved     Yes\nNetwork        None\nUpload         Waiting",
+  "y": "A permanent upload service would have to keep running while you wait. Android can schedule the work and let the phone sleep.",
+  "cost": "Android decides when the job runs. Getting a signal back does not mean an immediate upload. Allow local network access if Android asks.",
+  "f": [
+    ["android/app/src/main/java/dev/louiselm/capture/CaptureRecorder.kt", ["saveRecording"]],
+    ["android/app/src/main/java/dev/louiselm/capture/ReceiverNetwork.kt", ["hasReceiverNetworkAccess"]],
+    ["android/app/src/main/java/dev/louiselm/capture/UploadWorker.kt", ["enqueue", "doWork"]]
+  ]
+},
+{
+  "t": "Open the app again",
+  "a": 1,
+  "b": 0,
+  "w": "Still in the tunnel, you reopen the app. It checks the files for waiting notes. If it saved one but closed before asking Android to upload, it can ask now.",
+  "label": "In Settings under Recording uploads",
+  "s": "1 note waiting",
+  "y": "A count kept only on screen would vanish when the app closed. Counting the saved files also lets the app find work it missed.",
+  "cost": "A recording cut short while you speak may be unreadable. The app reports damaged audio and keeps it until you confirm deletion.",
+  "f": [
+    ["android/app/src/main/java/dev/louiselm/capture/MainActivity.kt", ["start", "refreshStatus"]],
+    ["android/app/src/main/java/dev/louiselm/capture/CaptureStore.kt", ["recover", "damaged", "queueStatus"]],
+    ["android/app/src/main/java/dev/louiselm/capture/UploadWorker.kt", ["reconcile"]],
+    ["android/app/src/main/java/dev/louiselm/capture/PhoneSetup.kt", ["uploads"]]
+  ]
+},
+{
+  "t": "The laptop is off",
+  "a": 0,
+  "b": 0,
+  "w": "At home your phone joins Wi-Fi. Android starts the job. The app tries to reach Capture, the program that receives notes. Your laptop is off.",
+  "label": "After the attempt",
+  "s": "Wi-Fi          Connected\nLaptop         No reply\nPending        1",
+  "y": "Wi-Fi alone cannot tell you if the laptop is ready. The app checks before sending the sound. If it cannot connect, it asks Android to try later.",
+  "cost": "The wait between retries can grow. You can record more notes, but your phone may hold the only copy of each one.",
+  "f": [
+    ["android/app/src/main/java/dev/louiselm/capture/UploadWorker.kt", ["doWork"]],
+    ["android/app/src/main/java/dev/louiselm/capture/PinnedHttps.kt", ["receiverProblem", "verifyEndpoint", "uploadFailure"]]
+  ]
+},
+{
+  "t": "Ask to try now",
+  "a": 0,
+  "b": 2,
+  "w": "You turn on the laptop and start Capture. You can leave Neovim closed. Wait for the next try or open “Settings”, choose Recording uploads and tap “Sync now”.",
+  "label": "What the phone says after your tap",
+  "s": "“Upload work queued.”",
+  "y": "A manual request used to wait behind a long retry delay. This button replaces the waiting job with a fresh one.",
+  "cost": "That message means Android has a job to do. You still need a reply from Capture to know the note arrived.",
+  "f": [
+    ["android/app/src/main/java/dev/louiselm/capture/PhoneSetup.kt", ["uploads"]],
+    ["android/app/src/main/java/dev/louiselm/capture/MainActivity.kt", ["withReceiverNetworkAccess"]],
+    ["android/app/src/main/java/dev/louiselm/capture/UploadWorker.kt", ["enqueue", "uploadWorkPolicy"]]
+  ]
+},
+{
+  "t": "Check the receiver",
+  "a": 0,
+  "b": 3,
+  "w": "This time Capture answers. The app checks the laptop’s key and makes sure both programs understand each other. Both checks pass.",
+  "label": "Before sending audio",
+  "s": "Laptop key     Matches\nVersions       Compatible",
+  "y": "An older receiver could accept pairing and then fail during upload. A check before sending lets the phone tell you which program needs an update.",
+  "cost": "A different key or an incompatible version stops the job. The note stays on the phone. Check the latest failure in Recording uploads.",
+  "f": [
+    ["android/app/src/main/java/dev/louiselm/capture/PinnedHttps.kt", ["verifyEndpoint", "checkServerTrusted", "receiverProblem", "upload"]],
+    ["android/app/src/main/java/dev/louiselm/capture/UploadWorker.kt", ["doWork"]],
+    ["android/app/src/main/java/dev/louiselm/capture/CaptureStore.kt", ["markUploadError"]],
+    ["android/app/src/main/java/dev/louiselm/capture/Protocol.kt", ["uploadDisposition"]]
+  ]
+},
+{
+  "t": "Lose the reply",
+  "a": 0,
+  "b": 3,
+  "w": "The phone sends the note. Capture saves it. Then Wi-Fi drops before the reply gets back. Look at what each device knows.",
+  "label": "The same moment on two devices",
+  "s": "Phone\n1 note waiting",
+  "other": "Laptop\n1 note saved",
+  "try": "Look on the laptop",
+  "reset": "Look on the phone",
+  "y": "Finishing an upload only tells the phone it sent the sound. The laptop might fail to save it. The phone waits for confirmation.",
+  "cost": "A note can still appear to be waiting after it arrives. The phone may have to send the whole file again.",
+  "f": [
+    ["android/app/src/main/java/dev/louiselm/capture/PinnedHttps.kt", ["putCapture", "uploadFailure"]],
+    ["android/app/src/main/java/dev/louiselm/capture/UploadWorker.kt", ["doWork"]],
+    ["capture-service/src/receiver.rs", ["upload", "ingest_upload"]]
+  ]
+},
+{
+  "t": "Retry the same note",
+  "a": 0,
+  "b": 3,
+  "w": "After Wi-Fi returns, Android runs the job again. The app sends the same ID, sound and details. Capture confirms it already has a copy.",
+  "label": "After the retry",
+  "s": "Times audio sent   2\nLaptop notes       1",
+  "y": "A fresh ID would make the second upload look like a second idea. The ID stays with the recording through every retry.",
+  "cost": "You cannot replace a note by sending different sound or details under its old ID. Capture refuses the change.",
+  "f": [
+    ["android/app/src/main/java/dev/louiselm/capture/CaptureStore.kt", ["load"]],
+    ["android/app/src/main/java/dev/louiselm/capture/PinnedHttps.kt", ["putCapture"]],
+    ["capture-service/src/store.rs", ["ingest_into"]],
+    ["capture-service/src/receiver.rs", ["upload"]]
+  ]
+},
+{
+  "t": "See the count fall",
+  "a": 3,
+  "b": 0,
+  "w": "The reply reaches the phone. The app marks the note as uploaded and records the time. In Recording uploads, the Pending count drops to zero. You can add the fountain to your map later.",
+  "label": "After one successful delivery",
+  "s": "Pending        0\nPhone          1 recording\nLaptop         1 recording",
+  "y": "Deleting a file to clear the queue would throw away the original. A separate mark tells the app to skip it next time.",
+  "cost": "Uploaded notes still take space on the phone. Delivery tells you nothing about whether the laptop has turned the sound into text.",
+  "f": [
+    ["android/app/src/main/java/dev/louiselm/capture/Protocol.kt", ["uploadDisposition"]],
+    ["android/app/src/main/java/dev/louiselm/capture/UploadWorker.kt", ["doWork"]],
+    ["android/app/src/main/java/dev/louiselm/capture/CaptureStore.kt", ["markUploaded", "queueStatus"]],
+    ["android/app/src/main/java/dev/louiselm/capture/MainActivity.kt", ["refreshStatus"]]
+  ]
+}
+];
+
+const byId = id => document.getElementById(id);
+const info = byId("info"), back = byId("back"), next = byId("next");
+const narrow = matchMedia("(max-width:820px)");
+let current = 0;
+
+function showCode(files) {
+  byId("files").replaceChildren(...files.map(([path, names]) => {
+    const item = document.createElement("li"), functions = document.createElement("span");
+    functions.textContent = names.join(", ");
+    for (const segment of path.split(/(?<=\/)/)) item.append(segment, document.createElement("wbr"));
+    item.append(functions);
+    return item;
+  }));
+}
+
+// Source files are siblings. The site puts each guide in its own directory.
+if (location.pathname.endsWith("/") || location.pathname.endsWith("/index.html")) {
+  for (const link of document.querySelectorAll("a[href$='.html']")) {
+    link.href = "../" + link.getAttribute("href").slice(0, -5) + "/" + (location.protocol === "file:" ? "index.html" : "");
+  }
+}
+
+const lanes = ["App", "Files", "Android", "Laptop"];
+const colors = ["var(--p)", "var(--n)", "var(--a)", "var(--c)"];
+const sections = {0:"On the train", 3:"No connection", 5:"Back home", 8:"One note, two tries"};
+const map = byId("map");
+function element(tag, style, text) {
+  const node = document.createElement(tag);
+  node.className = style;
+  if (text) node.textContent = text;
+  return node;
+}
+lanes.forEach((lane, i) => {
+  const name = element("span", "", lane);
+  name.style.color = colors[i];
+  byId("lanes").append(name);
+});
+
+function route({a, b}) {
+  if (a === b) return a === 0 ? "In the app" : "In the phone’s files";
+  return lanes[a] + " → " + lanes[b];
+}
+const rows = S.map((step, index) => {
+  if (sections[index]) map.append(element("div", "part", sections[index]));
+  const row = element("button", "row");
+  row.tabIndex = -1;
+  row.setAttribute("aria-label", "Step " + (index + 1) + ". " + step.t + ". " + route(step));
+  const name = element("span", "name");
+  name.append(element("b", "", index + 1), element("span", "", step.t));
+  const track = element("span", "track");
+  track.style.color = colors[step.a];
+  track.style.setProperty("--start", 12.5 + 25 * step.a + "%");
+  track.append(element("span", "dot"));
+  if (step.a !== step.b) {
+    track.style.setProperty("--length", 25 * Math.abs(step.b - step.a) + "%");
+    track.append(element("span", step.b > step.a ? "bar" : "bar left"));
+  }
+  row.append(name, track);
+  row.onclick = () => select(index);
+  map.append(row);
+  return row;
+});
+
+function example(step) {
+  const sample = byId("sample"), toggle = byId("try");
+  byId("caption").textContent = step.label;
+  sample.textContent = step.s;
+  if (!step.other && document.activeElement === toggle) info.focus({preventScroll:true});
+  toggle.hidden = !step.other;
+  if (step.other) {
+    let alternate = false;
+    toggle.textContent = step.try;
+    toggle.onclick = () => {
+      alternate = !alternate;
+      sample.textContent = alternate ? step.other : step.s;
+      toggle.textContent = alternate ? step.reset : step.try;
+    };
+  }
+}
+
+function show(index) {
+  rows[current].removeAttribute("aria-current");
+  rows[current].tabIndex = -1;
+  current = index;
+  const part = S[index];
+  rows[index].tabIndex = 0;
+  rows[index].setAttribute("aria-current", "step");
+  byId("title").textContent = (index + 1) + ". " + part.t;
+  byId("story").textContent = part.w;
+  byId("why").textContent = part.y;
+  byId("cost").textContent = part.cost;
+  showCode(part.f);
+  back.disabled = index === 0;
+  next.disabled = index === S.length - 1;
+  byId("path").textContent = route(part);
+  byId("path").style.color = colors[part.a];
+  example(part);
+}
+
+function select(index) {
+  show(index);
+  if (narrow.matches) {
+    info.focus({preventScroll:true});
+  }
+  if (narrow.matches || info.getBoundingClientRect().top < 0) {
+    info.scrollIntoView({block:"start"});
+  }
+}
+function move(index) {
+  // A shorter step must not force a tall viewport back up the page.
+  document.body.style.minHeight = scrollY + innerHeight + "px";
+  show(index);
+  if (back.disabled) next.focus({preventScroll:true});
+  if (next.disabled) back.focus({preventScroll:true});
+}
+back.onclick = () => move(current - 1);
+next.onclick = () => move(current + 1);
+byId("return").onclick = () => rows[current].focus();
+document.querySelector(".cols").addEventListener("keydown", event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const delta = {ArrowRight:1, ArrowDown:1, ArrowLeft:-1, ArrowUp:-1}[event.key];
+  if (!delta) return;
+  const row = rows.indexOf(event.target);
+  if (row < 0 && (event.key === "ArrowUp" || event.key === "ArrowDown")) return;
+  event.preventDefault();
+  const index = Math.max(0, Math.min(S.length - 1, (row < 0 ? current : row) + delta));
+  if (row < 0) move(index);
+  else {
+    show(index);
+    rows[current].focus();
+  }
+});
+show(0);
+</script>
+</body>
+</html>
