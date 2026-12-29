@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 
@@ -35,6 +35,62 @@ fn run(dir: &Path, binary: &str, db: &str, args: &[&str], exit: i32) -> Value {
         &output.stderr
     })
     .unwrap()
+}
+
+#[test]
+fn second_first_run_retries_the_same_file_after_schema_commit() {
+    for (binary, schema) in [
+        (USAGE, include_str!("../src/schema.sql")),
+        (RECALL, include_str!("../src/recall/schema.sql")),
+    ] {
+        let dir = private_dir();
+        let path = dir.path().join("new.db");
+        let busy = || {
+            let error = run(dir.path(), binary, "new.db", INDEX, 3);
+            assert_eq!(error["error"]["code"], "storage_error");
+            let message = error["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains("busy") && message.contains("retry"),
+                "{message}"
+            );
+            assert!(!message.contains("rebuild"));
+        };
+        // Stop the creator first after exclusive creation, then just before commit.
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        busy();
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        let mut creator = rusqlite::Connection::open(&path).unwrap();
+        let transaction = creator.transaction().unwrap();
+        transaction.execute_batch(schema).unwrap();
+        busy();
+        transaction.commit().unwrap();
+        run(dir.path(), binary, "new.db", INDEX, 0);
+    }
+}
+
+#[test]
+fn foreign_tables_without_version_markers_are_not_an_empty_index() {
+    let dir = private_dir();
+    let path = dir.path().join("foreign.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    db.execute_batch("CREATE TABLE unrelated(id);").unwrap();
+    let original = fs::read(&path).unwrap();
+    for binary in [USAGE, RECALL] {
+        let error = run(dir.path(), binary, "foreign.db", INDEX, 3);
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Unsupported index schema")
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
 }
 
 #[test]

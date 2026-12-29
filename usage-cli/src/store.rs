@@ -11,6 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const SCHEMA: &str = include_str!("schema.sql");
+const INDEX_BUSY: &str = "Index is empty or busy. If another run is creating it, wait and retry";
 
 pub(crate) fn open(path: &Path, write: bool) -> Result<Connection> {
     if !write && !path.try_exists()? {
@@ -40,6 +41,11 @@ pub(crate) fn open_index(
     } else {
         connect(path, write)?
     };
+    // Before the creator commits there are no pages. Check this first so
+    // both schema markers below are read only after the complete schema exists.
+    if connection.query_row("PRAGMA page_count", [], |row| row.get::<_, i64>(0))? == 0 {
+        return Err(Failure::storage(INDEX_BUSY));
+    }
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     let application: i64 = connection.query_row("PRAGMA application_id", [], |row| row.get(0))?;
     if version != version_id || application != app_id {
@@ -64,10 +70,19 @@ pub(crate) fn create_index(path: &Path, schema: &str) -> Result<Connection> {
         .create_new(true)
         .write(true)
         .mode(0o600)
-        .open(path)?;
-    let connection = connect(path, true)?;
+        .open(path)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => Failure {
+                cause: Some(Box::new(error)),
+                ..Failure::storage(INDEX_BUSY)
+            },
+            _ => Failure::from(error),
+        })?;
+    let mut connection = connect(path, true)?;
     connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA;")?;
-    connection.execute_batch(schema)?;
+    let transaction = connection.transaction()?;
+    transaction.execute_batch(schema)?;
+    transaction.commit()?;
     Ok(connection)
 }
 
@@ -257,4 +272,45 @@ pub(crate) fn resolve(connection: &Connection) -> Result<()> {
          AND json_extract(data,'$.status') IN ('failed','error');",
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "Controlled disposable databases")]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn competing_creation_cannot_replace_the_winner() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("new.db");
+        let winner = create_index(&path, SCHEMA).unwrap();
+        let original = fs::read(&path).unwrap();
+        let error = create_index(&path, SCHEMA).unwrap_err();
+        assert!(error.message.contains("busy"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(generation(&winner).unwrap(), 0);
+    }
+
+    #[test]
+    fn failed_schema_does_not_publish_partial_tables_or_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("new.db");
+        let schema = format!("{SCHEMA} INSERT INTO nonexistent VALUES(1);");
+        assert!(create_index(&path, &schema).is_err());
+        let db = connect(&path, false).unwrap();
+        for sql in [
+            "PRAGMA user_version",
+            "PRAGMA application_id",
+            "SELECT count(*) FROM sqlite_schema",
+        ] {
+            assert_eq!(
+                db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(),
+                0,
+                "{sql}"
+            );
+        }
+    }
 }

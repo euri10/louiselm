@@ -34,9 +34,13 @@ The default index is `$XDG_STATE_HOME/louiselm/usage-analysis/index.sqlite3`, or
 `~/.local/state/louiselm/usage-analysis/index.sqlite3`. Use global `--db PATH` for
 an isolated private index. A bare name such as `--db t.sqlite3` uses the
 current directory, which must also be private. This applies to Recall's
-`--db` and `--usage-db` too. Files are 0600, their directory 0700; an existing
-nonprivate path is rejected. Incompatible schemas require a new `--db` path,
-not an automatic migration or destructive rebuild.
+`--db` and `--usage-db` too. Files are 0600 and their directory is 0700.
+Both tools reject nonprivate paths.
+
+If two runs start the same new index and one reports “Index is empty or busy”,
+let the first run finish and retry with the same `--db` path. Both tools leave
+existing empty files alone. An incompatible schema still requires a new
+`--db` path. Neither tool migrates or replaces it automatically.
 
 ## Query contract
 
