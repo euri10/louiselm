@@ -1,107 +1,62 @@
 # LouiseLM
 
-**Run several coding Agents in Neovim, see who needs you, and answer from your editor or Android phone.**
+LouiseLM is a Neovim plugin for running several coding Agents at once.
 
-[![The same permission request, open in Neovim on the left and on an Android phone on the right. Both offer Allow once and Reject.](assets/louiselm-two-screens.webp)](https://louiselm.com/docs/film/)
+Use **Codex**, **Claude**, **OpenCode**, **GitHub Copilot** or
+[another Agent](#agents-and-adapters). Each chat is a Session.
 
-_One request, two screens. **[Watch the 27-second film](https://louiselm.com/docs/film/).** The screens are real. The data in all pictures is invented._
+- **See who needs you.** The chat bar shows who’s working, who replied and who needs permission.
+- **Answer from Android.** Check a command on your phone. Allow it once or reject it.
+- **Change Provider.** [Hand a Codex task to Claude](docs/onboarding.md#change-provider-with-a-handoff). Keep the original Session.
+- **Let one Session lead.** Ask it to [split a job](docs/onboarding.md#let-one-session-lead) between other Sessions and review their work.
 
-**[Try LouiseLM in your browser](https://louiselm.com/demo/)** with nothing to install ·
-**[Install it](#install)** in a separate Neovim profile ·
-[Documentation](docs/index.md)
+**[Try LouiseLM in your browser](https://louiselm.com/demo/)** with scripted replies ·
+[Watch the 27-second film](https://louiselm.com/docs/film/) ·
+[Install](#install) · [Docs](docs/index.md)
 
-LouiseLM is a Neovim plugin. It works with Codex, Claude, GitHub Copilot,
-OpenCode, DeepSeek and other Agents that speak the
-[Agent Client Protocol](https://agentclientprotocol.com) (ACP).
-You keep your Agents and your logins. LouiseLM gives them one place.
+In this shop, a double click places two orders. The Coordinator starts **Fix** and **Tests**.
 
-## What you gain
+![Neovim’s Session picker shows the Coordinator working, an unread reply from Fix and Tests waiting for permission.](assets/louiselm-sessions.webp)
 
-### You know who needs you
+**Fix** has replied. **Tests** needs permission to run `npm test -- checkout`.
+Answer in Neovim or on your phone. The first valid answer counts.
 
-Each Agent works in its own Session. One bar above the chat shows who is
-working, who has finished and who waits for your permission. Press
-`<leader>lsw` and jump to the one that needs you.
+<p align="center">
+  <img src="assets/louiselm-android.webp" width="300" alt="Android shows the checkout test command. Allow once is selected. Tap Answer to send it, or choose Reject.">
+</p>
 
-### You answer from the laptop or the phone
-
-Go to lunch while the tests run. If an Agent needs permission, you see the
-exact command on your phone and answer there. The first valid answer counts,
-on either device.
-
-You set up the phone inside Neovim. Run `:LouiselmPhone`, scan the QR code,
-choose which folders and Agents the phone may see, and compare eight digits.
-
-![Two steps of the phone setup inside Neovim. Step 1 shows a QR code to scan. Step 3 shows eight digits to compare, with the folders, Agents and permissions you approve.](assets/louiselm-phone-setup.webp)
-
-The phone can only read until you
-[also allow actions](https://github.com/euri10/louiselm/blob/main/android/README.md#phone-control-workspace).
-To act, you then unlock with your fingerprint or PIN.
-
-### One Session can lead the others
-
-Ask one Session to split a job between workers and review their results.
-In the scripted demo, one worker handles the checkout fix and another
-handles the tests.
-
-Assignment review is optional. With the `louiselm-sessions` skill, the
-coordinator proposes assignments when it decides how to split the work.
-Run the `:LouiselmReviewAssignments` command it gives you in Neovim.
-Press **A** to launch the group, **R** to reject it or **q** to decide
-later. If you already divided the work or ask for an immediate start,
-the workers can start directly.
-
-![The Review assignment window lists two workers, Fix and Tests, with the exact instruction for each. The keys are A to approve, R to reject and q to leave it pending.](assets/louiselm-assignments.webp)
-
-### You can change Provider and keep your work
-
-Your Codex plan is almost used up? The bar shows what is left when the Agent
-reports it. Run `:LouiselmHandOff`, choose Claude, write what comes next and
-check the text it will receive. The first Session stays as it was.
-
-![A Codex Session with 4 percent of its weekly limit left. The Handoff list offers claude and codex.](assets/louiselm-handoff.webp)
-
-### You decide what changes
-
-When an Agent asks before an edit, you read it as a diff first. Allow an
-action once, let LouiseLM remember your answer, or reject it. Stop a turn, or
-queue your next instruction while the Agent works. If you prefer automatic approval, you can choose that too.
-
-![A proposed edit shown as a diff in Neovim, with a to accept and d, q or Escape to reject.](assets/louiselm-review-edit.webp)
-
-### It feels like Neovim
-
-- Send a selection, a file or diagnostics to the chat. Edit a selection in place.
-- Use your Agent Skills and MCP servers.
-- Resume old Sessions, or export one to Markdown.
-- Build your own tools on the [Lua API](doc/api.md), without the chat window.
-
-## Before you start
-
-- LouiseLM is alpha software, maintained by one person. Commands and settings can change.
-- You need **Neovim 0.13**, Git, `sqlite3` 3.38 or newer, and one Agent you can sign in to.
-- The Codex example below also needs curl and **Node.js 22 or newer** with npm.
-- It is tested on Linux. On macOS the Lua tests pass, but chat with a real
-  Agent is untested. On Windows, use WSL2, also untested.
-- **The phone is optional and takes more work.** You install the Android app
-  from the releases page and keep a small service running on a Linux computer.
+_Real screens with invented data.
+[See how to set up the phone](docs/onboarding.md#answer-from-android)._
 
 ## Install
 
-Open a terminal in your project. Install Codex ACP if you need it.
+**LouiseLM is in alpha.** One person maintains it. Commands and settings can change.
+It’s tested on Linux. On macOS, the Lua tests pass but chat with a real
+Agent is untested. Native Windows is unsupported. WSL2 is untested.
+
+**Android is optional and takes more setup.** You need the app, a reachable
+Capture service on Linux and permission to act from the phone.
+
+### Try Codex in a separate Neovim profile
+
+You need Neovim 0.13 or newer, Git, `sqlite3` 3.38 or newer with JSON support,
+curl and Node.js 22 or newer with npm. [Use another Agent](#agents-and-adapters)
+if you prefer.
+
+Open a terminal in your project. Install Codex ACP if needed.
 
 ```sh
 npm install --global @agentclientprotocol/codex-acp
 ```
 
-If you haven't signed in to Codex on this computer, run this command
-and finish signing in with ChatGPT in your browser.
+If you’re already signed in to Codex, skip this step. Otherwise run this
+command and finish signing in with ChatGPT in your browser.
 
 ```sh
 codex-acp cli login
 ```
 
-Download the example into a new folder. Save the path it prints for cleanup.
+Download the example. Save the folder path it prints for [cleanup](docs/onboarding.md#remove-it).
 
 ```sh
 trial=$(mktemp -d "$HOME/louiselm-trial.XXXXXXXX") &&
@@ -111,8 +66,7 @@ trial=$(mktemp -d "$HOME/louiselm-trial.XXXXXXXX") &&
   mv "$trial/download" "$trial/quickstart.lua"
 ```
 
-Review `quickstart.lua` in that folder. In **the same terminal**, start
-Neovim with a separate profile.
+Review `quickstart.lua` in that folder. In **the same terminal**, start Neovim.
 
 ```sh
 test -f "${trial:?}/quickstart.lua" &&
@@ -121,58 +75,46 @@ test -f "${trial:?}/quickstart.lua" &&
   nvim -u "$trial/quickstart.lua"
 ```
 
-Run these commands in Neovim. The adapter version appears in `:messages`
-when the health check finishes.
+In Neovim, check the setup and open a chat.
 
 ```vim
 :checkhealth louiselm
 :LouiselmChat
 ```
 
-Type a short question at the `>` prompt and press Enter to send it.
-If you're in Normal mode, press Enter first to move to the prompt.
-While the Agent works, open a second Session with `:LouiselmSessionNew`.
+At `>`, type “Where does this project start?” and press Enter to send.
+In Normal mode, press Enter first to reach the prompt.
+While Codex works, run `:LouiselmSessionNew` to ask a second question.
+Use `<leader>lsw` to switch between Sessions.
 
-The [install guide](docs/onboarding.md) shows how to sign in, use another
-Agent, move the setup to your own configuration, or
-[remove the trial](docs/onboarding.md#remove-it). LouiseLM never installs
-other tools for you.
-
-The example downloads the newest code. Neovim keeps that version until you run
-`:lua vim.pack.update()`. To choose a published version, see
-[how to pin a release](https://github.com/euri10/louiselm/blob/main/docs/releases.md#installation-and-pinning).
+The example uses `main`. See the [install guide](docs/onboarding.md) to
+[use your own Neovim setup](docs/onboarding.md#use-it-in-your-own-neovim)
+or [pin a release](https://github.com/euri10/louiselm/blob/main/docs/releases.md#installation-and-pinning).
 
 (agents-and-adapters)=
 ## Agents and adapters
 
-| Agent | Setup |
+Install and sign in to at least one Agent. LouiseLM uses the
+[Agent Client Protocol](https://agentclientprotocol.com) (ACP).
+Features depend on the Agent.
+
+| Agent or Provider | Setup |
 | --- | --- |
 | Codex | [Quick start](docs/onboarding.md#quick-start-codex) |
-| Claude, Kimi Code CLI, Google Antigravity | [Recipes](docs/onboarding.md#choosing-another-agent) |
-| DeepSeek, GLM, Groq | [`acp-llm-adapter`](docs/onboarding.md#deepseek-through-acp-llm-adapter), our own adapter for Providers without an ACP Agent |
+| Claude, Kimi Code CLI, Google Antigravity | [Setup examples](docs/onboarding.md#choosing-another-agent) |
 | OpenCode | [OpenCode ACP guide](https://opencode.ai/docs/acp) |
 | GitHub Copilot CLI | [Copilot ACP guide](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) |
-
-What works depends on what each Agent supports.
-
-## Add more when you need it
-
-Chat needs none of this. The [optional tools guide](docs/optional-tools.md)
-explains each one, what it gives you and how to remove it.
-
-- **Recall** finds what was said in an old Session.
-- **Usage** counts the commands and tokens your Agents used.
-- **Skills** for planning, reviewing and delegating work.
-- **Beads** keeps a task list that your Agents can read and update.
-- **Android** for answers and voice notes.
-  [Set up the service](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#set-up-the-service),
-  then [install the app](https://github.com/euri10/louiselm/blob/main/android/README.md#install-a-release).
-  Push notifications need [your own Firebase project](https://github.com/euri10/louiselm/blob/main/android/README.md#set-up-push-notifications).
+| DeepSeek, GLM, Groq | [`acp-llm-adapter`](docs/onboarding.md#deepseek-through-acp-llm-adapter) |
 
 ## More
 
-[Tutor](docs/tutorial.md) · [Reference guide](docs/reference.md) ·
-[`:help louiselm`](doc/louiselm.txt) · [How a phone message travels](https://louiselm.com/docs/phone-journey/) ·
+- [Tutor](docs/tutorial.md) — Send a selection or diagnostics and review changes.
+- [After your first chat](docs/onboarding.md#after-your-first-chat) — Try a Handoff or let one Session lead.
+- [Optional tools](docs/optional-tools.md) — Search old Sessions with Recall, check Usage or track tasks with Beads.
+- [Reference guide](docs/reference.md) — Permissions, the queue, Account limits and MCP servers.
+
+[`:help louiselm`](doc/louiselm.txt) · [Lua API](doc/api.md) ·
+[How a phone message travels](https://louiselm.com/docs/phone-journey/) ·
 [Blog](blog/index.md) · [Contributing](CONTRIBUTING.md)
 
 [MIT license](LICENSE) · [Trademark policy](TRADEMARK_POLICY.md) ·

@@ -22,9 +22,9 @@ HTTPS, use [the film launcher](../film/notes.md).
 Run `node showcase/neovim/check.mjs` to compare two fresh runs, one stepped.
 The replay checks the visible text before saving each frame.
 
-Once both offline captures exist, run `node showcase/hero.mjs`. It pairs
-`neovim/permission.png` with `phone/permission.png` under
-`~/.cache/louiselm-showcase/` and writes `hero.png` there.
+Once both offline captures exist, run `./showcase/publish --readme`.
+It saves the full Session picker in `neovim/waiting.png` and the Android
+request in `phone/permission.png` as separate WebP files in `assets/`.
 
 ## The tour
 

@@ -110,13 +110,8 @@ in the same terminal and finish signing in before starting Neovim again.
 You can read the Tutor without an Agent.
 
 Neovim tries to connect to the local phone-control service after setup.
-Phone Session actions are off by default. An unlocked phone with **Read content**
-approval can read Sessions in scope. To allow actions in this editor, add
-`phone_control = { enabled = true },` next to `agents` in `setup` and approve
-**Operate Sessions** in `:LouiselmPhone`. This enables the **Phone Send helper**
-check. A warning does not block local chat.
-See [phone setup](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#set-up-the-service)
-if you want to use a phone.
+Phone actions are off by default. You can [set up Android](#answer-from-android)
+later. A warning about the **Phone Send helper** does not block local chat.
 
 ## Use it in your own Neovim
 
@@ -131,8 +126,8 @@ If you already call `setup`, add the Agent to your existing `agents` table
 instead of calling `setup` twice. Restart Neovim as usual, without the trial
 settings. Run `:checkhealth louiselm` and `:LouiselmChat`.
 
-You need nothing else for chat. [Optional tools](optional-tools.md) add a task
-list, skills, and search in old Sessions.
+You need nothing else for chat. [Try a second Session](#after-your-first-chat)
+or add [optional tools](optional-tools.md) for tasks, skills and search.
 
 ## Remove it
 
@@ -205,8 +200,9 @@ agents = {
 
 ### DeepSeek through `acp-llm-adapter`
 
-One adapter connects LouiseLM to DeepSeek, GLM or Groq. It can read and
-edit files and run commands, subject to your permission settings.
+LouiseLM’s maintainer provides an adapter for Providers without an ACP Agent.
+It connects to DeepSeek, GLM or Groq. It can read and edit files and run
+commands, subject to your permission settings.
 Install it once with Cargo (Rust 1.95 or newer) or use the
 [Linux x86-64 binary](https://github.com/euri10/acp-llm-adapter#install).
 
@@ -355,3 +351,67 @@ EOF
 
 Now start a fresh `antigravity` Session with `:LouiselmSessionNew`. The
 profile leaves permissions to the Agent's settings and LouiseLM policy.
+
+## After your first chat
+
+Start a second Session with `:LouiselmSessionNew`. The first can keep working.
+In the chat bar, `!` means another Session needs permission.
+Press `<leader>lsw` to choose a Session. The examples below use invented shop data.
+
+### Review an edit
+
+If an Agent asks to change a file, check the
+[proposed edit](../assets/louiselm-review-edit.webp) in the diff.
+Press `a` to accept or `d` to reject. Some requests let you save a choice.
+Use `:LouiselmPermissions` to review those choices. Your Agent and LouiseLM
+settings can also allow automatic approval.
+
+To stop a turn, run `:LouiselmCancel`. To queue a follow-up, send it while
+the Agent works. Use `:LouiselmQueue` to see what’s waiting.
+
+### Change Provider with a Handoff
+
+For example, you’re close to your Codex limit. The bar shows what’s left
+when the Agent reports it. With both Codex and Claude configured, wait for
+the turn to end and the queue to empty. Run `:LouiselmHandOff` and
+[choose Claude](../assets/louiselm-handoff.webp).
+
+Write what Claude should do next on the `- takeover task:` line.
+Review the conversation text and press Ctrl-S to send it to the new Session.
+You can still switch back to the original Codex Session.
+
+### Let one Session lead
+
+With the [`louiselm-sessions` skill](optional-tools.md#skills), ask one
+Session to split a job and review the results. In the
+[film](https://louiselm.com/docs/film/), one worker fixes duplicate orders
+and another tests the fix.
+
+When the coordinator divides the work, it proposes
+[assignments](../assets/louiselm-assignments.webp). Run the
+`:LouiselmReviewAssignments` command it gives you in Neovim.
+Press **A** to launch the group, **R** to reject it or **q** to decide later.
+If you divided the work yourself or asked for an immediate start, workers
+can start directly. Each Agent keeps its own permissions.
+
+### Answer from Android
+
+[Set up the Capture service on Linux](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#set-up-the-service)
+and [install the Android app](https://github.com/euri10/louiselm/blob/main/android/README.md#install-a-release).
+Your phone must be able to reach the service.
+
+Phone actions are off by default. In your usual Neovim configuration, add
+`phone_control = { enabled = true },` next to `agents` in `setup`. This also
+enables the **Phone Send helper** check. Start Neovim and keep it open.
+
+1. Run `:LouiselmPhone`, choose **Pair phone** and scan the QR code.
+   Pairing lets you send voice notes. Session access needs separate approval.
+2. Choose the folders and Agents to share. **Read content** lets the unlocked
+   phone read those Sessions. To answer requests, also select **Operate Sessions**.
+3. [Compare all eight digits](../assets/louiselm-phone-setup.webp) on the two
+   devices. Approve only if they match. The example QR code opens louiselm.com.
+4. Open **Sessions** on the phone. For your first action, unlock with your
+   fingerprint or PIN.
+
+Follow the [full pairing and access steps](https://github.com/euri10/louiselm/blob/main/android/README.md#phone-control-workspace).
+Push notifications need [your own Firebase project](https://github.com/euri10/louiselm/blob/main/android/README.md#set-up-push-notifications).

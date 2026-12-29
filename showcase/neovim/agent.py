@@ -63,7 +63,7 @@ def coordinate(session):
     })
     assert [row["phase"] for row in receipts] == ["pending", "pending"]
     cue("assigned")
-    say(session, "I started two Sessions.")
+    say(session, "I started two Sessions. Fix will block repeat clicks. Tests will count the orders.")
     cue("review")
     for name, local, report in [("fix", "session-2", fix), ("tests", "session-3", tests)]:
         row, = request("inspect", name, "--result")

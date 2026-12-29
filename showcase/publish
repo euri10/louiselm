@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
 # Turn the local showcase captures into the pictures the README and site use.
-# Run node showcase/neovim/tour.mjs, showcase/film/render and node showcase/hero.mjs first.
+# See showcase/README.md for the captures needed by each step.
 set -euo pipefail
+if [[ ${1:-} == --readme ]]; then
+    readme_only=true
+    shift
+else
+    readme_only=false
+fi
 from=${1:-$HOME/.cache/louiselm-showcase}
 to=$(cd "$(dirname "$0")/.." && pwd)/assets
 webp() { ffmpeg -loglevel error -nostdin -y "$@" -frames:v 1 -c:v libwebp -quality 88 -map_metadata -1; }
 
-webp -i "$from/hero.png" -vf scale=1800:-1 "$to/louiselm-two-screens.webp"
+webp -i "$from/neovim/waiting.png" -lossless 1 "$to/louiselm-sessions.webp"
+webp -i "$from/phone/permission.png" -lossless 1 "$to/louiselm-android.webp"
+if "$readme_only"; then exit 0; fi
+
 webp -i "$from/tour/edit.png" -vf crop=2044:860:0:0,scale=1600:-1 "$to/louiselm-review-edit.webp"
 webp -i "$from/tour/handoff.png" -vf crop=2044:1080:0:0,scale=1600:-1 "$to/louiselm-handoff.webp"
 # Only the setup windows, side by side, at the same height.
