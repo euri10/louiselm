@@ -100,8 +100,8 @@ T["repeat, resize, cancel and window close wipe only the owned draft"] = functio
   eq(#api.nvim_get_autocmds({ event = "VimResized" }), handlers)
 end
 
-local function controlled(copy)
-  local dispose = require("louiselm.ui.bug_report").open(nil, copy)
+local function controlled(copy, opener)
+  local dispose = require("louiselm.ui.bug_report").open(nil, copy, opener)
   MiniTest.finally(dispose)
   return dispose
 end
@@ -128,7 +128,11 @@ local function private_diagnostics(value)
 end
 
 T["y writes the exact review to the test clipboard in character mode"] = function()
-  draft()
+  local launches = 0
+  controlled(nil, function()
+    launches = launches + 1
+    return {}
+  end)
   local report = { "  **menu**", "", "\t字 é  " }
   api.nvim_buf_set_lines(0, 0, -1, false, report)
   key("<CR>")
@@ -141,6 +145,7 @@ T["y writes the exact review to the test clipboard in character mode"] = functio
   api.nvim_buf_set_lines(0, -1, -1, false, { "" })
   key("<CR>y")
   eq(nvim.fn.getreg("+"), table.concat(report, "\n") .. "\n")
+  eq(launches, 0)
 end
 
 T["y refuses a pasted secret, keeps it editable and checks the correction"] = function()
@@ -227,6 +232,173 @@ T["oversize, changed, old, cancelled, repeated and disposed reviews cannot copy"
   key("q")
   cancelled()
   eq(nvim.fn.getreg("+"), prior)
+end
+
+local form = "https://github.com/euri10/louiselm/issues/new?template=bug_report.yml"
+
+T["Enter copies exactly once before opening only the empty form, y just copies"] = function()
+  assert(nvim.fn.filereadable(".github/ISSUE_TEMPLATE/bug_report.yml") == 1)
+  local calls = {}
+  controlled(function(...)
+    calls[#calls + 1] = { "copy", ... }
+    return 0
+  end, function(...)
+    calls[#calls + 1] = { "open", ... }
+    return {}
+  end)
+  key("iMy café & #tag<CR> ?x=1  <Esc><CR>")
+  local report = table.concat(lines(), "\n")
+  assert(label("footer"):find("Enter Copy report and open GitHub"))
+  assert(label("footer"):find("y Copy only") and label("footer"):find("Esc Edit"))
+  assert(nvim.wo.winbar:find("public") and nvim.wo.winbar:find("title"))
+  eq(calls, {})
+  key("y")
+  eq(calls, { { "copy", report } })
+  key("<CR>")
+  eq(calls, { { "copy", report }, { "copy", report }, { "open", form } })
+  assert(nvim.wo.winbar:find("Paste") and nvim.wo.winbar:find("Create"))
+  private_diagnostics("My café")
+  key("<Esc>q")
+  eq(#calls, 3)
+end
+
+T["Enter and y share the guard, correction needs a new review, cancelled keys expire"] = function()
+  local copies, launches = {}, 0
+  controlled(function(text)
+    copies[#copies + 1] = text
+    return 0
+  end, function()
+    launches = launches + 1
+    return {}
+  end)
+  for _, invalid in ipairs({ "password=invented-berry42", "a\0b", string.rep("a", 65537) }) do
+    api.nvim_buf_set_lines(0, 0, -1, false, { "steps", invalid })
+    key("<CR><CR>y")
+    assert(nvim.wo.winbar:find("Line 2") or nvim.wo.winbar:find("64 KiB"))
+    private_diagnostics("invented-berry42")
+    key("<Esc>")
+    eq(lines()[2], invalid)
+  end
+  api.nvim_buf_set_lines(0, 1, 2, false, { "revised" })
+  key("<CR>")
+  local prior = mapping("<CR>")
+  key("<Esc>A again<Esc><CR>")
+  prior()
+  eq({ copies, launches }, { {}, 0 })
+  key("<CR>")
+  eq({ copies, launches }, { { "steps\nrevised again" }, 1 })
+  local retired = mapping("<CR>")
+  key("q")
+  retired()
+  eq({ #copies, launches }, { 1, 1 })
+end
+
+T["Enter stops on unavailable, refused and throwing clipboard providers"] = function()
+  local copies, launches = 0, 0
+  controlled(function(text)
+    copies = copies + 1
+    if copies == 1 then
+      return nil
+    elseif copies == 2 then
+      return 1
+    end
+    error(text)
+  end, function()
+    launches = launches + 1
+    return {}
+  end)
+  key("iSecretless sample<Esc><CR>")
+  for _, reason in ipairs({ "unavailable", "failed", "failed" }) do
+    key("<CR>")
+    assert(nvim.wo.winbar:find(reason) and not nvim.wo.winbar:lower():find("paste"))
+    private_diagnostics("Secretless sample")
+  end
+  eq({ copies, launches }, { 3, 0 })
+end
+
+T["narrow reviews show the line, controls and sharing consequences after resizing"] = function()
+  local columns = nvim.o.columns
+  MiniTest.finally(function()
+    nvim.o.columns = columns
+  end)
+  controlled(function()
+    return 0
+  end, function()
+    return {}
+  end)
+  local function narrow()
+    nvim.o.columns = 44
+    api.nvim_exec_autocmds("VimResized", {})
+    local width = api.nvim_win_get_width(0)
+    assert(nvim.fn.strdisplaywidth(label("footer")) <= width and label("footer"):find("Esc Edit"))
+    return api.nvim_eval_statusline(
+      nvim.wo.winbar,
+      { winid = api.nvim_get_current_win(), use_winbar = true, maxwidth = width }
+    ).str
+  end
+  api.nvim_buf_set_lines(0, 7, 8, false, { "password=invented-berry42" })
+  key("<CR><CR>")
+  assert(narrow():find("Line 8"))
+  key("<Esc>")
+  nvim.o.columns = columns
+  api.nvim_exec_autocmds("VimResized", {})
+  api.nvim_buf_set_lines(0, 7, 8, false, { "Nothing opens." })
+  key("<CR><CR>")
+  local message = narrow()
+  assert(message:find("Paste") and message:find("Create") and message:lower():find("copied"))
+end
+
+T["launch refusal and exception explain manual recovery with no retry or leaked error"] = function()
+  local copies, launches = 0, 0
+  controlled(function()
+    copies = copies + 1
+    return 0
+  end, function()
+    launches = launches + 1
+    if launches == 1 then
+      return nil, "invented-launch-path"
+    end
+    error("invented-launch-path")
+  end)
+  key("iTry Tab<Esc><CR>")
+  for count = 1, 2 do
+    key("<CR>")
+    assert(nvim.wo.winbar:find("copied") and nvim.wo.winbar:find("open"))
+    assert(api.nvim_exec2("messages", { output = true }).output:find(form, 1, true))
+    private_diagnostics("invented-launch-path")
+    eq({ copies, launches }, { count, count })
+    eq(lines()[2], "Try Tab")
+  end
+  key("<Esc>")
+  assert(nvim.bo.modifiable)
+end
+
+T["a clipboard callback cannot re-enter or open a retired or changed review"] = function()
+  for _, action in ipairs({ "again", "edit", "dispose" }) do
+    local copies, launches = 0, 0
+    local dispose
+    dispose = controlled(function()
+      copies = copies + 1
+      if copies == 1 then
+        if action == "again" then
+          mapping("<CR>")()
+        elseif action == "edit" then
+          nvim.bo.modifiable = true
+          api.nvim_buf_set_lines(0, 0, -1, false, { "new draft" })
+          nvim.bo.modifiable = false
+        else
+          dispose()
+        end
+      end
+      return 0
+    end, function()
+      launches = launches + 1
+      return {}
+    end)
+    key("<CR><CR>")
+    eq({ copies, launches }, { 1, action == "again" and 1 or 0 })
+    dispose()
+  end
 end
 
 return T

@@ -723,7 +723,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Use :LouiselmBugReport to write the steps, expected result and actual result. In review, y copies only the displayed Markdown. Esc returns to editing. After correcting a flagged line, review again.",
+        "Use :LouiselmBugReport to write the steps, expected result and actual result. In review, Enter copies the displayed Markdown and opens the empty GitHub bug form. Press y to copy only or Esc to edit. After correcting a flagged line, review again. Pasting shares the text with GitHub. Create publishes the title and report.",
         context
       )
       append_prose(

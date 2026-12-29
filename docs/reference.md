@@ -113,6 +113,41 @@ use the [install guide](onboarding.md). For every command and setting, run
   lifecycle, permission policies, and typed events are available without the
   chat buffer.
 
+## Report a bug
+
+Run `:LouiselmBugReport` after setup, even without a chat.
+
+1. **Edit.** Press `i` to type. Describe the steps, the expected result
+   and what happened. Enter adds a line while you type. Press Esc to
+   finish typing, then Enter to review.
+2. **Review.** Read the exact Markdown that LouiseLM will copy. Press Esc
+   to edit again, `y` to copy only, or Enter to copy the report and open
+   the empty GitHub bug form. If the browser fails to open, LouiseLM
+   shows the form address. If copying fails, fix the clipboard and retry.
+   The review stays open.
+
+Press `q` in Normal mode to discard the draft. Running the command again
+also starts fresh. This does not clear a copy you already made.
+
+**Check the public title and body.** Paste once into **Report** only if
+you want to share the text with GitHub. **Create** publishes the issue.
+LouiseLM sends no report text in the link and never submits the issue.
+If you cannot run the command, choose **Issues → New issue → Bug report**
+on GitHub and write the three parts there.
+
+The draft starts with only the headings, known version numbers and a
+known action when available. It collects no evidence. Keep secrets,
+paths, IDs, chats, prompts, raw logs and private Forensics records out.
+Use a reviewed, redacted Evidence export only if requested later.
+
+Both copy keys check the whole report locally. They block empty reports,
+reports over 64 KiB, control characters other than tabs and line breaks,
+and signs of private data. Checks look for private key headers, common
+credential assignments, bearer credentials and the `evidence_sources`
+field in raw Forensics records. If a line is flagged, press Esc, correct
+it and review again. Checks can miss private text. Manual copies, the
+title, direct entries and later edits on GitHub bypass these checks.
+
 ## The bar above the chat
 
 The chat winbar shows turn state, a useful Session name, Agent, and current
