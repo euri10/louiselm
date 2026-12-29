@@ -226,8 +226,8 @@ The trial profile allows only `opencode/muse-ember-1.1-free`. Each worker
 can send more text and files to the Provider and use more of your quota.
 
 The first trial blocked shell commands. This one needs a few commands.
-Keep your permissions. [Use the browser replay](https://louiselm.com/demo/)
-if you used another Agent, removed the trial or cannot review each command.
+Keep your permissions. If you used another Agent, removed the trial or
+cannot review each command, [replay exercise 2 in your browser](https://louiselm.com/demo/?exercise=2).
 
 **In the same terminal** — after you close exercise 1, keep `$trial` and
 `$sample`. Run this once to check the helper and link the
@@ -386,7 +386,7 @@ Coordinator alone does not stop both workers.
 
 In each active Chat, press Esc and run `:LouiselmCancel`. Wait for work
 to stop. [Close all lesson Sessions and remove the copy](#close-and-reset).
-If you cannot finish, [try the browser replay](https://louiselm.com/demo/).
+If you cannot finish, [replay exercise 2 in your browser](https://louiselm.com/demo/?exercise=2).
 
 **Source** — live trial on 29 December 2026. Both messages are complete.
 We shortened the assignments and replies. We left out private details,
