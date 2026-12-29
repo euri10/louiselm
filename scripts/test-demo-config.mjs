@@ -7,6 +7,7 @@ const firebase = JSON.parse(readFileSync('firebase.json', 'utf8'));
 const lock = JSON.parse(readFileSync('demo/assets.lock.json', 'utf8'));
 const html = readFileSync('demo/index.html', 'utf8');
 const bootstrap = readFileSync('demo/bootstrap.js', 'utf8');
+const replay = readFileSync('lua/louiselm/dev/demo.lua', 'utf8');
 const buildDemo = readFileSync('scripts/build-demo.mjs', 'utf8');
 const readme = readFileSync('README.md', 'utf8');
 const tutorial = readFileSync('docs/tutorial.md', 'utf8');
@@ -75,13 +76,19 @@ assert.match(html, /id="fallback-install-link"/);
 assert.match(html, /id="profile-enhanced"/);
 assert.match(html, /id="profile-core"/);
 assert.match(bootstrap, /LouiseLM 交互式演示/);
-assert.match(bootstrap, /The guided Agent behavior is scripted/);
+for (const source of [html, bootstrap]) {
+	assert.ok(source.includes('OpenCode 2.7.0') && source.includes('Muse Ember 1.1 Free'), 'name the recorded run');
+	assert.match(source, /No Agent is connected/);
+	assert.match(source, /Excerpts omit tool details/);
+	assert.doesNotMatch(source, /Handoff|Resume|LouiselmLimits|scripted demo|scripted Agent/i);
+}
+assert.match(bootstrap, /提示和回复均为中文翻译/);
+assert.match(bootstrap, /没有运行测试/);
 for (const label of ['Type this', 'Press', 'What happens', '输入内容', '按键', '预期结果']) {
 	assert.ok(bootstrap.includes(label), `missing guide label ${label}`);
 }
-assert.match(bootstrap, /LouiselmHandOff/);
+assert.match(bootstrap, /LouiselmSessionNew/);
 assert.match(bootstrap, /LouiselmSessionSwitch/);
-assert.match(bootstrap, /LouiselmResume/);
 assert.match(bootstrap, /LouiselmDemoLanguage/);
 assert.match(bootstrap, /project_root = "\/demo-project", language = language/);
 assert.match(bootstrap, /loadScript/);
@@ -92,11 +99,13 @@ assert.match(bootstrap, /URLSearchParams/);
 assert.match(bootstrap, /profile:\s*'enhanced'/);
 assert.match(bootstrap, /which-key/);
 assert.match(bootstrap, /snacks/);
-assert.doesNotMatch(bootstrap, /vim\.(?:system|loop\.spawn)|vim\.fn\.(?:executable|system)/);
+for (const source of [bootstrap, replay]) {
+	assert.doesNotMatch(source, /vim\.(?:system|env|(?:loop|uv)\.spawn)|vim\.fn\.(?:executable|system|getenv)|os\.getenv/);
+}
+assert.doesNotMatch(bootstrap, /fetch\(|WebSocket|XMLHttpRequest|sendBeacon|localStorage|sessionStorage|indexedDB|document\.cookie/);
 assert.match(buildDemo, /replace two LuaJIT-only Windows checks with vim\.fn\.has for Neovim WASM/);
 assert.match(buildDemo, /CI_JOB_TOKEN/);
 assert.match(buildDemo, /LOUISELM_DEMO_PACKAGE_TOKEN/);
-assert(!bootstrap.includes('localStorage'), 'demo progress must not persist');
 
 assert.match(readme, /\[Try LouiseLM in your browser\]\((?:https:\/\/louiselm\.com)?\/demo\/\)/);
 assert.match(tutorial, /\[Try LouiseLM in\s+your browser\]\(https:\/\/louiselm\.com\/demo\/\)/);

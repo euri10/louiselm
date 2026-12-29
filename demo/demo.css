@@ -303,8 +303,13 @@ a {
 .completion-panel {
   margin-top: 0.5rem;
   padding: 0.75rem;
-  border: 1px solid #567458;
+  border: 1px solid #47383c;
   border-radius: 0.75rem;
+  background: #171315;
+}
+
+.completion-panel.-complete {
+  border-color: #567458;
   background: #162218;
 }
 
@@ -413,6 +418,15 @@ noscript {
 }
 
 @media (max-height: 50rem) {
+  .demo-shell {
+    gap: 0.5rem;
+    padding: 0.5rem;
+  }
+
+  .demo-guide {
+    padding-block: 0.5rem;
+  }
+
   .guide-step {
     padding-block: 0.35rem;
   }
@@ -427,7 +441,6 @@ noscript {
     padding-top: 0.25rem;
   }
 
-  /* The Enhanced Session picker needs at least 18 rows for all four Sessions. */
   .editor-panel > .bar {
     padding-block: 0.5rem;
   }

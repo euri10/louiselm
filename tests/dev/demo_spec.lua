@@ -6,19 +6,20 @@ local T = MiniTest.new_set()
 ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
 local nvim = vim
 
+-- Public excerpts approved in louiselm-bsca8.2, comment 11274.
+local first = "find and fix the calculator bug"
+local retry = "Try the calculator fix again."
+local check =
+  "Read lua/calculator.lua and tests/calculator_spec.lua. Does the saved code satisfy add(2, 3) == 5? Explain briefly. Do not edit files or run commands."
+
 local function fixture()
   local root = nvim.fn.tempname()
   local path = root .. "/lua/calculator.lua"
   nvim.fn.mkdir(root .. "/lua", "p")
-  nvim.fn.writefile({
-    "local M = {}",
-    "",
-    "function M.add(left, right)",
-    "  return left - right",
-    "end",
-    "",
-    "return M",
-  }, path)
+  nvim.fn.mkdir(root .. "/tests", "p")
+  for _, file in ipairs({ "lua/calculator.lua", "tests/calculator_spec.lua" }) do
+    nvim.fn.writefile(nvim.fn.readfile("demo/sample/" .. file, "b"), root .. "/" .. file, "b")
+  end
   return root, path
 end
 
@@ -73,6 +74,30 @@ local function start_demo(schedule)
   return runtime
 end
 
+T["demo API"]["only the exact recorded prompt can open the first review"] = function()
+  local queued, schedule = scheduler()
+  local runtime = start_demo(schedule)
+  local replies, permissions = {}, {}
+  runtime.session:on(function(event)
+    if event.type == "chunk" then
+      replies[#replies + 1] = event.data.content.text
+    elseif event.type == "permission_requested" then
+      permissions[#permissions + 1] = event
+    end
+  end)
+  for _, text in ipairs({ first .. " please", retry, check }) do
+    assert(runtime.session:prompt(text))
+    drain(queued)
+    MiniTest.expect.equality({ #replies, #permissions, runtime.session:inspect().status }, { 0, 0, "ready" })
+  end
+  assert(runtime.chat:submit(first))
+  wait_until(queued, function()
+    return #permissions == 1
+  end)
+  MiniTest.expect.equality(#replies, 1)
+  assert(replies[1]:find("Fixing your calculator bug — reading the module to locate the fault.", 1, true))
+end
+
 T["demo API"]["startup opens an idle chat before any prompt or diff"] = function()
   local runtime = start_demo()
   MiniTest.expect.equality(runtime.session:inspect().status, "ready")
@@ -91,6 +116,31 @@ T["demo API"]["startup opens an idle chat before any prompt or diff"] = function
   })
 end
 
+T["demo API"]["real Chat can send again after an empty cancelled turn"] = function()
+  local queued, schedule = scheduler()
+  local runtime = start_demo(schedule)
+  local turns = 0
+  runtime.session:on(function(event)
+    if event.type == "permission_requested" then
+      turns = turns + 1
+    end
+  end)
+  assert(runtime.chat:submit(first))
+  wait_until(queued, function()
+    return turns == 1
+  end)
+  nvim.cmd.LouiselmCancel()
+  wait_until(queued, function()
+    local state = runtime.session:queue_inspect()
+    return runtime.session:inspect().status == "ready" and not state.pending and not state.active
+  end)
+  MiniTest.expect.equality(runtime.session:queue_inspect().paused, false)
+  assert(runtime.chat:submit(first))
+  wait_until(queued, function()
+    return turns == 2
+  end)
+end
+
 T["demo API"]["real Chat keeps busy submissions and drops queued UI work after disposal"] = function()
   local queued, schedule = scheduler()
   local runtime = start_demo(schedule)
@@ -101,12 +151,12 @@ T["demo API"]["real Chat keeps busy submissions and drops queued UI work after d
       permissions[#permissions + 1] = event
     end
   end)
-  assert(chat:submit("first turn"))
+  assert(chat:submit(first))
   assert(nvim.wait(1000, function()
     drain(queued)
     return #permissions == 1
   end))
-  assert(chat:submit("waiting one"))
+  assert(chat:submit(retry))
   assert(nvim.wait(1000, function()
     drain(queued)
     return #session:queue_inspect().entries == 1 and not session:queue_inspect().pending
@@ -117,8 +167,16 @@ T["demo API"]["real Chat keeps busy submissions and drops queued UI work after d
     return #session:queue_inspect().entries == 2 and not session:queue_inspect().pending
   end))
   local entries = session:queue_inspect().entries
-  MiniTest.expect.equality({ entries[1].display_text, entries[2].display_text }, { "waiting one", "waiting two" })
+  MiniTest.expect.equality({ entries[1].display_text, entries[2].display_text }, { retry, "waiting two" })
   assert(permissions[1].respond({ outcome = { outcome = "selected", optionId = "reject-once" } }))
+  wait_until(queued, function()
+    local state = session:queue_inspect()
+    return state.paused and not state.pending and state.active == nil
+  end)
+  MiniTest.expect.equality(#permissions, 1)
+  assert(session:queue_continue(session:queue_inspect().revision, function(ok, err)
+    assert(ok, err)
+  end))
   assert(nvim.wait(1000, function()
     drain(queued)
     return #permissions == 2
@@ -126,7 +184,7 @@ T["demo API"]["real Chat keeps busy submissions and drops queued UI work after d
   local view = chat.views[session:inspect().id]
   assert(nvim.wait(1000, function()
     local content = table.concat(nvim.api.nvim_buf_get_lines(view.renderer.buffer, 0, -1, false), "\n")
-    return content:find("waiting one", 1, true) ~= nil
+    return content:find(retry, 1, true) ~= nil
   end))
   MiniTest.expect.equality(session:queue_inspect().entries[1].display_text, "waiting two")
   assert(permissions[2].respond({ outcome = { outcome = "selected", optionId = "reject-once" } }))
@@ -147,17 +205,17 @@ T["demo API"]["real Chat can stop and send its visible replacement"] = function(
       dispatched[#dispatched + 1] = event.data
     end
   end)
-  assert(chat:submit("first turn"))
+  assert(chat:submit(first))
   wait_until(queued, function()
     return #dispatched == 1 and session:inspect().status == "waiting_permission"
   end)
   local view = chat.views[session:inspect().id]
-  view.renderer:replace_prompt("replacement")
+  view.renderer:replace_prompt(first)
   nvim.cmd.LouiselmStopAndSend()
   wait_until(queued, function()
     return #dispatched == 2
   end)
-  MiniTest.expect.equality(dispatched[2].display_text, "replacement")
+  MiniTest.expect.equality(dispatched[2].display_text, first)
   MiniTest.expect.equality(session:queue_inspect().paused, true)
 end
 
@@ -169,8 +227,8 @@ T["demo API"]["full queue rejection completes asynchronously"] = function()
     api:dispose()
     nvim.fn.delete(root, "rf")
   end)
-  local session = assert(api:create_session("your-codex-here"))
-  assert(session:prompt("active"))
+  local session = assert(api:create_session("OpenCode"))
+  assert(session:prompt(first))
   drain(queued)
   for index = 1, 20 do
     local accepted
@@ -201,7 +259,7 @@ T["demo API"]["does not dispatch after an admission listener disposes the Sessio
     api:dispose()
     nvim.fn.delete(root, "rf")
   end)
-  local session = assert(api:create_session("your-codex-here"))
+  local session = assert(api:create_session("OpenCode"))
   local events, completed = {}, false
   session:on(function(event)
     events[#events + 1] = event.type
@@ -209,7 +267,7 @@ T["demo API"]["does not dispatch after an admission listener disposes the Sessio
       session:dispose()
     end
   end)
-  assert(session:prompt("fix", function()
+  assert(session:prompt(first, function()
     completed = true
   end))
   drain(queued)
@@ -217,7 +275,7 @@ T["demo API"]["does not dispatch after an admission listener disposes the Sessio
   MiniTest.expect.equality(completed, false)
 end
 
-T["demo API"]["disposal during a scripted response does not revive the Session"] = function()
+T["demo API"]["disposal during a recorded reply does not revive the Session"] = function()
   local root = fixture()
   local queued, schedule = scheduler()
   local api = assert(Demo.new({ project_root = root, schedule = schedule }))
@@ -225,7 +283,7 @@ T["demo API"]["disposal during a scripted response does not revive the Session"]
     api:dispose()
     nvim.fn.delete(root, "rf")
   end)
-  local session = assert(api:create_session("your-codex-here"))
+  local session = assert(api:create_session("OpenCode"))
   local events = {}
   session:on(function(event)
     events[#events + 1] = event.type
@@ -233,7 +291,7 @@ T["demo API"]["disposal during a scripted response does not revive the Session"]
       session:dispose()
     end
   end)
-  assert(session:prompt("fix"))
+  assert(session:prompt(first))
   drain(queued)
   MiniTest.expect.equality(
     events,
@@ -242,7 +300,7 @@ T["demo API"]["disposal during a scripted response does not revive the Session"]
   MiniTest.expect.equality(session:inspect().status, "disposed")
 end
 
-T["demo API"]["disposal during seeded replay does not revive the Session"] = function()
+T["demo API"]["disposal before the ready callback does not revive the Session"] = function()
   local root = fixture()
   local queued, schedule = scheduler()
   local api = assert(Demo.new({ project_root = root, schedule = schedule }))
@@ -251,20 +309,16 @@ T["demo API"]["disposal during seeded replay does not revive the Session"] = fun
     nvim.fn.delete(root, "rf")
   end)
   local ready = false
-  local session = assert(api:load_session("your-codex-here", "scripted-resume-1", nil, function()
+  local session = assert(api:create_session("OpenCode", nil, function()
     ready = true
   end))
-  session:on(function(event)
-    if event.type == "user_chunk" then
-      session:dispose()
-    end
-  end)
+  assert(session:dispose())
   drain(queued)
   MiniTest.expect.equality(session:inspect().status, "disposed")
   MiniTest.expect.equality(ready, false)
 end
 
-T["demo API"]["cancellation during a scripted response completes the turn once"] = function()
+T["demo API"]["cancellation during a recorded reply completes the turn once"] = function()
   local root = fixture()
   local queued, schedule = scheduler()
   local api = assert(Demo.new({ project_root = root, schedule = schedule }))
@@ -272,7 +326,7 @@ T["demo API"]["cancellation during a scripted response completes the turn once"]
     api:dispose()
     nvim.fn.delete(root, "rf")
   end)
-  local session = assert(api:create_session("your-codex-here"))
+  local session = assert(api:create_session("OpenCode"))
   local outcomes, completions, requested, tools = {}, {}, false, 0
   session:on(function(event)
     if event.type == "chunk" and not requested then
@@ -284,7 +338,7 @@ T["demo API"]["cancellation during a scripted response completes the turn once"]
       tools = tools + 1
     end
   end)
-  assert(session:prompt("## Handoff", function(result)
+  assert(session:prompt(first, function(result)
     completions[#completions + 1] = result.stopReason
   end))
   drain(queued)
@@ -301,19 +355,19 @@ T["demo API"]["cancellation pauses waiting work until reviewed and continued"] =
     api:dispose()
     nvim.fn.delete(root, "rf")
   end)
-  local session = assert(api:create_session("your-codex-here"))
+  local session = assert(api:create_session("OpenCode"))
   local permissions, result = {}, nil
   session:on(function(event)
     if event.type == "permission_requested" then
       permissions[#permissions + 1] = event
     end
   end)
-  assert(session:prompt("active", function(value, err)
+  assert(session:prompt(first, function(value, err)
     result = { value, err }
   end))
   drain(queued)
   local accepted
-  assert(session:enqueue("waiting", function(id, err)
+  assert(session:enqueue(first, function(id, err)
     accepted = { id = id, error = err }
   end))
   wait_until(queued, function()
@@ -348,7 +402,7 @@ T["demo API"]["Stop fences an admission while the Session is still ready"] = fun
     api:dispose()
     nvim.fn.delete(root, "rf")
   end)
-  local session = assert(api:create_session("your-codex-here"))
+  local session = assert(api:create_session("OpenCode"))
   local admitted
   assert(session:enqueue("waiting", function(id, err)
     admitted = { id = id, error = err }
@@ -372,7 +426,7 @@ T["demo API"]["cancelling before dispatch settles admission without a tool event
     api:dispose()
     nvim.fn.delete(root, "rf")
   end)
-  local session = assert(api:create_session("your-codex-here"))
+  local session = assert(api:create_session("OpenCode"))
   local events, result = {}, nil
   session:on(function(event)
     events[#events + 1] = event
@@ -399,7 +453,7 @@ T["demo API"]["retains, edits, and dispatches independent busy submissions"] = f
     api:dispose()
     nvim.fn.delete(root, "rf")
   end)
-  local session = assert(api:create_session("your-codex-here"))
+  local session = assert(api:create_session("OpenCode"))
   local permissions, dispatched, changes = {}, {}, {}
   session:on(function(event)
     if event.type == "permission_requested" then
@@ -410,7 +464,7 @@ T["demo API"]["retains, edits, and dispatches independent busy submissions"] = f
       changes[#changes + 1] = event.data
     end
   end)
-  assert(session:prompt("active"))
+  assert(session:prompt(first))
   drain(queued)
   MiniTest.expect.equality(#permissions, 1)
 
@@ -446,7 +500,7 @@ T["demo API"]["retains, edits, and dispatches independent busy submissions"] = f
   MiniTest.expect.equality(state.entries[1].display_text, "second")
 
   local replaced
-  assert(session:queue_replace(state.entries[1].id, state.revision, "replacement", function(ok, err)
+  assert(session:queue_replace(state.entries[1].id, state.revision, retry, function(ok, err)
     replaced = { ok, err }
   end))
   wait_until(queued, function()
@@ -455,7 +509,7 @@ T["demo API"]["retains, edits, and dispatches independent busy submissions"] = f
   MiniTest.expect.equality(replaced, { true })
   state = session:queue_inspect()
   local replacement_id = state.entries[1].id
-  MiniTest.expect.equality(state.entries[1].display_text, "replacement")
+  MiniTest.expect.equality(state.entries[1].display_text, retry)
   MiniTest.expect.equality(replacement_id ~= admissions[2].id, true)
 
   local cancelled
@@ -467,12 +521,20 @@ T["demo API"]["retains, edits, and dispatches independent busy submissions"] = f
   end)
   MiniTest.expect.equality(cancelled, { true })
   assert(permissions[1].respond({ outcome = { outcome = "selected", optionId = "reject-once" } }))
+  wait_until(queued, function()
+    local state = session:queue_inspect()
+    return state.paused and not state.pending and state.active == nil
+  end)
+  MiniTest.expect.equality(#permissions, 1)
+  assert(session:queue_continue(session:queue_inspect().revision, function(ok, err)
+    assert(ok, err)
+  end))
   assert(nvim.wait(1000, function()
     drain(queued)
     return #permissions == 2
   end))
   MiniTest.expect.equality(dispatched[2].queue_entry.id, replacement_id)
-  MiniTest.expect.equality(dispatched[2].queue_entry.display_text, "replacement")
+  MiniTest.expect.equality(dispatched[2].queue_entry.display_text, retry)
   MiniTest.expect.equality(session:queue_inspect().active_status, "dispatched")
 end
 
@@ -484,7 +546,7 @@ T["demo API"]["drops unacknowledged queue work and late callbacks on disposal"] 
     api:dispose()
     nvim.fn.delete(root, "rf")
   end)
-  local session = assert(api:create_session("your-codex-here"))
+  local session = assert(api:create_session("OpenCode"))
   local events, result = {}, nil
   session:on(function(event)
     events[#events + 1] = event.type
@@ -506,7 +568,7 @@ T["demo API"]["drops unacknowledged queue work and late callbacks on disposal"] 
   MiniTest.expect.equality(session:inspect().current_turn, 0)
 end
 
-T["demo API"]["a failed scripted turn reports its error and pauses waiting work"] = function()
+T["demo API"]["a failed replay reports its error and pauses waiting work"] = function()
   local root, path = fixture()
   local queued, schedule = scheduler()
   local api = assert(Demo.new({ project_root = root, schedule = schedule }))
@@ -514,9 +576,9 @@ T["demo API"]["a failed scripted turn reports its error and pauses waiting work"
     api:dispose()
     nvim.fn.delete(root, "rf")
   end)
-  local session = assert(api:create_session("your-codex-here"))
+  local session = assert(api:create_session("OpenCode"))
   local completion, admission
-  assert(session:prompt("active", function(result, err)
+  assert(session:prompt(first, function(result, err)
     completion = { result = result, error = err }
   end))
   assert(session:enqueue("waiting", function(id, err)
@@ -532,7 +594,7 @@ T["demo API"]["a failed scripted turn reports its error and pauses waiting work"
   MiniTest.expect.equality({ state.paused, #state.entries, session:inspect().current_turn }, { true, 1, 1 })
 end
 
-T["demo API"]["reloading the seeded Session does not invent queue persistence"] = function()
+T["demo API"]["a new Session does not inherit disposed queue entries"] = function()
   local root = fixture()
   local queued, schedule = scheduler()
   local api = assert(Demo.new({ project_root = root, schedule = schedule }))
@@ -540,9 +602,9 @@ T["demo API"]["reloading the seeded Session does not invent queue persistence"] 
     api:dispose()
     nvim.fn.delete(root, "rf")
   end)
-  local session = assert(api:load_session("your-codex-here", "scripted-resume-1"))
+  local session = assert(api:create_session("OpenCode"))
   drain(queued)
-  assert(session:prompt("active"))
+  assert(session:prompt(first))
   drain(queued)
   local admitted
   assert(session:enqueue("waiting", function(id, err)
@@ -555,245 +617,225 @@ T["demo API"]["reloading the seeded Session does not invent queue persistence"] 
   MiniTest.expect.equality(#session:queue_inspect().entries, 1)
   assert(session:dispose())
   drain(queued)
-  local restored = assert(api:load_session("your-codex-here", "scripted-resume-1"))
+  local restored = assert(api:create_session("OpenCode"))
   drain(queued)
   MiniTest.expect.equality({ restored:inspect().status, #restored:queue_inspect().entries }, { "ready", 0 })
 end
 
-T["demo API"]["accepts any prompt through an asynchronous, explicitly scripted file-edit turn"] = function()
+local function replay()
   local root, path = fixture()
-  nvim.cmd.edit(nvim.fn.fnameescape(path))
-  local buffer = nvim.api.nvim_get_current_buf()
   local queued, schedule = scheduler()
   local api = assert(Demo.new({ project_root = root, schedule = schedule }))
-  local session = assert(api:create_session("your-codex-here", { cwd = root }))
-  local events = {}
-  local permission
-  session:on(function(event)
-    events[#events + 1] = event
-    if event.type == "permission_requested" then
-      permission = event
+  MiniTest.finally(function()
+    api:dispose()
+    local buffer = nvim.fn.bufnr(path)
+    if buffer ~= -1 then
+      nvim.api.nvim_buf_delete(buffer, { force = true })
     end
+    nvim.fn.delete(root, "rf")
   end)
-
-  assert(session:prompt({
-    { type = "resource_link", uri = "file://" .. path, name = "calculator.lua" },
-    { type = "text", text = "surprise me with a fix" },
-  }))
-  MiniTest.expect.equality(session:inspect().status, "prompting")
-  MiniTest.expect.equality(#events, 1)
-
-  drain(queued)
-  MiniTest.expect.equality(session:inspect().status, "waiting_permission")
-  MiniTest.expect.equality({ events[2].type, events[3].type }, { "admission_settled", "prompt_dispatched" })
-  MiniTest.expect.equality(events[4].type, "chunk")
-  MiniTest.expect.equality(events[4].data.content.text:find("scripted demo", 1, true) ~= nil, true)
-  MiniTest.expect.equality(events[5].type, "tool_call_started")
-  MiniTest.expect.equality(permission.data.operation, {
-    kind = "file_edit",
-    path = path,
-    diff = "@@ -4 +4 @@\n-  return left - right\n+  return left + right\n",
-  })
-
-  assert(permission.respond({ outcome = { outcome = "selected", optionId = "allow-once" } }))
-  MiniTest.expect.equality(nvim.fn.readfile(path)[4], "  return left - right")
-  drain(queued)
-  MiniTest.expect.equality(nvim.fn.readfile(path)[4], "  return left + right")
-  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(buffer, 3, 4, false)[1], "  return left + right")
-  MiniTest.expect.equality(session:inspect().status, "ready")
-  MiniTest.expect.equality(events[#events - 1].type, "state_changed")
-  MiniTest.expect.equality(events[#events].type, "turn_done")
-  local responded, response_error = permission.respond({ outcome = { outcome = "cancelled" } })
-  MiniTest.expect.equality({ responded, response_error }, { false, "permission request was already answered" })
-
-  assert(api:dispose())
-  nvim.api.nvim_buf_delete(buffer, { force = true })
-  nvim.fn.delete(root, "rf")
-end
-
-T["demo API"]["localizes scripted responses for an existing Session"] = function()
-  local root = fixture()
-  local queued, schedule = scheduler()
-  local api = assert(Demo.new({ project_root = root, schedule = schedule }))
-  local session = assert(api:create_session("your-codex-here"))
-  local messages = {}
-  local permission
-  session:on(function(event)
+  local events, messages, permissions = {}, {}, {}
+  local function listen(event)
+    events[#events + 1] = event.type
     if event.type == "chunk" then
       messages[#messages + 1] = event.data.content.text
     elseif event.type == "permission_requested" then
-      permission = event
-    end
-  end)
-
-  MiniTest.expect.equality({ api:set_language("fr") }, { false, "unknown demo language 'fr'" })
-  assert(api:set_language("zh-CN"))
-  assert(session:prompt("修复计算器"))
-  drain(queued)
-  MiniTest.expect.equality(messages[1]:find("我检查了已附加的计算器", 1, true) ~= nil, true)
-
-  assert(permission.respond({ outcome = { outcome = "selected", optionId = "reject-once" } }))
-  drain(queued)
-  MiniTest.expect.equality(messages[2]:find("文件没有变化", 1, true) ~= nil, true)
-
-  assert(api:dispose())
-  nvim.fn.delete(root, "rf")
-end
-
-T["demo API"]["rejects without editing and permits a later retry"] = function()
-  local root, path = fixture()
-  local queued, schedule = scheduler()
-  local api = assert(Demo.new({ project_root = root, schedule = schedule }))
-  local session = assert(api:create_session("your-codex-here"))
-  local permissions = {}
-  session:on(function(event)
-    if event.type == "permission_requested" then
       permissions[#permissions + 1] = event
     end
-  end)
+  end
+  local session = assert(api:create_session("OpenCode", { on_event = listen }))
+  local function send(prompt, target)
+    assert((target or session):prompt(prompt))
+    drain(queued)
+  end
+  local function answer(option)
+    local outcome = option and { outcome = "selected", optionId = option } or { outcome = "cancelled" }
+    assert(permissions[#permissions].respond({ outcome = outcome }))
+    drain(queued)
+  end
+  return {
+    api = api,
+    session = session,
+    send = send,
+    answer = answer,
+    path = path,
+    spec = root .. "/tests/calculator_spec.lua",
+    queued = queued,
+    messages = messages,
+    permissions = permissions,
+    events = events,
+    listen = listen,
+  }
+end
 
-  assert(session:prompt("fix it"))
-  drain(queued)
-  assert(permissions[1].respond({ outcome = { outcome = "selected", optionId = "reject-once" } }))
-  drain(queued)
-  MiniTest.expect.equality(nvim.fn.readfile(path)[4], "  return left - right")
-  MiniTest.expect.equality(session:inspect().status, "ready")
+T["demo API"]["early acceptance applies only the reviewed line without a follow-up reply"] = function()
+  local r = replay()
+  nvim.cmd.edit(nvim.fn.fnameescape(r.path))
+  local buffer = nvim.api.nvim_get_current_buf()
+  assert(r.session:prompt(first))
+  MiniTest.expect.equality(r.session:inspect().status, "prompting")
+  MiniTest.expect.equality(r.events, { "state_changed" })
+  drain(r.queued)
+  MiniTest.expect.equality(r.session:inspect().status, "waiting_permission")
+  MiniTest.expect.equality(r.events, {
+    "state_changed",
+    "admission_settled",
+    "prompt_dispatched",
+    "chunk",
+    "tool_call_started",
+    "state_changed",
+    "permission_requested",
+  })
+  local permission = r.permissions[1]
+  MiniTest.expect.equality(permission.data.operation, {
+    kind = "file_edit",
+    path = r.path,
+    diff = "@@ -4 +4 @@\n-  return left - right\n+  return left + right\n",
+  })
+  local bad, err = permission.respond({ outcome = { outcome = "selected", optionId = "unknown" } })
+  MiniTest.expect.equality({ bad, err }, { false, "demo permission response must select an advertised option" })
+  assert(permission.respond({ outcome = { outcome = "selected", optionId = "allow-once" } }))
+  MiniTest.expect.equality(nvim.fn.readfile(r.path)[4], "  return left - right")
+  drain(r.queued)
+  MiniTest.expect.equality(nvim.fn.readfile(r.path)[4], "  return left + right")
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(buffer, 3, 4, false)[1], "  return left + right")
+  MiniTest.expect.equality(r.session:inspect().status, "ready")
+  MiniTest.expect.equality({ r.events[#r.events - 1], r.events[#r.events] }, { "state_changed", "turn_done" })
+  local responded, response_error = permission.respond({ outcome = { outcome = "cancelled" } })
+  MiniTest.expect.equality({ responded, response_error }, { false, "permission request was already answered" })
+  r.send(check, assert(r.api:create_session("OpenCode", { on_event = r.listen })))
+  MiniTest.expect.equality(#r.messages, 1)
+end
 
-  assert(session:prompt("try again"))
-  drain(queued)
-  MiniTest.expect.equality(#permissions, 2)
+T["demo API"]["refusal, direct retry, exact saved change, then a separate read-only check"] = function()
+  local r = replay()
+  local original = nvim.fn.readfile(r.path, "b")
+  local spec = nvim.fn.readfile(r.spec, "b")
+  r.send(first)
+  r.answer("reject-once")
+  MiniTest.expect.equality(nvim.fn.readfile(r.path, "b"), original)
+  MiniTest.expect.equality(r.session:inspect().status, "ready")
+  MiniTest.expect.equality(#r.messages, 1)
+  r.send(retry)
+  MiniTest.expect.equality(#r.permissions, 2)
+  MiniTest.expect.equality(r.permissions[1].data.operation, r.permissions[2].data.operation)
+  r.answer("allow-once")
+  original[4] = "  return left + right"
+  MiniTest.expect.equality(nvim.fn.readfile(r.path, "b"), original)
+  r.send(check)
+  MiniTest.expect.equality(#r.messages, 3)
+  local second = assert(r.api:create_session("OpenCode", { on_event = r.listen }))
+  r.send(first, second)
+  r.send(check .. " extra", second)
+  MiniTest.expect.equality(#r.messages, 3)
+  r.send(check, second)
+  MiniTest.expect.equality(#r.permissions, 2)
+  MiniTest.expect.equality(#r.messages, 5)
+  MiniTest.expect.equality(nvim.fn.readfile(r.path, "b"), original)
+  MiniTest.expect.equality(nvim.fn.readfile(r.spec, "b"), spec)
+  for index, message in ipairs({
+    "Fixing your calculator bug — reading the module to locate the fault.",
+    "Retrying the fix — `add` should sum, not subtract.",
+    "Fixed `lua/calculator.lua`: `M.add` was subtracting (`left - right`); changed to `left + right`, matching `tests/calculator_spec.lua` which expects `add(2, 3) == 5`.",
+    "Checking your calculator against `add(2,3)==5` — reading the implementation and spec.",
+    "Yes. `lua/calculator.lua` defines `add(left, right)` returning `left + right`, so `add(2, 3)` returns `5`, satisfying the assertion in `tests/calculator_spec.lua`.",
+  }) do
+    if index == 5 then
+      -- Chat appends adjacent chunks to the same reply.
+      MiniTest.expect.equality(r.messages[index], "\n\n" .. message)
+    else
+      assert(r.messages[index]:find("Muse Ember 1.1 Free", 1, true))
+      MiniTest.expect.equality(r.messages[index]:match("\n\n(.*)$"), message)
+    end
+  end
+end
 
-  assert(api:dispose())
-  nvim.fn.delete(root, "rf")
+T["demo API"]["repeated refusal and cancellation leave the recorded retry available"] = function()
+  local r = replay()
+  local before = nvim.fn.readfile(r.path, "b")
+  r.send(first)
+  r.answer("reject-once")
+  r.send(retry)
+  r.answer("reject-once")
+  r.send(retry)
+  r.answer(nil)
+  r.send(retry)
+  MiniTest.expect.equality({ #r.permissions, #r.messages }, { 4, 4 })
+  MiniTest.expect.equality(nvim.fn.readfile(r.path, "b"), before)
+  assert(r.session:cancel())
+  drain(r.queued)
+  MiniTest.expect.equality(#r.messages, 4)
+  MiniTest.expect.equality(nvim.fn.readfile(r.path, "b"), before)
+end
+
+T["demo API"]["a changed file cannot be overwritten after review or mistaken for the fix"] = function()
+  local r = replay()
+  r.send(first)
+  r.answer("reject-once")
+  r.send(retry)
+  assert(r.permissions[2].respond({ outcome = { outcome = "selected", optionId = "allow-once" } }))
+  local changed = { "-- changed", "  return left + right" }
+  nvim.fn.writefile(changed, r.path)
+  drain(r.queued)
+  MiniTest.expect.equality(nvim.fn.readfile(r.path), changed)
+  r.send(check, assert(r.api:create_session("OpenCode", { on_event = r.listen })))
+  MiniTest.expect.equality(#r.messages, 2)
+end
+
+T["demo API"]["acceptance leaves an unsaved calculator buffer intact"] = function()
+  local r = replay()
+  nvim.cmd.edit(nvim.fn.fnameescape(r.path))
+  r.send(first)
+  nvim.api.nvim_buf_set_lines(0, 0, 1, false, { "-- draft" })
+  r.answer("allow-once")
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(0, 0, 1, false), { "-- draft" })
+  MiniTest.expect.equality(nvim.bo.modified, true)
+  MiniTest.expect.equality(nvim.fn.readfile(r.path)[4], "  return left - right")
+end
+
+T["demo API"]["a changed assertion prevents a recorded answer"] = function()
+  local r = replay()
+  r.send(first)
+  r.answer("reject-once")
+  r.send(retry)
+  r.answer("allow-once")
+  local second = assert(r.api:create_session("OpenCode", { on_event = r.listen }))
+  nvim.fn.writefile({ "-- no assertion here" }, r.spec)
+  r.send(check, second)
+  MiniTest.expect.equality(#r.messages, 3)
+  MiniTest.expect.equality(#r.permissions, 2)
+end
+
+T["demo API"]["labels translated replies and keeps the same Session on language change"] = function()
+  local r = replay()
+  r.send(first)
+  r.answer("reject-once")
+  MiniTest.expect.equality({ r.api:set_language("fr") }, { false, "unknown demo language 'fr'" })
+  assert(r.api:set_language("zh-CN"))
+  r.send("请再次尝试修复计算器。")
+  MiniTest.expect.equality(#r.permissions, 2)
+  assert(r.messages[2]:find("中文翻译", 1, true))
+  assert(r.messages[2]:find("重新尝试", 1, true))
 end
 
 T["demo API"]["drops scheduled Agent work after disposal"] = function()
-  local root = fixture()
-  local queued, schedule = scheduler()
-  local api = assert(Demo.new({ project_root = root, schedule = schedule }))
-  local session = assert(api:create_session("your-codex-here"))
-  local events = {}
-  session:on(function(event)
-    events[#events + 1] = event.type
-  end)
-
-  assert(session:prompt("fix it"))
-  assert(session:dispose())
-  drain(queued)
-
-  MiniTest.expect.equality(events, { "state_changed", "state_changed" })
-  MiniTest.expect.equality(session:inspect().status, "disposed")
-  assert(api:dispose())
-  nvim.fn.delete(root, "rf")
+  local r = replay()
+  assert(r.session:prompt(first))
+  assert(r.session:dispose())
+  drain(r.queued)
+  MiniTest.expect.equality(r.events, { "state_changed", "state_changed" })
+  MiniTest.expect.equality(r.session:inspect().status, "disposed")
 end
 
-T["demo API"]["discovers and asynchronously replays one seeded Session"] = function()
-  local root = fixture()
-  local queued, schedule = scheduler()
-  local api = assert(Demo.new({ project_root = root, schedule = schedule }))
-  local discovered
-  assert(api:discover_sessions({
-    cwd = root,
-    on_recent = function()
-      error("the demo has no more pages")
-    end,
-  }, function(sessions, errors)
-    discovered = { sessions = sessions, errors = errors }
+T["demo API"]["the replay has no live account limits"] = function()
+  local r = replay()
+  local observed
+  assert(r.api:refresh_agent_limits("OpenCode", function(state)
+    observed = state
   end))
-  MiniTest.expect.equality(discovered, nil)
-  drain(queued)
-  MiniTest.expect.equality(#discovered.sessions, 1)
-  MiniTest.expect.equality(discovered.errors, {})
-  MiniTest.expect.equality(discovered.sessions[1].agent, "your-codex-here")
-  MiniTest.expect.equality(discovered.sessions[1].cwd, root)
-
-  local ready
-  local session = assert(
-    api:load_session(
-      discovered.sessions[1].agent,
-      discovered.sessions[1].session_id,
-      { cwd = root },
-      function(value, error_message)
-        ready = { session = value, error = error_message }
-      end
-    )
-  )
-  local events = {}
-  session:on(function(event)
-    events[#events + 1] = event
-  end)
-  MiniTest.expect.equality(session:inspect().source, "loaded")
-  MiniTest.expect.equality(session:inspect().status, "starting")
-  drain(queued)
-
-  MiniTest.expect.equality(session:inspect().status, "ready")
-  MiniTest.expect.equality(ready, { session = session, error = nil })
-  MiniTest.expect.equality({ events[1].type, events[2].type, events[3].type, events[4].type }, {
-    "user_chunk",
-    "chunk",
-    "user_chunk",
-    "chunk",
-  })
-  MiniTest.expect.equality(events[2].data.content.text:find("scripted demo", 1, true) ~= nil, true)
-  MiniTest.expect.equality(events[#events].type, "state_changed")
-
-  assert(api:dispose())
-  nvim.fn.delete(root, "rf")
-end
-
-T["demo API"]["publishes a simulated reached limit through the normal observer"] = function()
-  local root = fixture()
-  local queued, schedule = scheduler()
-  local api = assert(Demo.new({ project_root = root, schedule = schedule }))
-  local observed = {}
-  api:on_agent_limits(function(state)
-    observed[#observed + 1] = state
-  end)
-
-  MiniTest.expect.equality(api:inspect_agent_limits("your-codex-here").status, "not_observed")
-  assert(api:simulate_limit("your-codex-here"))
-  MiniTest.expect.equality(observed, {})
-  drain(queued)
-
-  local state = api:inspect_agent_limits("your-codex-here")
-  MiniTest.expect.equality(state.status, "fresh")
-  MiniTest.expect.equality(state.snapshot.buckets[1].reached_type, "rate_limit")
-  MiniTest.expect.equality(observed, { state })
-
-  assert(api:dispose())
-  nvim.fn.delete(root, "rf")
-end
-
-T["demo API"]["answers reviewed Handoff content without proposing a file edit"] = function()
-  local root = fixture()
-  local queued, schedule = scheduler()
-  local api = assert(Demo.new({ project_root = root, schedule = schedule }))
-  local session = assert(api:create_session("your-claude-here"))
-  local events = {}
-  session:on(function(event)
-    events[#events + 1] = event
-  end)
-
-  assert(session:prompt({
-    { type = "text", text = "## Handoff\n\n- takeover task: verify the calculator fix" },
-    {
-      type = "resource",
-      resource = { uri = "louiselm://handoff/source", mimeType = "text/markdown", text = "## Context" },
-    },
-  }))
-  drain(queued)
-
-  local types = {}
-  for _, event in ipairs(events) do
-    types[event.type] = true
-  end
-  MiniTest.expect.equality(types.permission_requested, nil)
-  MiniTest.expect.equality(events[4].type, "chunk")
-  MiniTest.expect.equality(events[4].data.content.text:find("Handoff received", 1, true) ~= nil, true)
-  MiniTest.expect.equality(session:inspect().status, "ready")
-
-  assert(api:dispose())
-  nvim.fn.delete(root, "rf")
+  MiniTest.expect.equality(observed, nil)
+  drain(r.queued)
+  MiniTest.expect.equality(observed, { agent = "OpenCode", status = "not_observed" })
 end
 
 return T

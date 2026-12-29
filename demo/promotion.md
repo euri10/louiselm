@@ -63,32 +63,41 @@ Copy the matrix for each stage. Leave a row pending until all its checks pass.
 | Enhanced | English | pending | |
 | Enhanced | Simplified Chinese | pending | |
 
-For each row, start in a fresh browser context and verify:
+The maintainer approved the public excerpts in louiselm-bsca8.2, comment
+11274. The run used OpenCode 2.7.0 and Muse Ember 1.1 Free. English replies
+are unchanged. We omitted tool details, outer prompt whitespace and three
+stray backticks after the last prompt. The Chinese prompts and replies are
+translations. No Agent connects during replay. No calculator code or tests
+ran in the recording.
 
-1. The summary identifies the guided Agent behavior as scripted, and the
-   Neovim conversation retains its scripted-demo labels.
-2. An arbitrary non-empty prompt opens the real LouiseLM diff review. Reject
-   once and confirm the file is unchanged; retry, accept, and confirm the
-   browser-local file now contains `left + right`.
-3. Resume the seeded Session, create a Session on the other Agent, switch back,
-   inspect the simulated reached limit, edit and submit the Handoff review, and
-   return to the retained source Session.
-4. Guide progress advances from observed Neovim state. Assisted entry stops
-   before Enter; Skip and Reset remain available.
-5. Completion names the practiced behaviors. Installation through onboarding
-   is the sole primary action; replay and cross-profile replay are secondary.
-6. Cross-profile replay returns to step one with one fresh Session. Core uses
-   the native numbered selector and never requests `vendor-bundle.js`.
-   Enhanced uses the searchable Snacks picker, shows LouiseLM descriptions
-   after `Space l`, and never loads `snacks.util.spawn`.
-7. The compact guide and complete Neovim panel fit without page scrolling at
-   browser content sizes 1920×1030, 1440×900, and 1280×720. Resize while on the
-   longest instruction and on completion; confirm all controls and Neovim's
-   bottom status line remain visible. Neovim buffer scrolling stays inside
-   Neovim. The static mobile/unsupported fallback may scroll normally.
+Start each row in a fresh browser context.
+
+1. Check the replay label, Model and language. Open the demo with one
+   Session and a copy of the broken sample. Try changing the prompt. The
+   guide should explain how to try again. No recorded answer should appear.
+2. Send the exact prompt shown. **Type it for me** must stop before Enter.
+   Check the real diff. Press `d`. Compare the saved bytes with the original.
+   At Ready, send the retry. It goes straight to the same review, as it did
+   in the recording. Press `a`. Only `left - right` changes to `left + right`.
+3. Run `:LouiselmSessionNew`. Send the displayed check in the new Session.
+   Read the recorded answer and compare the saved file with the assertion.
+   The Agent read both files. It did not run the test.
+4. Run `:LouiselmSessionSwitch`. Choose **Fix calculator**. Check that the
+   first conversation is intact. The guide should show the result and the
+   install link. Skip must never count as a completed exercise.
+5. Try accepting early, rejecting twice and cancelling. Check that no extra
+   answer appears. Change either file during review. A stale proposal must
+   never overwrite an edit or certify the result.
+6. Reset, replay and change profile. Each starts with one fresh Session and
+   the original file. Core uses a numbered selector and never requests
+   `vendor-bundle.js`. Enhanced uses Snacks. Check the Session shortcuts
+   under `Space l` and confirm `snacks.util.spawn` stays unloaded.
+7. Check 1920×1030, 1440×900 and 1280×720. The guide, controls and last
+   Neovim row stay visible, even with the long prompt or the final answer.
+   Only the editor scrolls. The static fallback may scroll normally.
 
 The required GitLab `playwright` job downloads the candidate `site-build`
-artifact and runs eight browser tests before `site-deploy` can be started.
+artifact and runs the browser suite before `site-deploy` can be started.
 It uses the mirrored to-be-continuous component at
 `c9ddc28361794d4103989501b6658f47f96236f3` (1.10.0), with the Playwright Test
 version in `package.json` and the matching digest-pinned browser image in
@@ -110,16 +119,12 @@ Playwright starts and stops `scripts/serve-demo.mjs` on loopback, serving only
 to an extracted CI artifact directory when testing a downloaded build.
 The tests never use the component's environment URL or the production site.
 
-Each profile and language pair runs two tests against the artifact.
-
-- The journey uses **Type it for me** and Enter, waits for the calculator
-  review and the Reject instruction, then rejects and verifies the file is
-  unchanged. It retries, accepts the edit, checks the exact file change and
-  continues through Resume, Session creation and switching, Limits, Handoff
-  and return to the original Session. It reaches completion without Skip.
-- The layout test freezes automatic progress and uses Skip to measure all
-  11 guide states at all three sizes (132 checks across the four pairs).
-  It checks Neovim startup, document overflow, guide controls and grid fit.
+Each profile and language pair runs the real exercise without Skip.
+A separate layout test uses Skip to measure the seven instructions and
+the preview ending at all three sizes. The real exercise also measures
+the full check prompt and completion. Other cases cover edited input,
+keyboard entry, repeated refusal, cancellation, stale files, privacy,
+reset, profile changes and unsupported browsers.
 
 Failures exit nonzero and produce JUnit, screenshots and traces under
 `reports/`, kept as GitLab artifacts. Keep the deployed journey matrix
@@ -129,12 +134,14 @@ pending until each row passes on the deployed route.
 
 - Confirm all runtime requests are same-origin static `GET` requests. After
   entering a unique prompt marker, verify no new request contains it in a URL,
-  header, or body: there must be no prompt egress.
+  header or body. Any prompt egress fails this check.
 - Confirm the page requests no credentials and reads no Provider token or
   environment value.
 - Confirm cookies, `localStorage`, `sessionStorage`, and IndexedDB contain no
-  demo state before and after the journey: there is no persistence. Normal
+  demo state before and after the journey. Check for persistence. Normal
   browser caching of immutable assets is allowed.
+- Compare `bundle.js` with the public plugin Lua, Tutor and three sample
+  files. Look for private paths, raw captures and credentials.
 - Confirm there is no client analytics request or analytics script in the
   artifact.
 - Confirm project reads and writes remain under the Neovim WASM in-memory

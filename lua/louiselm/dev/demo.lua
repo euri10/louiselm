@@ -10,41 +10,48 @@ local Session = {}
 Api.__index = Api
 Session.__index = Session
 
-local AGENTS = {
-  ["your-codex-here"] = true,
-  ["your-claude-here"] = true,
-}
+local AGENT = "OpenCode"
+-- Public excerpts from louiselm-bsca8.2 #11274. No tool details or raw capture.
 local COPY = {
   en = {
-    label = "[scripted demo — no Agent or Provider connected]",
-    already_fixed = "The calculator is already fixed.",
-    proposal = "I inspected the attached calculator and found `add` subtracting its right operand. Review this one-line fix.",
-    allowed = "The in-memory file now returns `left + right`.",
-    rejected = "No file changed. Send another prompt whenever you want to retry.",
-    cancelled = "The scripted turn was cancelled.",
-    handoff = "Handoff received. I have the reviewed context and takeover task in this separate Session.",
-    seeded_user_first = "Inspect the calculator test failure.",
-    seeded_reply_first = "The failing assertion points at `calculator.add`; inspect its implementation next.",
-    seeded_user_second = "Keep this Session for later.",
-    seeded_reply_second = "Session saved. Resume can restore this history.",
+    label = "[Local replay · OpenCode 2.7.0 · Muse Ember 1.1 Free · Recorded excerpt · No Agent connected]",
+    first = "find and fix the calculator bug",
+    retry = "Try the calculator fix again.",
+    check = "Read lua/calculator.lua and tests/calculator_spec.lua. Does the saved code satisfy add(2, 3) == 5? Explain briefly. Do not edit files or run commands.",
+    proposal = "Fixing your calculator bug — reading the module to locate the fault.",
+    again = "Retrying the fix — `add` should sum, not subtract.",
+    fixed = "Fixed `lua/calculator.lua`: `M.add` was subtracting (`left - right`); changed to `left + right`, matching `tests/calculator_spec.lua` which expects `add(2, 3) == 5`.",
+    reading = "Checking your calculator against `add(2,3)==5` — reading the implementation and spec.",
+    answer = "Yes. `lua/calculator.lua` defines `add(left, right)` returning `left + right`, so `add(2, 3)` returns `5`, satisfying the assertion in `tests/calculator_spec.lua`.",
   },
   ["zh-CN"] = {
-    label = "[脚本化演示——未连接任何 Agent 或 Provider]",
-    already_fixed = "计算器已经修复。",
-    proposal = "我检查了已附加的计算器，发现 `add` 错把右操作数相减。请审查这一行修改。",
-    allowed = "内存文件现在会返回 `left + right`。",
-    rejected = "文件没有变化。你可以随时再发一条提示重试。",
-    cancelled = "脚本化回合已取消。",
-    handoff = "已收到 Handoff。我已在这个独立 Session 中取得审查后的上下文和接管任务。",
-    seeded_user_first = "检查计算器测试为何失败。",
-    seeded_reply_first = "失败的断言指向 `calculator.add`；下一步请检查它的实现。",
-    seeded_user_second = "保留这个 Session，稍后继续。",
-    seeded_reply_second = "Session 已保存；Resume 可以恢复这段历史。",
+    label = "[本地回放 · OpenCode 2.7.0 · Muse Ember 1.1 Free · 录制片段的中文翻译 · 未连接 Agent]",
+    first = "查找并修复计算器错误。",
+    retry = "请再次尝试修复计算器。",
+    check = "阅读 lua/calculator.lua 和 tests/calculator_spec.lua。已保存的代码满足 add(2, 3) == 5 吗？请简要说明。不要编辑文件或运行命令。",
+    proposal = "正在修复计算器错误。我正在阅读模块，查找问题。",
+    again = "正在重新尝试修复。`add` 应该做加法，而不是减法。",
+    fixed = "已修复 `lua/calculator.lua`。`M.add` 原来做减法（`left - right`），现在改为 `left + right`，符合 `tests/calculator_spec.lua` 中 `add(2, 3) == 5` 的预期。",
+    reading = "正在检查计算器是否满足 `add(2,3)==5`。我正在阅读实现和测试文件。",
+    answer = "是的。`lua/calculator.lua` 中的 `add(left, right)` 返回 `left + right`，所以 `add(2, 3)` 返回 `5`，满足 `tests/calculator_spec.lua` 中的断言。",
   },
 }
-local BROKEN_EXPRESSION = "return left - right"
-local FIXED_EXPRESSION = "return left + right"
-local SEEDED_SESSION_ID = "scripted-resume-1"
+
+-- The recording applies only to these exact bytes, including the final newline.
+local BROKEN = [[local M = {}
+
+function M.add(left, right)
+  return left - right
+end
+
+return M
+]]
+local FIXED = BROKEN:gsub("left %- right", "left + right")
+local SPEC = [[local calculator = require("calculator")
+
+assert(calculator.add(2, 3) == 5)
+]]
+local DIFF = "@@ -4 +4 @@\n-  return left - right\n+  return left + right\n"
 
 ---@param path string
 ---@return string? content
@@ -58,9 +65,39 @@ local function read_file(path)
   if file == nil then
     return nil, "could not read demo file: " .. tostring(open_error)
   end
-  local content = file:read("*a")
+  local content, read_error = file:read("*a")
   file:close()
+  if content == nil then
+    return nil, "could not read demo file: " .. tostring(read_error)
+  end
+  local buffer = nvim.fn.bufnr(path)
+  if buffer ~= -1 and nvim.api.nvim_buf_is_loaded(buffer) then
+    local lines = nvim.api.nvim_buf_get_lines(buffer, 0, -1, false)
+    local bytes = table.concat(lines, "\n") .. (nvim.bo[buffer].endofline and "\n" or "")
+    if nvim.bo[buffer].modified or bytes ~= content then
+      return nil, "demo buffer differs from the saved file"
+    end
+  end
   return content
+end
+
+---Check both saved files and any loaded buffers without executing the sample.
+---@param root string Disposable sample directory.
+---@return "broken"|"fixed"|nil state Nil on missing, stale or unexpected content.
+---@return string? error_message
+function M.sample_state(root)
+  local code, code_error = read_file(root .. "/lua/calculator.lua")
+  if not code then
+    return nil, code_error
+  end
+  local spec, spec_error = read_file(root .. "/tests/calculator_spec.lua")
+  if not spec then
+    return nil, spec_error
+  end
+  if spec ~= SPEC or (code ~= BROKEN and code ~= FIXED) then
+    return nil, "demo files differ from the recording"
+  end
+  return code == FIXED and "fixed" or "broken"
 end
 
 ---@param path string
@@ -105,28 +142,22 @@ local function has_prompt_text(value)
   return false
 end
 
----@param value unknown
----@param needle string
----@return boolean present
-local function prompt_contains(value, needle)
-  if type(value) == "string" then
-    return value:find(needle, 1, true) ~= nil
-  end
-  if type(value) ~= "table" then
+-- Chat prepends the initial buffer context. Only the user text is a prompt.
+local function matches(prompt, display_text, expected, path)
+  if not expected or (display_text ~= nil and display_text ~= expected) then
     return false
   end
-  if type(value.text) == "string" and value.text:find(needle, 1, true) ~= nil then
-    return true
+  local last = prompt[#prompt]
+  if type(last) ~= "table" or last.type ~= "text" or last.text ~= expected then
+    return false
   end
-  if type(value.resource) == "table" and prompt_contains(value.resource, needle) then
-    return true
-  end
-  for _, block in ipairs(value) do
-    if prompt_contains(block, needle) then
-      return true
-    end
-  end
-  return false
+  return #prompt == 1
+    or (
+      #prompt == 2
+      and type(prompt[1]) == "table"
+      and prompt[1].type == "text"
+      and prompt[1].text == "Current buffer: " .. path
+    )
 end
 
 ---@param self table
@@ -188,9 +219,15 @@ local function complete_turn(self, result, error_message)
   end
 end
 
+local function reply(self, revision, message, continuation)
+  local label = continuation and "" or self.api.copy.label
+  emit(self, "chunk", { content = { type = "text", text = label .. "\n\n" .. message } })
+  return self.revision == revision and self.state.status ~= "disposed"
+end
+
 ---@param self table
 ---@param revision integer
----@param outcome "allowed"|"rejected"|"cancelled"
+---@param outcome "allowed"|"rejected"|"cancelled"|"changed"
 local function finish_turn(self, revision, outcome)
   if self.revision ~= revision or self.state.status == "disposed" then
     return
@@ -204,60 +241,39 @@ local function finish_turn(self, revision, outcome)
       return
     end
   end
-  local message = outcome == "allowed" and self.api.copy.allowed
-    or outcome == "rejected" and self.api.copy.rejected
-    or self.api.copy.cancelled
-  emit(self, "chunk", { content = { type = "text", text = message } })
-  if self.revision ~= revision or self.state.status == "disposed" then
-    return
-  end
   self.pending_permission = nil
+  if outcome == "allowed" then
+    if self.stage == "retry" then
+      self.stage = "fixed"
+      if not reply(self, revision, self.api.copy.fixed) then
+        return
+      end
+    else
+      -- Only the second acceptance was recorded.
+      self.stage = "early"
+    end
+  elseif outcome == "rejected" then
+    self.notice = self.stage == "retry" and "again" or nil
+    self.stage = "retry"
+  else
+    self.notice = outcome
+  end
+  -- OpenCode ended the refused turn as cancelled. The normal queue decides
+  -- whether earlier waiting work needs review before another dispatch.
   local turn_id = self.state.turn_id
-  complete_turn(self, { stopReason = outcome == "cancelled" and "cancelled" or "end_turn" })
+  local cancelled = outcome ~= "allowed"
+  complete_turn(self, { stopReason = cancelled and "cancelled" or "end_turn" })
   if self.queue ~= nil and turn_id ~= nil then
-    self.queue:target_result(turn_id, outcome == "cancelled")
+    self.queue:target_result(turn_id, cancelled)
   end
 end
 
 ---@param self table
 ---@param revision integer
 local function propose_edit(self, revision)
-  if self.revision ~= revision or self.state.status ~= "prompting" then
-    return
-  end
-  local content, read_error = read_file(self.calculator_path)
-  if content == nil then
-    complete_turn(self, nil, read_error)
-    return
-  end
-  local start = content:find(BROKEN_EXPRESSION, 1, true)
-  if start == nil then
-    emit(self, "chunk", {
-      content = { type = "text", text = self.api.copy.label .. "\n\n" .. self.api.copy.already_fixed },
-    })
-    if self.revision ~= revision or self.state.status ~= "prompting" then
-      return
-    end
-    complete_turn(self, { stopReason = "end_turn" })
-    return
-  end
-  local proposed = content:sub(1, start - 1) .. FIXED_EXPRESSION .. content:sub(start + #BROKEN_EXPRESSION)
-  local line_start = content:sub(1, start - 1):match(".*\n()") or 1
-  local line_end = content:find("\n", start, true) or (#content + 1)
-  local broken_line = content:sub(line_start, line_end - 1)
-  local expression_start = assert(broken_line:find(BROKEN_EXPRESSION, 1, true))
-  local fixed_line = broken_line:sub(1, expression_start - 1)
-    .. FIXED_EXPRESSION
-    .. broken_line:sub(expression_start + #BROKEN_EXPRESSION)
-  local edit_diff = "@@ -4 +4 @@\n-" .. broken_line .. "\n+" .. fixed_line .. "\n"
   local tool_id = "demo-edit-" .. self.state.current_turn
-  emit(self, "chunk", {
-    content = {
-      type = "text",
-      text = self.api.copy.label .. "\n\n" .. self.api.copy.proposal,
-    },
-  })
-  if self.revision ~= revision or self.state.status ~= "prompting" then
+  local message = self.stage == "retry" and self.api.copy.again or self.api.copy.proposal
+  if not reply(self, revision, message) then
     return
   end
   self.active_tool = tool_id
@@ -281,7 +297,7 @@ local function propose_edit(self, revision)
     session_id = self.state.id,
     data = {
       request_id = "demo-permission-" .. self.state.current_turn,
-      operation = { kind = "file_edit", path = self.calculator_path, diff = edit_diff },
+      operation = { kind = "file_edit", path = self.calculator_path, diff = DIFF },
       policy_decision = "ask",
       options = {
         { optionId = "reject-once", kind = "reject_once", name = "Reject" },
@@ -291,7 +307,7 @@ local function propose_edit(self, revision)
         toolCallId = tool_id,
         kind = "edit",
         title = "Fix calculator.add",
-        rawInput = { path = self.calculator_path, diff = edit_diff },
+        rawInput = { path = self.calculator_path, diff = DIFF },
       },
     },
     respond = function(result)
@@ -314,8 +330,10 @@ local function propose_edit(self, revision)
         if self.revision ~= revision or self.state.status == "disposed" then
           return
         end
-        if selected == "allow-once" then
-          local written, write_error = write_file(self.calculator_path, proposed)
+        if M.sample_state(self.api.project_root) ~= "broken" then
+          finish_turn(self, revision, "changed")
+        elseif selected == "allow-once" then
+          local written, write_error = write_file(self.calculator_path, FIXED)
           if not written then
             self.pending_permission = nil
             complete_turn(self, nil, write_error)
@@ -340,22 +358,36 @@ local function propose_edit(self, revision)
   self.emitter:emit(event)
 end
 
----@param self table
----@param revision integer
-local function acknowledge_handoff(self, revision)
+local function replay(self, revision, prompt, display_text)
   if self.revision ~= revision or self.state.status ~= "prompting" then
     return
   end
-  emit(self, "chunk", {
-    content = {
-      type = "text",
-      text = self.api.copy.label .. "\n\n" .. self.api.copy.handoff,
-    },
-  })
-  if self.revision ~= revision or self.state.status ~= "prompting" then
+  local copy, stage = self.api.copy, self.stage
+  if
+    (stage ~= "first" and stage ~= "retry" and stage ~= "check")
+    or not matches(prompt, display_text, copy[stage], self.calculator_path)
+  then
+    self.notice = "mismatch"
+    complete_turn(self, { stopReason = "end_turn" })
     return
   end
-  complete_turn(self, { stopReason = "end_turn" })
+  local state, err = M.sample_state(self.api.project_root)
+  if state ~= (stage == "check" and "fixed" or "broken") then
+    self.notice = "changed"
+    complete_turn(self, nil, err or "demo file does not match this step")
+    return
+  end
+  if stage ~= "check" then
+    propose_edit(self, revision)
+    return
+  end
+  if not reply(self, revision, copy.reading) then
+    return
+  end
+  if reply(self, revision, copy.answer, true) then
+    self.stage = "checked"
+    complete_turn(self, { stopReason = "end_turn" })
+  end
 end
 
 ---Subscribe to typed events from this browser-local Session.
@@ -371,7 +403,7 @@ function Session:inspect()
   return nvim.deepcopy(self.state)
 end
 
----The scripted replay has no recorded usage.
+---The local replay has no recorded usage.
 ---@param callback louiselm.session.UsageHistoryCallback
 function Session:usage_history(callback)
   self.api.schedule(0, function()
@@ -538,7 +570,7 @@ function Session:prompt(prompt, callback, _metadata, display_text)
   self.revision = self.revision + 1
   local revision = self.revision
   local turn_id = self.state.id .. "-turn-" .. self.state.current_turn
-  local handoff = prompt_contains(prompt, "## Handoff")
+  self.notice = nil
   prompt = type(prompt) == "string" and { { type = "text", text = prompt } } or nvim.deepcopy(prompt)
   self.state.turn_id = turn_id
   if self.queue ~= nil and self.queue.replacement_starting and self.queue.replacement_turn_id == nil then
@@ -571,11 +603,7 @@ function Session:prompt(prompt, callback, _metadata, display_text)
       display_text = display_text,
       queue_entry = self.queue and self.queue:entry_for_turn(turn_id) or nil,
     })
-    if handoff then
-      acknowledge_handoff(self, revision)
-    else
-      propose_edit(self, revision)
-    end
+    replay(self, revision, prompt, display_text)
   end)
   return turn_id
 end
@@ -592,15 +620,20 @@ local function cancel_turn(self)
     return false, "session is not prompting"
   end
   if self.queue ~= nil then
-    self.queue:pause("turn stopped; review the queue")
+    self.queue:record_stop(self.state.turn_id, "requesting")
   else
     self.queue_pause_reason = "turn stopped; review the queue"
   end
+  self.notice = "cancelled"
   if self.recording_turn ~= nil and not self.recording_turn.dispatched then
+    local turn_id = self.state.turn_id
     self.revision = self.revision + 1
-    settle_admission(self, self.state.turn_id, "cancelled")
+    settle_admission(self, turn_id, "cancelled")
     if self.state.status ~= "disposed" then
       complete_turn(self, { stopReason = "cancelled" })
+      if self.queue ~= nil then
+        self.queue:record_stop(turn_id, "not_sent")
+      end
     end
     return true
   end
@@ -704,33 +737,50 @@ function Api:remove_session(id)
   end
 end
 
----@param api table
+---Create a local Session. Only a new Session after the fix can check it.
 ---@param agent_name string
----@param options table
----@param source "new"|"loaded"
----@param acp_session_id string
----@param status louiselm.session.Status
----@return table session
-local function add_session(api, agent_name, options, source, acp_session_id, status)
-  api.next_id = api.next_id + 1
-  local id = "demo-" .. api.next_id
+---@param options? louiselm.session.Options
+---@param ready_callback? fun(session: louiselm.session.Session?, error?: string)
+---@return table? session
+---@return string? error_message
+function Api:create_session(agent_name, options, ready_callback)
+  if self.disposed then
+    return nil, "demo API is disposed"
+  end
+  if agent_name ~= AGENT then
+    return nil, "unknown demo Agent '" .. tostring(agent_name) .. "'"
+  end
+  options = options or {}
+  if type(options) ~= "table" then
+    return nil, "session options must be a table"
+  end
+  local first = self.sessions[self.order[1]]
+  local stage = "unrecorded"
+  if not first then
+    stage = "first"
+  elseif first.stage == "fixed" and #self.order == 1 then
+    stage = "check"
+  end
+  self.next_id = self.next_id + 1
+  local id = "demo-" .. self.next_id
   local session = setmetatable({
-    api = api,
+    api = self,
     emitter = Events.new(),
     transcript = Transcript.new(),
     revision = 0,
     permission_queue = {},
     interactions = {},
-    calculator_path = api.project_root .. "/lua/calculator.lua",
-    client = { agent_capabilities = { loadSession = true } },
+    calculator_path = self.project_root .. "/lua/calculator.lua",
+    client = { agent_capabilities = {} },
+    stage = stage,
     state = {
       id = id,
       name = options.name or id,
-      source = source,
+      source = "new",
       agent = agent_name,
-      acp_session_id = acp_session_id,
-      status = status,
-      working_dir = options.cwd or api.project_root,
+      acp_session_id = "replay-" .. self.next_id,
+      status = "ready",
+      working_dir = options.cwd or self.project_root,
       current_turn = 0,
       config_options = {},
       commands = {},
@@ -747,29 +797,8 @@ local function add_session(api, agent_name, options, source, acp_session_id, sta
   if type(options.on_event) == "function" then
     session:on(options.on_event)
   end
-  api.sessions[id] = session
-  api.order[#api.order + 1] = id
-  return session
-end
-
----Create a deterministic browser-local Session for one placeholder Agent.
----@param agent_name string
----@param options? louiselm.session.Options
----@param ready_callback? fun(session: louiselm.session.Session?, error?: string)
----@return table? session
----@return string? error_message
-function Api:create_session(agent_name, options, ready_callback)
-  if self.disposed then
-    return nil, "demo API is disposed"
-  end
-  if not AGENTS[agent_name] then
-    return nil, "unknown demo Agent '" .. tostring(agent_name) .. "'"
-  end
-  options = options or {}
-  if type(options) ~= "table" then
-    return nil, "session options must be a table"
-  end
-  local session = add_session(self, agent_name, options, "new", "scripted-new-" .. (self.next_id + 1), "ready")
+  self.sessions[id] = session
+  self.order[#self.order + 1] = id
   if ready_callback ~= nil then
     self.schedule(0, function()
       if session:inspect().status ~= "disposed" then
@@ -777,108 +806,6 @@ function Api:create_session(agent_name, options, ready_callback)
       end
     end)
   end
-  return session
-end
-
----Discover the one seeded recoverable Session used by the Resume lesson.
----@param options? louiselm.session.DiscoveryOptions
----@param callback louiselm.session.DiscoveryCallback
----@return boolean started
----@return string? error_message
----@return louiselm.session.CancelDiscovery? cancel Suppress the scheduled result.
-function Api:discover_sessions(options, callback)
-  if self.disposed then
-    return false, "demo API is disposed"
-  end
-  options = options or {}
-  if type(options) ~= "table" then
-    return false, "discovery options must be a table"
-  end
-  for key in pairs(options) do
-    if key ~= "cwd" and key ~= "on_recent" then
-      return false, "unknown discovery option '" .. tostring(key) .. "'"
-    end
-  end
-  if options.on_recent ~= nil and type(options.on_recent) ~= "function" then
-    return false, "discovery on_recent must be a function"
-  end
-  if type(callback) ~= "function" then
-    return false, "discovery callback must be a function"
-  end
-  local cancelled = false
-  self.schedule(80, function()
-    if self.disposed or cancelled then
-      return
-    end
-    local sessions = {}
-    if options.cwd == nil or nvim.fs.normalize(options.cwd) == self.project_root then
-      sessions[1] = {
-        agent = "your-codex-here",
-        session_id = SEEDED_SESSION_ID,
-        cwd = self.project_root,
-        title = "Continue the calculator investigation",
-        updated_at = "2026-09-04T18:00:00Z",
-      }
-    end
-    callback(sessions, {})
-  end)
-  return true, nil, function()
-    cancelled = true
-    return true
-  end
-end
-
----Load and replay the seeded recoverable Session.
----@param agent_name string
----@param acp_session_id string
----@param options? louiselm.session.Options
----@param ready_callback? fun(session: louiselm.session.Session?, error?: string)
----@return table? session
----@return string? error_message
-function Api:load_session(agent_name, acp_session_id, options, ready_callback)
-  if self.disposed then
-    return nil, "demo API is disposed"
-  end
-  if agent_name ~= "your-codex-here" or acp_session_id ~= SEEDED_SESSION_ID then
-    return nil, "demo Session is not recoverable"
-  end
-  options = options or {}
-  if type(options) ~= "table" then
-    return nil, "session options must be a table"
-  end
-  local session = add_session(self, agent_name, options, "loaded", acp_session_id, "starting")
-  self.schedule(120, function()
-    if session:inspect().status == "disposed" then
-      return
-    end
-    emit(session, "user_chunk", { content = { type = "text", text = self.copy.seeded_user_first } })
-    if session.state.status == "disposed" then
-      return
-    end
-    emit(session, "chunk", {
-      content = {
-        type = "text",
-        text = self.copy.label .. "\n\n" .. self.copy.seeded_reply_first,
-      },
-    })
-    if session.state.status == "disposed" then
-      return
-    end
-    emit(session, "user_chunk", { content = { type = "text", text = self.copy.seeded_user_second } })
-    if session.state.status == "disposed" then
-      return
-    end
-    emit(session, "chunk", {
-      content = { type = "text", text = self.copy.label .. "\n\n" .. self.copy.seeded_reply_second },
-    })
-    if session.state.status == "disposed" then
-      return
-    end
-    set_status(session, "ready")
-    if ready_callback ~= nil and session.state.status ~= "disposed" then
-      ready_callback(session)
-    end
-  end)
   return session
 end
 
@@ -900,10 +827,10 @@ end
 ---@return table? state
 ---@return string? error_message
 function Api:inspect_agent_limits(agent_name)
-  if not AGENTS[agent_name] then
+  if agent_name ~= AGENT then
     return nil, "unknown demo Agent '" .. tostring(agent_name) .. "'"
   end
-  return nvim.deepcopy(self.limits[agent_name] or { agent = agent_name, status = "not_observed" })
+  return { agent = agent_name, status = "not_observed" }
 end
 
 ---Asynchronously report the placeholder Agent's limits state.
@@ -935,51 +862,8 @@ function Api:on_agent_limits(callback)
   if type(callback) ~= "function" then
     return nil, "limits callback must be a function"
   end
-  local active = true
-  self.limit_listeners[callback] = true
-  return function()
-    if active then
-      active = false
-      self.limit_listeners[callback] = nil
-    end
-  end
-end
-
----Publish a deterministic reached-limit snapshot for the lifecycle lesson.
----@param agent_name string
----@return boolean started
----@return string? error_message
-function Api:simulate_limit(agent_name)
-  if not AGENTS[agent_name] then
-    return false, "unknown demo Agent '" .. tostring(agent_name) .. "'"
-  end
-  local now = os.time()
-  local state = {
-    agent = agent_name,
-    status = "fresh",
-    updated_at = now,
-    snapshot = {
-      default_bucket_id = "scripted",
-      buckets = {
-        {
-          id = "scripted",
-          label = "Scripted quota",
-          reached_type = "rate_limit",
-          windows = { { used_percent = 100, duration_mins = 300, resets_at = now + 15 * 60 } },
-        },
-      },
-    },
-  }
-  self.limits[agent_name] = state
-  self.schedule(40, function()
-    if self.disposed then
-      return
-    end
-    for listener in pairs(self.limit_listeners) do
-      listener(nvim.deepcopy(state))
-    end
-  end)
-  return true
+  -- Chat always subscribes, but a replay has no live limits to publish.
+  return function() end
 end
 
 ---Return no remembered permissions; the demo never persists choices.
@@ -988,7 +872,7 @@ function Api:list_permissions()
   return {}
 end
 
----Select the language used by future scripted demo transcript content.
+---Select the language used by future recorded transcript content.
 ---@param language "en"|"zh-CN"
 ---@return boolean selected
 ---@return string? error_message
@@ -1022,7 +906,6 @@ function Api:dispose()
       session:dispose()
     end
   end
-  self.limit_listeners = {}
   return true
 end
 
@@ -1060,8 +943,6 @@ function M.new(options)
     sessions = {},
     order = {},
     next_id = 0,
-    limit_listeners = {},
-    limits = {},
     disposed = false,
   }, Api)
   return api, nil
@@ -1074,21 +955,49 @@ local function report_error(message)
   end
 end
 
+-- Expose only progress on the owning chat buffer. Never infer a decision
+-- from text in a transcript or draft.
+local function watch(chat, session)
+  local buffer = chat:buffer(session.state.id)
+  local function publish()
+    if nvim.api.nvim_buf_is_valid(buffer) then
+      nvim.b[buffer].louiselm_replay = {
+        stage = session.stage,
+        turn = session.state.current_turn,
+        notice = session.notice,
+        status = session.state.status,
+      }
+    end
+  end
+  session:on(function(event)
+    if event.type == "state_changed" then
+      publish()
+    end
+  end)
+  publish()
+end
+
 ---@param api table
 ---@param chat louiselm.ui.Chat
 local function register_commands(api, chat)
   nvim.api.nvim_create_user_command("LouiselmDemoLanguage", function(command)
     local _, language_error = api:set_language(command.args)
     report_error(language_error)
-  end, { desc = "Select scripted demo transcript language", force = true, nargs = 1 })
+  end, { desc = "Select recorded transcript language", force = true, nargs = 1 })
   nvim.api.nvim_create_user_command("LouiselmSessionNew", function()
-    local _, session_error = chat:new_session()
-    report_error(session_error)
+    local first = api.sessions[api.order[1]]
+    if not first or first.stage ~= "fixed" or #api.order ~= 1 then
+      report_error("Follow the guide to open the second Session.")
+      return
+    end
+    local session, session_error =
+      chat:new_session(AGENT, { cwd = api.project_root, name = "Check calculator · Muse Ember 1.1 Free" })
+    if session then
+      watch(chat, session)
+    else
+      report_error(session_error)
+    end
   end, { desc = "Create a separate louiselm demo Session", force = true })
-  nvim.api.nvim_create_user_command("LouiselmResume", function()
-    local _, resume_error = chat:resume_session()
-    report_error(resume_error)
-  end, { desc = "Resume the seeded louiselm demo Session", force = true })
   nvim.api.nvim_create_user_command("LouiselmSessionSwitch", function()
     local _, switch_error = chat:switch_session()
     report_error(switch_error)
@@ -1105,18 +1014,6 @@ local function register_commands(api, chat)
     local _, queue_error = chat:manage_queue()
     report_error(queue_error)
   end, { desc = "Inspect and manage the demo Session queue", force = true })
-  nvim.api.nvim_create_user_command("LouiselmHandOff", function()
-    local _, handoff_error = chat:hand_off()
-    report_error(handoff_error)
-  end, { desc = "Open a reviewed louiselm demo Handoff", force = true })
-  nvim.api.nvim_create_user_command("LouiselmLimits", function()
-    local _, limits_error = chat:show_limits()
-    report_error(limits_error)
-  end, { desc = "Inspect simulated Agent limits", force = true })
-  nvim.api.nvim_create_user_command("LouiselmDemoLimit", function()
-    local _, limit_error = api:simulate_limit("your-codex-here")
-    report_error(limit_error)
-  end, { desc = "Trigger the scripted Agent limit", force = true })
   nvim.api.nvim_create_user_command("LouiselmSessionId", function()
     local id, id_error = chat:session_id()
     if id ~= nil then
@@ -1140,23 +1037,28 @@ function M.start(options)
   nvim.cmd.edit(nvim.fn.fnameescape(calculator_path))
   local Chat = require("louiselm.ui.chat")
   local chat, chat_error = Chat.new(api, {
-    agents = { "your-codex-here", "your-claude-here" },
+    agents = { AGENT },
     markdown_highlighting = false,
     start_insert_on_switch = false,
-    initial_contexts = {
-      { label = "buffer: " .. calculator_path, text = "Current buffer: " .. calculator_path },
-    },
   })
   if chat == nil then
     api:dispose()
     return nil, chat_error
   end
   local session, session_error =
-    chat:new_session("your-codex-here", { cwd = api.project_root, name = "Fix calculator" })
+    chat:new_session(AGENT, { cwd = api.project_root, name = "Fix calculator · Muse Ember 1.1 Free" })
   if session == nil then
     chat:dispose()
     return nil, session_error
   end
+  local attached, context_error =
+    chat:queue_context({ label = "buffer: " .. calculator_path, text = "Current buffer: " .. calculator_path })
+  if not attached then
+    chat:dispose()
+    api:dispose()
+    return nil, context_error
+  end
+  watch(chat, session)
   register_commands(api, chat)
   return { api = api, chat = chat, session = session }
 end
