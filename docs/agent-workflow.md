@@ -63,7 +63,8 @@ maintainer rather than falling back to one.
   with a bare `--status=in_progress`. `--claim` atomically sets the assignee to
   the actor, which is the only thing that makes a claim attributable, and it
   refuses to overwrite a live claim. `bvr` suggests the bare
-  `--status=in_progress` form in its `claim_command` field; do not copy it.
+  `--status=in_progress` form in its `claim_command` field; do not copy it
+  (beads_viewer_rust #43).
 - Read the graph through `br` and `bvr`, never by parsing `.beads/*.jsonl`.
 - File findings as beads before fixing them, including work deliberately
   deferred. File before the fix, while the failing evidence still exists: the
@@ -83,7 +84,7 @@ maintainer rather than falling back to one.
 - Model aggregate completion with one dependency direction. Do not combine a
   child's `parent-child` dependency on its aggregate with the aggregate's
   explicit dependency on that child: `br ready` treats both as blockers while
-  `br dep cycles` does not report the mixed-edge deadlock.
+  `br dep cycles` does not report the mixed-edge deadlock (beads_rust #667).
 - Prefer finishing **your own** in-progress work to starting new work, even
   when triage ranks an unstarted issue higher. Scoring rewards unblocking
   leverage and cannot see that a claimed issue is half-done. This preference
