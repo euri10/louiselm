@@ -289,68 +289,50 @@ LouiseLM cannot complete terminal authentication for you.
 
 ### Google Antigravity
 
-Get the ACP server from the [ACP registry](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json).
-The `agy` terminal application is separate. Use the executable and arguments
-for your platform. The example below is for **Linux x86-64** only.
-It needs `curl`, `unzip` and about 2 GB on disk. Keep both files together
-and pass the empty `--uid=` argument. If the 1.1.1 folder already exists,
-the download stops. Check the existing files before continuing.
+Use [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/)
+to chat with Gemini in Neovim. Google
+[ended personal access to Gemini CLI](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals)
+on 18 June 2026.
+
+The [free plan](https://antigravity.google/docs/plans/) includes Gemini
+Helium and Gemini Hydrogen. You need an eligible personal Google account.
+You don't need a subscription, API key or payment card. The quota resets
+weekly and depends on how much work you ask the Agent to do. Run `agy`
+and enter `/usage` to check your quota.
+
+[Install Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli).
+Before starting Neovim, run these commands in a terminal.
 
 ```sh
-agy="$HOME/.local/share/antigravity-acp"
-mkdir -p "$agy" && mkdir "$agy/1.1.1" &&
-  curl -fL https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-agy_acp_server_1.1.1-linux-x86_64.zip \
-    -o "$agy/1.1.1/server.zip" &&
-  unzip -n "$agy/1.1.1/server.zip" -d "$agy/1.1.1" &&
-  chmod u+x "$agy/1.1.1/agy_acp_server.par" "$agy/1.1.1/localharness_external"
+agy --version
+agy acp --help
+agy acp --login --disable-telemetry
 ```
+
+Open the link in your browser and choose your personal account. Paste the
+sign-in code only in the terminal. If you used the old ACP server, sign
+in again.
 
 ```lua
 agents = {
   antigravity = {
     provider = "Google Antigravity",
-    command = vim.fn.expand("~/.local/share/antigravity-acp/1.1.1/agy_acp_server.par"),
-    args = { "--uid=" },
+    command = "agy",
+    args = { "acp", "--process-per-session", "--disable-telemetry" },
+    version = { command = "agy", args = { "--version" } },
   },
 },
 ```
 
-For a personal Google account, merge this setting into
-`~/.gemini/antigravity-acp/settings.json`. Preserve existing settings.
+This profile turns off telemetry for the ACP server. To stop Google from
+using your chats to improve its models across your Antigravity account,
+run `agy`, enter `/config` and turn off **Enable Telemetry**.
+[Google](https://antigravity.google/terms/) still processes requests to run
+and protect the service.
 
-```json
-{ "auth": { "type": "oauth-personal" } }
-```
-
-The server opens browser sign-in when needed and caches credentials locally.
-Check [Google's guidance](https://antigravity.google/docs/ide/extensions#authentication--licensing)
-for eligibility.
-
-LouiseLM checks startup progress every 20 seconds. A full interval without
-progress fails startup. If there was progress, LouiseLM checks again after
-another interval. For a slow first login, run this once in Neovim with
-LouiseLM loaded. It extends the check interval to 180,000 ms for this
-Session. Complete sign-in in the browser.
-
-```vim
-lua << EOF
-local api = assert(require("louiselm.session").new({
-  antigravity = {
-    provider = "Google Antigravity",
-    command = vim.fn.expand("~/.local/share/antigravity-acp/1.1.1/agy_acp_server.par"),
-    args = { "--uid=" },
-  },
-}))
-local session, err = api:create_session("antigravity", { start_timeout_ms = 180000 }, function(_, failure)
-  api:dispose()
-  vim.schedule(function() vim.notify(failure or "Antigravity sign-in completed") end)
-end)
-if not session then api:dispose(); error(err) end
-EOF
-```
-
-Now start a fresh `antigravity` Session with `:LouiselmSessionNew`. The
-profile leaves permissions to the Agent's settings and LouiseLM policy.
+For a quick test, open Neovim in an empty folder. Run `:checkhealth louiselm`,
+then `:LouiselmSessionNew` and choose `antigravity`. At the `>` prompt,
+type `Reply only with OK. Do not use tools.` and press Enter.
 
 ## After your first chat
 

@@ -36,18 +36,19 @@ assert(require("louiselm").setup({
     -- Follow docs/onboarding.md to install Kimi and run `kimi login` in a terminal.
     -- kimi = { provider = "Moonshot AI", command = "kimi", args = { "acp" } },
 
-    -- Optional Google Antigravity profile (Linux x86-64).
-    -- Install Google's ACP archive and configure its Google login as described
-    -- in docs/onboarding.md. Keep the companion localharness_external beside it.
+    -- Optional Google Antigravity CLI profile.
+    -- Install agy as shown in docs/onboarding.md. Sign in from a terminal with
+    --   agy acp --login --disable-telemetry
     -- antigravity = {
     --   provider = "Google Antigravity",
-    --   command = vim.fn.expand("~/.local/share/antigravity-acp/1.1.1/agy_acp_server.par"),
-    --   args = { "--uid=" },
+    --   command = "agy",
+    --   args = { "acp", "--process-per-session", "--disable-telemetry" },
+    --   version = { command = "agy", args = { "--version" } },
     -- },
   },
 }))
 
 -- Optional provider commands and environment mappings were verified against
--- upstream sources on 2026-08-28 (Antigravity: 2026-09-16, Kimi: 2026-12-17).
+-- upstream sources on 2026-08-28 (Antigravity: 2026-12-29, Kimi: 2026-12-17).
 -- Installation, sign-in and examples for other Agents:
 -- https://github.com/euri10/louiselm/blob/main/docs/onboarding.md#choosing-another-agent

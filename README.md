@@ -101,7 +101,8 @@ Features depend on the Agent.
 | Agent or Provider | Setup |
 | --- | --- |
 | Codex | [Quick start](docs/onboarding.md#quick-start-codex) |
-| Claude, Kimi Code CLI, Google Antigravity | [Setup examples](docs/onboarding.md#choosing-another-agent) |
+| Claude, Kimi Code CLI | [Setup examples](docs/onboarding.md#choosing-another-agent) |
+| Google Antigravity CLI | [Try Gemini for free with a personal Google account](docs/onboarding.md#google-antigravity) |
 | OpenCode | [OpenCode ACP guide](https://opencode.ai/docs/acp) |
 | GitHub Copilot CLI | [Copilot ACP guide](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) |
 | DeepSeek, GLM, Groq | [`acp-llm-adapter`](docs/onboarding.md#deepseek-through-acp-llm-adapter) |
