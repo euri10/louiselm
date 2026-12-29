@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/euri10/louiselm/compare/android-v0.2.1...android-v0.2.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **phone:** refresh the open upload heading ([b0c8c5d](https://github.com/euri10/louiselm/commit/b0c8c5d6f2dd0a71519410e657d6ca56cf44804e))
+
 ## [0.2.1](https://github.com/euri10/louiselm/compare/android-v0.2.0...android-v0.2.1) (2026-12-28)
 
 
