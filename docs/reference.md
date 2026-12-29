@@ -369,7 +369,9 @@ locally and restored when resuming the same Agent conversation after a restart.
 Names lost before name persistence was available must be set again.
 `session-7` is an internal handle and the initial default name; it stays stable
 after renaming. `codex/<uuid>` identifies the Agent conversation and can be
-copied with `:LouiselmSessionId`. The statusline's `louiselm://session-7` is a
+copied with `:LouiselmSessionId`. If Neovim has no clipboard or reports a
+write failure, the command shows the ID for you to copy by hand.
+The statusline's `louiselm://session-7` is a
 virtual buffer name, with Neovim filetype `louiselm-session`, rather than a file
 on disk. The transcript heading includes these diagnostic identifiers; the
 winbar omits names that merely repeat an identifier.

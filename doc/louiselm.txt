@@ -786,7 +786,7 @@ Commands                                                   *louiselm-commands*
     Arguments: any number
 
 :LouiselmSessionId                                        *:LouiselmSessionId*
-    Copy the current agent-scoped ACP session id
+    Copy the current agent-scoped ACP session id or show it for manual copying
     Arguments: none
 
 :LouiselmSessionNew                                      *:LouiselmSessionNew*

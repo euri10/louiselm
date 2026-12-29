@@ -1273,6 +1273,49 @@ T["command"]["reports when no session id is available"] = function()
   expect_command_error(notification, "no chat session is open")
 end
 
+T["session id clipboard"] = MiniTest.new_set({ parametrize = { { false }, { true } } })
+T["session id clipboard"]["offers manual copy on failure and reports a successful retry"] = function(provider)
+  local child = MiniTest.new_child_neovim()
+  MiniTest.finally(function()
+    if child.is_running() then
+      child.lua('require("louiselm.ui.chat.command").register()')
+      child.stop()
+    end
+  end)
+  child.start({ "--noplugin", "-u", "NONE", "-i", "NONE" })
+  child.lua(
+    [[
+    local provider, agent = ...
+    vim.opt.rtp:prepend(vim.fn.getcwd())
+    if provider then
+      local function copy(lines)
+        if not vim.g.retry then error("private test error") end
+        vim.g.copied = lines
+      end
+      local function paste() return { vim.g.copied, "v" } end
+      vim.g.clipboard = { name = "test", copy = {["+"]=copy, ["*"]=copy}, paste = {["+"]=paste, ["*"]=paste} }
+    else
+      vim.g.loaded_clipboard_provider = 0
+    end
+    assert(require("louiselm").setup({ agents = { example = agent } }))
+    vim.cmd.LouiselmChat()
+    local session = require("louiselm.session").exit_verdict()[1].session
+    assert(vim.wait(6000, function() return session:inspect().status == "ready" end, 5))
+  ]],
+    { provider, mock_definition() }
+  )
+  local function message()
+    return child.api.nvim_exec2("LouiselmSessionId", { output = true }).output
+  end
+  MiniTest.expect.equality(child.fn.has("clipboard"), provider and 1 or 0)
+  MiniTest.expect.equality(message(), "louiselm: copy session id manually: example/mock-session-1")
+  if provider then
+    child.g.retry = true
+    MiniTest.expect.equality(message(), "louiselm: copied session id example/mock-session-1")
+    MiniTest.expect.equality(child.fn.getreg("+"), "example/mock-session-1")
+  end
+end
+
 T["command"]["copies and reports the current ACP session id"] = function()
   Command.configure({ agents = { codex = { provider = "test-service", command = "codex-agent", args = {} } } })
   local process, original_system = fake_process()

@@ -995,10 +995,12 @@ function M.register(open_form)
       report_error(session_error)
       return
     end
-    local copied = pcall(nvim.fn.setreg, "+", session_id)
-    local message = copied and "copied session id " or "session id "
+    local ok, copied = pcall(function()
+      return nvim.fn.has("clipboard") == 1 and nvim.fn.setreg("+", session_id, "v") == 0
+    end)
+    local message = ok and copied and "copied session id " or "copy session id manually: "
     nvim.notify("louiselm: " .. message .. session_id, nvim.log.levels.INFO)
-  end, { desc = "Copy the current agent-scoped ACP session id", force = true })
+  end, { desc = "Copy the current agent-scoped ACP session id or show it for manual copying", force = true })
 
   nvim.api.nvim_create_user_command("LouiselmForensics", function(arguments)
     local function report_path(path, error_message)
