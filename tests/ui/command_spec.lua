@@ -283,6 +283,51 @@ T["command"]["minimal init exposes the canonical chat command"] = function()
   MiniTest.expect.equality(nvim.api.nvim_get_commands({ builtin = false }).LuiseLmChat, nil)
 end
 
+T["command"]["bug report needs no chat and setup retires the previous draft"] = function()
+  local config = { agents = { demo = { provider = "demo", command = "absent-demo-agent" } } }
+  MiniTest.finally(function()
+    Command.configure(nil)
+    Command.register()
+  end)
+  assert(Louiselm.setup(config))
+  local command = nvim.api.nvim_get_commands({ builtin = false }).LouiselmBugReport
+  assert(command, "missing :LouiselmBugReport")
+  MiniTest.expect.equality(command.nargs, "0")
+  nvim.cmd("LouiselmBugReport")
+  local buf = nvim.api.nvim_get_current_buf()
+  assert(buffer_contains(buf, "## Steps"))
+  assert(not buffer_contains(buf, "demo"))
+  MiniTest.expect.equality(Session.exit_verdict(), {})
+  assert(Louiselm.setup(config))
+  assert(not nvim.api.nvim_buf_is_valid(buf))
+  nvim.cmd("LouiselmBugReport")
+  assert(buffer_contains(0, "## Steps"))
+end
+
+T["command"]["bug report leaves chat input and queued context alone"] = function()
+  MiniTest.finally(function()
+    Command.configure(nil)
+    Command.register()
+  end)
+  Command.configure({ agents = { invented = mock_definition() }, skills = { paths = {} } })
+  Command.register()
+  nvim.cmd("LouiselmChat")
+  assert(nvim.wait(5000, function()
+    local entry = Session.exit_verdict()[1]
+    return entry and entry.acp_session_id ~= nil
+  end))
+  nvim.cmd("LouiselmMentionBuffer")
+  local chat = nvim.api.nvim_get_current_buf()
+  assert(buffer_contains(chat, "[context: buffer:"))
+  nvim.api.nvim_buf_set_lines(chat, -2, -1, false, { "invented unsent text" })
+  local before = nvim.api.nvim_buf_get_lines(chat, 0, -1, false)
+  nvim.cmd("LouiselmBugReport")
+  assert(buffer_contains(0, "## Steps") and not buffer_contains(0, "invented"))
+  nvim.api.nvim_feedkeys(nvim.keycode("<CR><Esc>q"), "mx", false)
+  MiniTest.expect.equality(nvim.api.nvim_get_current_buf(), chat)
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(chat, 0, -1, false), before)
+end
+
 T["command"]["chat owns mouse reporting until disposal or a user option change"] = function()
   Command.register()
   local old_move = nvim.o.mousemoveevent

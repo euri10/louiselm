@@ -369,6 +369,7 @@ function M.register()
   local attention_paste = AttentionPaste.new()
   local usage ---@type louiselm.ui.UsageView?
   local dispose_recall ---@type fun()?
+  local dispose_report ---@type fun()?
   local attention_view ---@type louiselm.ui.AttentionView?
   local inline ---@type louiselm.ui.Inline?
   local jsonl ---@type louiselm.ui.JsonlView?
@@ -770,6 +771,16 @@ function M.register()
   nvim.api.nvim_create_user_command("LouiselmChat", function()
     open_chat()
   end, { desc = "Open the louiselm chat buffer", force = true })
+
+  nvim.api.nvim_create_user_command("LouiselmBugReport", function()
+    if dispose_report then
+      dispose_report()
+    end
+    dispose_report = require("louiselm.ui.bug_report").open()
+  end, {
+    desc = "Prepare a local Markdown bug report with or without a chat. Press i to type, Esc then Enter to review, Esc to edit or q in Normal mode to cancel.",
+    force = true,
+  })
 
   local function open_review(present, id)
     if decisions:is_active() then
@@ -1341,6 +1352,9 @@ function M.register()
     end
     if dispose_recall then
       dispose_recall()
+    end
+    if dispose_report then
+      dispose_report()
     end
     disposed = true
     local function dispose_api(api)

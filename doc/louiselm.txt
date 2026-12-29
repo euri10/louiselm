@@ -588,6 +588,11 @@ Commands                                                   *louiselm-commands*
     Inspect durable Attention and recorded turn results
     Arguments: none
 
+:LouiselmBugReport                                        *:LouiselmBugReport*
+    Prepare a local Markdown bug report with or without a chat. Press i to
+    type, Esc then Enter to review, Esc to edit or q in Normal mode to cancel.
+    Arguments: none
+
 :LouiselmCancel                                              *:LouiselmCancel*
     Cancel the current louiselm turn
     Arguments: none
