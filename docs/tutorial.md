@@ -76,11 +76,14 @@ you added them. Choose which one to remove, check the prompt and send again.
 Editing the draft leaves prompts already in the queue alone.
 
 To edit in place, select characters or whole lines and press `<leader>le`.
-Type an instruction and press Enter, or Escape to cancel. Inline tracks
-lines added or removed above the selection. If you edit the selection or
-partial response, Inline keeps your edits and stops writing. Select again
-to retry. For `:LouiselmSendSelection` or `:LouiselmInline` in Visual mode,
-type `:` and keep Neovim's `'<,'>` range.
+Type an instruction and press Enter, or Escape to cancel. Inline keeps the
+selection in place until the reply is complete. Press `u` once to undo the
+whole replacement. Run `:LouiselmCancel` while waiting to keep the original.
+
+Inline follows lines you add or remove above the selection. If you edit
+the selection or delete the source buffer, Inline warns you and skips the
+replacement. Select again to retry. For `:LouiselmSendSelection` or
+`:LouiselmInline` in Visual mode, type `:` and keep Neovim's `'<,'>` range.
 
 ## Review a change
 

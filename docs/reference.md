@@ -33,10 +33,13 @@ use the [install guide](onboarding.md). For every command and setting, run
 - **Send editor context.** Queue the current buffer, a file, a Visual selection,
   or diagnostics for the next prompt. In Visual mode, `<leader>ls` queues the
   selected text for Chat. `<leader>le` captures the selection before asking for
-  an instruction. Inline replaces characterwise or linewise selections as the
-  response streams and refuses blockwise edits. Inline follows the selection
-  when you edit above it. If you change the selected text or the partial
-  response, Inline warns you and stops writing.
+  an instruction. Inline replaces a characterwise or linewise selection only
+  when the Agent finishes its reply. Undo the whole replacement with one `u`.
+  A cancelled, failed or incomplete reply leaves the selection alone.
+  Inline follows the selection when you edit above it. If the selection
+  changes or disappears, Inline warns you and skips the replacement.
+  Blockwise edits are unsupported. With no selection, Inline streams text at
+  the cursor. Cancelling leaves the text already inserted there.
   Inline uses the same permission review as chat; `:LouiselmCancel` from its
   source buffer or permission review cancels that inline turn.
 - **Control side effects.** Permission requests require a human decision by

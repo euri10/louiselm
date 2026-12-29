@@ -18,7 +18,13 @@ local function start(mode, gate)
     [[
     local mode, gate = ...
     local run = "lua require('louiselm.dev.mock_agent').run()"
-    if gate then
+    if mode == "hold" then
+      run = [=[
+        lua require("louiselm.dev.mock_agent").run({ prompt_updates = {
+          { sessionUpdate = "agent_message_chunk", content = { type = "text", text = "partial" } },
+        } })
+      ]=]
+    elseif gate then
       -- Synthetic ordering. Each file releases one chunk after the editor has made its edit.
       run = [=[
         lua local i = 0
@@ -78,16 +84,48 @@ T["Inline"]["replaces only the selected line"] = function(keys)
   MiniTest.expect.equality(child.api.nvim_buf_get_lines(0, 0, -1, false), { "first", "middle", "NEW" })
 end
 
+T["stopping Inline after a chunk leaves the selection untouched"] = function()
+  local child = start("hold")
+  child.api.nvim_buf_set_lines(0, 0, -1, false, { "original", "next" })
+  local tick = child.api.nvim_buf_get_changedtick(0)
+  child.lua([[
+    vim.api.nvim_feedkeys(vim.keycode("ggV:LouiselmInline<CR>replace<CR><Esc>"), "xt", false)
+    local session = assert(require("louiselm.session").exit_verdict()[1]).session
+    local received = false
+    session:on(function(event)
+      if event.type == "chunk" then vim.schedule(function() received = true end) end
+    end)
+    assert(vim.wait(6000, function() return received end, 5), "missing first chunk")
+    vim.cmd("LouiselmCancel")
+  ]])
+  wait_for_turn(child)
+  MiniTest.expect.equality(child.api.nvim_buf_get_lines(0, 0, -1, false), { "original", "next" })
+  MiniTest.expect.equality(child.api.nvim_buf_get_changedtick(0), tick)
+  expect_released(child)
+end
+
 T["streaming Inline"] = MiniTest.new_set({
   parametrize = {
-    { "ggOintro<Esc>", "ggdd", { "intro", "one", "PART", "keep" }, { "one", "PARTNEW", "keep" } },
-    { "ggdd", "ggOintro<Esc>", { "PART", "keep" }, { "intro", "PARTNEW", "keep" } },
-    { "ggj0lrX", "", { "one", "oXd", "keep" }, { "one", "oXd", "keep" }, true },
-    { "", "ggj0lrX", { "one", "PART", "keep" }, { "one", "PXRT", "keep" }, true },
+    {
+      "ggOintro<Esc>",
+      "ggdd",
+      { "intro", "one", "old", "keep" },
+      { "one", "PARTNEW", "keep" },
+      { "one", "old", "keep" },
+    },
+    { "ggdd", "ggOintro<Esc>", { "old", "keep" }, { "intro", "PARTNEW", "keep" }, { "intro", "old", "keep" } },
+    { "ggj0lrX", "", { "one", "oXd", "keep" }, { "one", "oXd", "keep" } },
+    { "", "ggj0lrX", { "one", "old", "keep" }, { "one", "oXd", "keep" } },
   },
 })
 
-T["streaming Inline"]["checks the target at every chunk"] = function(before, between, partial, expected, conflict)
+T["streaming Inline"]["checks the target before a single undoable replacement"] = function(
+  before,
+  between,
+  pending,
+  expected,
+  restored
+)
   local gate = nvim.fn.tempname()
   MiniTest.finally(function()
     nvim.fn.delete(gate .. "1")
@@ -104,17 +142,22 @@ T["streaming Inline"]["checks the target at every chunk"] = function(before, bet
   ]])
   assert(nvim.fn.writefile({}, gate .. "1") == 0)
   child.lua("assert(vim.wait(6000, function() return vim.g.received end, 5), 'missing first chunk')")
-  MiniTest.expect.equality(child.api.nvim_buf_get_lines(0, 0, -1, false), partial)
+  local waiting = child.api.nvim_buf_get_lines(0, 0, -1, false)
   if between ~= "" then
     child.type_keys(between)
   end
   assert(nvim.fn.writefile({}, gate .. "2") == 0)
   wait_for_turn(child)
   MiniTest.expect.equality(child.api.nvim_buf_get_lines(0, 0, -1, false), expected)
+  if restored then
+    child.type_keys("u")
+    MiniTest.expect.equality(child.api.nvim_buf_get_lines(0, 0, -1, false), restored)
+  end
+  MiniTest.expect.equality(waiting, pending)
   expect_released(child)
   local messages = child.lua_get('vim.fn.execute("messages")')
   local _, warnings = messages:gsub("inline target changed", "")
-  MiniTest.expect.equality(warnings, conflict and 1 or 0)
+  MiniTest.expect.equality(warnings, restored and 0 or 1)
   child.lua('require("louiselm.ui.chat.command").register()')
   MiniTest.expect.equality(child.lua_get('#require("louiselm.session").exit_verdict()'), 0)
 end

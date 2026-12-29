@@ -649,12 +649,12 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Inline tracks the selection while you enter the instruction and while the response streams. Adding or removing lines above it moves the target. If the selected text or partial response changes, Inline warns you and stops writing. Select the text again to retry.",
+        "Inline replaces the selection only when the Agent finishes its reply. Press u once to undo the whole replacement. A cancelled, failed or incomplete reply leaves the selection alone. Adding or removing lines above the selection moves the target. If the selection changes or disappears, Inline warns you and skips the replacement. Select the text again to retry.",
         context
       )
       append_prose(
         lines,
-        "In Normal mode, :LouiselmSendSelection uses the last selection in the current buffer. Inside Chat, these Normal mode commands for buffer paths, diagnostics and selections use the original source buffer. If it is no longer loaded, run the command from the desired file. :LouiselmInline uses the last selection in the current buffer or inserts at the cursor if there is none.",
+        "In Normal mode, :LouiselmSendSelection uses the last selection in the current buffer. Inside Chat, these Normal mode commands for buffer paths, diagnostics and selections use the original source buffer. If it is no longer loaded, run the command from the desired file. :LouiselmInline uses the last selection in the current buffer. With no selection, it streams text at the cursor. :LouiselmCancel keeps the text already inserted there.",
         context
       )
       append_prose(

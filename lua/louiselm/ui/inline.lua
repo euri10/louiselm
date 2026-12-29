@@ -4,8 +4,8 @@
 ---@class louiselm.ui.InlineTarget
 ---@field buffer integer
 ---@field mark integer
----@field expected string Selected bytes, then the response already written.
----@field started boolean
+---@field expected string Original selected bytes or text already inserted at the cursor.
+---@field chunks? string[] Pending replacement. Cursor insertions stream directly.
 
 ---@class louiselm.ui.InlineOptions
 ---@field agents? string[] Agent names shown when starting a session.
@@ -107,30 +107,37 @@ local function resolve(namespace, target)
   if not details or details.invalid or details.end_row >= nvim.api.nvim_buf_line_count(buffer) then
     return nil, TARGET_CHANGED
   end
-  local lines = nvim.api.nvim_buf_get_text(buffer, row, col, details.end_row, details.end_col, {})
+  -- A zero-width mark still spans zero bytes after typing on a selected empty line.
+  local lines = target.chunks and target.expected == "" and nvim.api.nvim_buf_get_lines(buffer, row, row + 1, true)
+    or nvim.api.nvim_buf_get_text(buffer, row, col, details.end_row, details.end_col, {})
   if table.concat(lines, "\n") ~= target.expected then
     return nil, TARGET_CHANGED
   end
   return position, nil
 end
 
+---@param self louiselm.ui.Inline
 ---@param target louiselm.ui.InlineTarget
-local function apply(namespace, target, text)
-  local position, err = resolve(namespace, target)
+local function apply(self, target, text)
+  local position, err = resolve(self.namespace, target)
   if not position then
-    return err
+    release(self)
+    nvim.notify("louiselm: " .. err, nvim.log.levels.WARN)
+    return
   end
   local row, col, details = position[1], position[2], position[3]
-  -- Only the first chunk replaces text. Append subsequent chunks at the verified end.
-  local first = target.started and details.end_row or row
-  local byte = target.started and details.end_col or col
   local lines = nvim.split(text, "\n", { plain = true })
-  nvim.api.nvim_buf_set_text(target.buffer, first, byte, details.end_row, details.end_col, lines)
+  if target.chunks then
+    nvim.api.nvim_buf_set_text(target.buffer, row, col, details.end_row, details.end_col, lines)
+    return
+  end
+  -- Cursor insertion appends each chunk after the verified prefix.
+  local first, byte = details.end_row, details.end_col
+  nvim.api.nvim_buf_set_text(target.buffer, first, byte, first, byte, lines)
   local last = first + #lines - 1
   local limit = #lines == 1 and byte + #text or #lines[#lines]
-  target.mark = track(namespace, target.buffer, row, col, last, limit, target.mark)
-  target.expected = target.started and target.expected .. text or text
-  target.started = true
+  target.mark = track(self.namespace, target.buffer, row, col, last, limit, target.mark)
+  target.expected = target.expected .. text
 end
 
 ---@param self louiselm.ui.Inline
@@ -140,7 +147,8 @@ local function handle_event(self, session, event)
   if self.disposed or self.session ~= session or not self.running then
     return
   end
-  if event.type == "chunk" and self.target then
+  local target = self.target
+  if event.type == "chunk" and target then
     local data = event.data
     local text = type(data) == "table" and data.text or nil
     if text == nil and type(data) == "table" and type(data.content) == "table" then
@@ -149,14 +157,20 @@ local function handle_event(self, session, event)
     if type(text) ~= "string" or text == "" then
       return
     end
-    local err = apply(self.namespace, self.target, text)
-    if err then
-      release(self)
-      nvim.notify("louiselm: " .. err, nvim.log.levels.WARN)
+    if target.chunks then
+      table.insert(target.chunks, text)
+    else
+      apply(self, target, text)
     end
   elseif event.type == "permission_invalid" then
     nvim.notify("louiselm: " .. event.data.message, nvim.log.levels.WARN)
   elseif event.type == "turn_done" or event.type == "error" or event.type == "prompt_rejected" then
+    -- Limits, refusals and cancellation can all end a turn with partial text.
+    if event.type == "turn_done" and type(event.data) == "table" and event.data.stopReason == "end_turn" then
+      if target and target.chunks and #target.chunks > 0 then
+        apply(self, target, table.concat(target.chunks))
+      end
+    end
     finish(self)
   end
 end
@@ -322,7 +336,7 @@ function Inline:prepare()
     buffer = target.buffer,
     mark = track(self.namespace, target.buffer, target.start_row, target.start_col, target.end_row, target.end_col),
     expected = target.mode == "" and "" or selected,
-    started = false,
+    chunks = target.mode ~= "" and {} or nil,
   }
   self.target = pending
   local function send(prompt, agent_name)
