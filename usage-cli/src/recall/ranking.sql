@@ -1,8 +1,9 @@
 -- Rank before collapsing Sessions so --explain keeps the original leg ranks.
+-- Position is a unique row number. With one min(), SQLite takes all
+-- other columns from the event at that minimum.
 winners AS (
- SELECT *,row_number() OVER (ORDER BY position) AS session_rank
- FROM (SELECT *,min(position) OVER (PARTITION BY sid) AS first_hit FROM ordered)
- WHERE position=first_hit
+ SELECT *,row_number() OVER (ORDER BY min(position)) AS session_rank
+ FROM ordered GROUP BY sid
 ),
 -- Follow links even through Sessions excluded by the query. UNION stops
 -- cycles. A missing parent is itself the last known ancestor.
