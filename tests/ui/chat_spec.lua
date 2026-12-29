@@ -2449,6 +2449,18 @@ T["chat"]["inspects finished and active tool payloads from their lines"] = funct
   chat:dispose()
 end
 
+T["chat"]["tool inspection from another window points back to the current Chat"] = function()
+  local chat = assert(Chat.new(fake_api()))
+  assert(chat:attach(fake_session("tools", "mock")))
+  nvim.cmd.vnew()
+  local window = nvim.api.nvim_get_current_win()
+  MiniTest.finally(function()
+    nvim.api.nvim_win_close(window, true)
+    chat:dispose()
+  end)
+  MiniTest.expect.equality({ chat:inspect_tool() }, { false, "put the cursor on a tool-call line in the current Chat" })
+end
+
 T["chat"]["closes the tool inspector with q, matching Beads' close key"] = function()
   local first = fake_session("session-1", "claude")
   local chat = assert(Chat.new(fake_api()))
@@ -4262,6 +4274,95 @@ T["chat"]["snapshots queued context and keeps it isolated with its session"] = f
   MiniTest.expect.equality(second.prompts, {})
   MiniTest.expect.equality(virtual_text(chat:buffer("session-2")), { "1 waiting · :LouiselmQueue" })
   chat:dispose()
+end
+
+local function prompt_hints(buffer)
+  local hints = {}
+  for _, mark in ipairs(nvim.api.nvim_buf_get_extmarks(buffer, -1, 0, -1, { details = true })) do
+    if mark[4].virt_lines_above then
+      for _, line in ipairs(mark[4].virt_lines) do
+        hints[#hints + 1] = line[1][1]
+      end
+    end
+  end
+  return hints
+end
+
+T["chat"]["Insert Enter during history shows one retry hint and waits for another Enter"] = function()
+  local session = fake_session("history", "mock")
+  session.state.source, session.state.status = "loaded", "starting"
+  local finish_history
+  session.usage_history = function(_, callback)
+    finish_history = callback
+  end
+  local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(session))
+  session.state.status = "ready"
+  session:emit({ type = "state_changed", session_id = "history", data = { status = "ready" } })
+  nvim.api.nvim_feedkeys(nvim.keycode("GAkeep this<CR><CR><Esc>"), "mtx", false)
+  MiniTest.expect.equality(nvim.fn.getline("$"), "> keep this")
+  MiniTest.expect.equality(prompt_hints(chat:buffer()), { "Loading history. Press Enter again when ready." })
+  finish_history({})
+  MiniTest.expect.equality(prompt_hints(chat:buffer()), {})
+  MiniTest.expect.equality(session:queue_inspect().revision, 0)
+  nvim.api.nvim_feedkeys(nvim.keycode("GA<CR><Esc>"), "mtx", false)
+  assert(nvim.wait(1000, function()
+    return #session.prompts > 0
+  end, 1))
+  MiniTest.expect.equality(session.prompts, { "keep this" })
+end
+
+T["chat"]["empty Insert Enter offers a hint until editing and accepts context alone"] = function()
+  local session = fake_session("empty", "mock")
+  local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(session))
+  nvim.api.nvim_feedkeys(nvim.keycode("GA<CR><CR><Esc>"), "mtx", false)
+  MiniTest.expect.equality(nvim.fn.getline("$"), "> ")
+  MiniTest.expect.equality(session:queue_inspect().revision, 0)
+  MiniTest.expect.equality(prompt_hints(chat:buffer()), { "Type a prompt or add context before sending." })
+  nvim.api.nvim_feedkeys(nvim.keycode("GAx<BS><Esc>"), "mtx", false)
+  MiniTest.expect.equality(prompt_hints(chat:buffer()), {})
+  assert(chat:queue_context({ label = "note", text = "sample note" }))
+  nvim.api.nvim_feedkeys(nvim.keycode("GA<CR><Esc>"), "mtx", false)
+  assert(nvim.wait(1000, function()
+    return #session.prompts > 0
+  end, 1))
+  MiniTest.expect.equality(session.prompts, { { { type = "text", text = "sample note" } } })
+end
+
+T["chat"]["Insert Enter does not repeat starting or queue errors"] = function()
+  local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  local session = fake_session("wait", "mock")
+  session.state.status = "starting"
+  local errors = {}
+  chat.notify_error = function(message)
+    errors[#errors + 1] = message
+  end
+  assert(chat:attach(session))
+  local before = nvim.api.nvim_exec2("messages", { output = true }).output
+  nvim.api.nvim_feedkeys(nvim.keycode("GAdraft<CR><Esc>"), "mtx", false)
+  local messages = nvim.api.nvim_exec2("messages", { output = true }).output:sub(#before + 1)
+  MiniTest.expect.equality(
+    nvim.trim(messages),
+    "louiselm: Still starting. Draft kept. Press Enter in Insert mode when ready."
+  )
+  session.state.status = "ready"
+  session.enqueue = function()
+    return nil, "queue full"
+  end
+  nvim.api.nvim_feedkeys(nvim.keycode("GA<CR><Esc>"), "mtx", false)
+  MiniTest.expect.equality(errors, { "queue full" })
+  MiniTest.expect.equality(prompt_hints(chat:buffer()), {})
+  MiniTest.expect.equality(nvim.fn.getline("$"), "> draft")
 end
 
 T["chat"]["retains failed admission outside transcript history"] = function()

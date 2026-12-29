@@ -79,6 +79,7 @@ local nvim = vim
 ---@field replay_events? { event: louiselm.session.Event, state: louiselm.session.State?, cancelled?: boolean }[] UI events waiting for asynchronous usage history.
 ---@field transcript louiselm.session.Transcript Full, untruncated record of this session's turns.
 ---@field input_revision integer Revision of the editable input, including staged-context changes.
+---@field submit_hint_namespace? integer Present while a retry hint is visible.
 ---@field queuing_revision? integer Draft already submitted but still visible until the queue acknowledges it.
 ---@field suppress_input_revision? boolean A Chat-owned buffer update is not a new operator edit.
 ---@field closing? boolean Waiting for the Session's durable Disposal fence.
@@ -707,6 +708,31 @@ local function restore_winbars(self)
   end
   self.winbars = {}
   self.winbar_targets = {}
+end
+
+-- 'showmode' can immediately cover a command-line message in Insert mode.
+---@param view louiselm.ui.ChatView
+---@param message string
+local function submit_hint(view, message)
+  local buffer = view.renderer.buffer
+  if nvim.api.nvim_get_current_buf() ~= buffer then
+    return
+  end
+  local namespace = nvim.api.nvim_create_namespace("louiselm.chat.submit_hint")
+  view.submit_hint_namespace = namespace
+  nvim.api.nvim_buf_set_extmark(buffer, namespace, nvim.api.nvim_win_get_cursor(0)[1] - 1, 0, {
+    id = 1,
+    virt_lines_above = true,
+    virt_lines = { { { message, "DiagnosticInfo" } } },
+  })
+end
+
+---@param view louiselm.ui.ChatView
+local function clear_submit_hint(view)
+  if view.submit_hint_namespace then
+    nvim.api.nvim_buf_del_extmark(view.renderer.buffer, view.submit_hint_namespace, 1)
+    view.submit_hint_namespace = nil
+  end
 end
 
 ---A partial set of identical labels cannot identify the surviving snapshots.
@@ -2268,6 +2294,7 @@ local function attach_session(self, session, background)
     markdown_highlighting = self.markdown_highlighting,
     replay_active = replay_active,
     on_prompt_edit = function()
+      clear_submit_hint(view)
       if not view.suppress_input_revision then
         view.input_revision = view.input_revision + 1
       end
@@ -2356,6 +2383,7 @@ local function attach_session(self, session, background)
         end
         return
       end
+      clear_submit_hint(view)
       if err ~= nil then
         view.renderer:failure("Recording error: " .. err.message)
       else
@@ -2448,8 +2476,11 @@ function Chat:inspect_tool()
     return false, "chat UI is disposed"
   end
   local view = self.current_id and self.views[self.current_id]
-  if view == nil or nvim.api.nvim_get_current_buf() ~= view.renderer.buffer then
+  if view == nil then
     return false, "no chat session is open"
+  end
+  if nvim.api.nvim_get_current_buf() ~= view.renderer.buffer then
+    return false, "put the cursor on a tool-call line in the current Chat"
   end
   local compaction_id = view.renderer:compaction_at_cursor()
   if compaction_id ~= nil then
@@ -3477,7 +3508,11 @@ function Chat:submit(text)
   if view == nil then
     return nil, "no chat session is attached"
   end
+  local from_buffer = text == nil
   if view.replay_events ~= nil then
+    if from_buffer then
+      submit_hint(view, "Loading history. Press Enter again when ready.")
+    end
     return nil, "Session history is still loading"
   end
   if text ~= nil and type(text) ~= "string" then
@@ -3487,13 +3522,15 @@ function Chat:submit(text)
   if visible_text == nil then
     return nil, conflict
   end
-  local from_buffer = text == nil
   if from_buffer then
     text = visible_text
   end
   local text_error
   text, text_error = view.draft:prompt_text(text, from_buffer)
   if text == nil then
+    if from_buffer then
+      submit_hint(view, "Type a prompt or add context before sending.")
+    end
     return nil, text_error
   end
   local status = view.session:inspect().status

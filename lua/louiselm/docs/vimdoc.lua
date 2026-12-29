@@ -177,7 +177,7 @@ local function emit_overview(lines, context)
   )
   append_prose(
     lines,
-    "Run :LouiselmChat and wait for Ready. In Session options, press Esc to keep the defaults. Use :LouiselmSessionOptions to reopen the menu. In Normal mode, Enter moves to >. In Insert mode, Enter sends. An early send keeps the draft until you send again. Press Esc before :LouiselmSessionNew or :LouiselmSessionSwitch.",
+    "Run :LouiselmChat and wait for Ready. In Session options, press Esc to keep the defaults. Use :LouiselmSessionOptions to reopen the menu. In Normal mode, Enter moves to >. In Insert mode, Enter sends. If the prompt is empty or history is loading, a hint appears above the cursor. An early send keeps the draft. Press Enter again when ready. Press Esc before :LouiselmSessionNew or :LouiselmSessionSwitch.",
     context
   )
   append_prose(
@@ -606,7 +606,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "With Markdown highlighting enabled, tool rows start with four spaces so Markdown treats commands as literal code. Yanking a whole row includes those spaces. Tool rows show the first 100 characters of a long caption followed by an ellipsis. Chat and transcript captions display embedded NUL bytes as ␀. Use :LouiselmInspectTool on a row to see the full payload. For a single folded tool, za also reveals the full title. Transcript exports retain full titles.",
+        "With Markdown highlighting enabled, tool rows start with four spaces so Markdown treats commands as literal code. Yanking a whole row includes those spaces. Tool rows show the first 100 characters of a long caption followed by an ellipsis. Chat and transcript captions display embedded NUL bytes as ␀. Put the cursor on a tool row in the current Chat and run :LouiselmInspectTool to see the full payload. For a single folded tool, za also reveals the full title. Transcript exports retain full titles.",
         context
       )
       append_prose(

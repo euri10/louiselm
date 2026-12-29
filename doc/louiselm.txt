@@ -59,9 +59,10 @@ Setup ~                                                     *louiselm.setup()*
 
   Run |:LouiselmChat| and wait for Ready. In Session options, press Esc to
   keep the defaults. Use |:LouiselmSessionOptions| to reopen the menu. In
-  Normal mode, Enter moves to >. In Insert mode, Enter sends. An early send
-  keeps the draft until you send again. Press Esc before |:LouiselmSessionNew|
-  or |:LouiselmSessionSwitch|.
+  Normal mode, Enter moves to >. In Insert mode, Enter sends. If the prompt is
+  empty or history is loading, a hint appears above the cursor. An early send
+  keeps the draft. Press Enter again when ready. Press Esc before
+  |:LouiselmSessionNew| or |:LouiselmSessionSwitch|.
 
   Opening |:LouiselmChat| or creating a Session with |:LouiselmSessionNew|
   refreshes Agent version checks asynchronously. With latest configured,
@@ -481,9 +482,9 @@ Workflow                                                   *louiselm-workflow*
   Markdown treats commands as literal code. Yanking a whole row includes those
   spaces. Tool rows show the first 100 characters of a long caption followed
   by an ellipsis. Chat and transcript captions display embedded NUL bytes as
-  ␀. Use |:LouiselmInspectTool| on a row to see the full payload. For a
-  single folded tool, za also reveals the full title. Transcript exports
-  retain full titles.
+  ␀. Put the cursor on a tool row in the current Chat and run
+  |:LouiselmInspectTool| to see the full payload. For a single folded tool, za
+  also reveals the full title. Transcript exports retain full titles.
 
   Markdown highlighting is enabled by default. The chat buffer keeps the
   louiselm-session filetype. Use :InspectTree to see the Markdown syntax tree.

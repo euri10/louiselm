@@ -14,6 +14,10 @@ use the [install guide](onboarding.md). For every command and setting, run
 - **Chat in Neovim.** Stream replies, reasoning when supplied, tool activity,
   context usage, and cost when the Agent reports them. Agents advertising
   ACP quota can also show [Account limits](#account-limits).
+  In Insert mode, Enter shows a hint above the cursor if the prompt is empty
+  or history is loading. Your draft stays in place. Press Enter again when ready.
+  To inspect a tool call, put the cursor on its row in the current Chat
+  and run `:LouiselmInspectTool`.
   Agents supporting experimental ACP compaction updates also provide timeline
   status and optional retained summaries; inspect a compaction row with
   `:LouiselmInspectTool`. Support depends on protocol events, not Agent names.
