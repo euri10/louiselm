@@ -11,7 +11,9 @@ Api.__index = Api
 Session.__index = Session
 
 local AGENT = "OpenCode"
--- Public excerpts from louiselm-bsca8.2 #11274. No tool details or raw capture.
+-- Public excerpts from louiselm-bsca8.2 #11274 and louiselm-bsca8.3 #11280.
+-- The command is display text. Neither the sample nor the test is executed.
+local TEST_COMMAND = "nvim --headless -u NONE -i NONE --cmd 'set runtimepath^=.' -l tests/calculator_spec.lua"
 local COPY = {
   en = {
     label = "[Local replay · OpenCode 2.7.0 · Muse Ember 1.1 Free · Recorded excerpt · No Agent connected]",
@@ -23,6 +25,22 @@ local COPY = {
     fixed = "Fixed `lua/calculator.lua`: `M.add` was subtracting (`left - right`); changed to `left + right`, matching `tests/calculator_spec.lua` which expects `add(2, 3) == 5`.",
     reading = "Checking your calculator against `add(2,3)==5` — reading the implementation and spec.",
     answer = "Yes. `lua/calculator.lua` defines `add(left, right)` returning `left + right`, so `add(2, 3)` returns `5`, satisfying the assertion in `tests/calculator_spec.lua`.",
+    excerpt = "Recording · Shortened assignments and replies",
+    decisions = "[A] Approve both once    [R] Reject    [q] Leave pending",
+    permissions = "The edit and the test needed separate approval.",
+    coordinate = [[Use the louiselm-sessions skill. Coordinate two LouiseLM Sessions, Fix and Tests. Propose both assignments together for my review before starting either worker. Do not use built-in helpers.
+
+Use OpenCode and explicitly select opencode/muse-ember-1.1-free for both workers. Verify your identity using OPENCODE_SESSION_ID and session.identity(). Use scripts/session-control.
+
+Fix should correct the addition bug in lua/calculator.lua only. Tests should run the existing test on the saved fix using nvim --headless -u NONE -i NONE --cmd 'set runtimepath^=.' -l tests/calculator_spec.lua without editing anything.
+
+Give me the assignment review command. After approval, collect both reports and review the result. Start each worker only once.]],
+    followup = "Check calc-fix and calc-tests. Read both final reports and review the result. Do not start new workers.",
+    fix = "Correct the addition bug in lua/calculator.lua only. […] Edit no other file, do not edit tests.",
+    tests = "Do not edit anything. First read lua/calculator.lua and wait/poll (bounded, up to about 2 minutes) until the saved fix is present (M.add returns left + right) […] Do not rerun, retry until passing, or change any file.",
+    fix_report = "[…] changed `return left - right` to `return left + right` in `M.add`.",
+    tests_report = "**Yes, the test passed on the saved fix.**",
+    review = "Independent review confirms `lua/calculator.lua:4` is `return left + right` and the test assertion is unchanged.",
   },
   ["zh-CN"] = {
     label = "[本地回放 · OpenCode 2.7.0 · Muse Ember 1.1 Free · 录制片段的中文翻译 · 未连接 Agent]",
@@ -34,6 +52,22 @@ local COPY = {
     fixed = "已修复 `lua/calculator.lua`。`M.add` 原来做减法（`left - right`），现在改为 `left + right`，符合 `tests/calculator_spec.lua` 中 `add(2, 3) == 5` 的预期。",
     reading = "正在检查计算器是否满足 `add(2,3)==5`。我正在阅读实现和测试文件。",
     answer = "是的。`lua/calculator.lua` 中的 `add(left, right)` 返回 `left + right`，所以 `add(2, 3)` 返回 `5`，满足 `tests/calculator_spec.lua` 中的断言。",
+    excerpt = "录制回放 · 分工与回复均有删节，已译成中文",
+    decisions = "[A] 一次批准两项分工    [R] 拒绝    [q] 暂不决定",
+    permissions = "编辑和测试需要分别批准。",
+    coordinate = [[请使用 louiselm-sessions 技能。协调两个 LouiseLM Session，分别是 Fix 和 Tests。先把两项分工一起交给我审查，再启动任何一个工作 Session。不要使用内置助手。
+
+两个工作 Session 都要使用 OpenCode，并明确选择 opencode/muse-ember-1.1-free。用 OPENCODE_SESSION_ID 和 session.identity() 验证你的身份。使用 scripts/session-control。
+
+Fix 只修复 lua/calculator.lua 中的加法错误。Tests 要在修复保存后，用 nvim --headless -u NONE -i NONE --cmd 'set runtimepath^=.' -l tests/calculator_spec.lua 运行已有的测试，不得编辑任何内容。
+
+请告诉我审查分工的命令。批准后，收集两份报告并审查结果。每个工作 Session 只启动一次。]],
+    followup = "检查 calc-fix 和 calc-tests。阅读两份最终报告并审查结果。不要启动新的工作 Session。",
+    fix = "只修复 lua/calculator.lua 中的加法错误。[…] 不要编辑其他文件，也不要编辑测试。",
+    tests = "不要编辑任何内容。先阅读 lua/calculator.lua，等待并轮询（最多约 2 分钟），直到修复已保存（M.add 返回 left + right）[…] 不要重复运行，不要重试到通过为止，也不要更改任何文件。",
+    fix_report = "[…] 在 `M.add` 中将 `return left - right` 改为 `return left + right`。",
+    tests_report = "**是的，测试在已保存的修复上通过了。**",
+    review = "独立审查确认 `lua/calculator.lua:4` 是 `return left + right`，测试断言没有变化。",
   },
 }
 
@@ -221,8 +255,15 @@ end
 
 local function reply(self, revision, message, continuation)
   local label = continuation and "" or self.api.copy.label
+  if self.api.coordinator then
+    label = label .. "\n" .. self.api.copy.excerpt
+  end
   emit(self, "chunk", { content = { type = "text", text = label .. "\n\n" .. message } })
   return self.revision == revision and self.state.status ~= "disposed"
+end
+
+local function reported(worker)
+  return worker and worker.stage == "reported" and worker.state.status == "ready"
 end
 
 ---@param self table
@@ -236,13 +277,23 @@ local function finish_turn(self, revision, outcome)
   local tool_id = self.active_tool
   self.active_tool = nil
   if tool_id ~= nil then
-    emit(self, "tool_call_finished", { toolCallId = tool_id, title = "Fix calculator.add", status = status })
+    emit(self, "tool_call_finished", { toolCallId = tool_id, title = self.tool_title, status = status })
     if self.revision ~= revision or self.state.status == "disposed" then
       return
     end
   end
   self.pending_permission = nil
-  if outcome == "allowed" then
+  if self.worker then
+    if outcome == "allowed" then
+      if not reply(self, revision, self.api.copy[self.worker .. "_report"]) then
+        return
+      end
+      self.stage = "reported"
+    else
+      self.stage = "stopped"
+      self.notice = outcome
+    end
+  elseif outcome == "allowed" then
     if self.stage == "retry" then
       self.stage = "fixed"
       if not reply(self, revision, self.api.copy.fixed) then
@@ -270,17 +321,22 @@ end
 
 ---@param self table
 ---@param revision integer
-local function propose_edit(self, revision)
-  local tool_id = "demo-edit-" .. self.state.current_turn
-  local message = self.stage == "retry" and self.api.copy.again or self.api.copy.proposal
-  if not reply(self, revision, message) then
-    return
+local function request_permission(self, revision)
+  local test = self.worker == "tests"
+  local tool_id = (test and "demo-test-" or "demo-edit-") .. self.state.current_turn
+  if not self.worker then
+    local message = self.stage == "retry" and self.api.copy.again or self.api.copy.proposal
+    if not reply(self, revision, message) then
+      return
+    end
   end
   self.active_tool = tool_id
+  self.tool_title = test and "Tests · Recording" or "Fix calculator.add"
+  local kind = test and "execute" or "edit"
   emit(self, "tool_call_started", {
     toolCallId = tool_id,
-    title = "Fix calculator.add",
-    kind = "edit",
+    title = self.tool_title,
+    kind = kind,
     status = "pending",
   })
   if self.revision ~= revision or self.state.status ~= "prompting" then
@@ -297,7 +353,8 @@ local function propose_edit(self, revision)
     session_id = self.state.id,
     data = {
       request_id = "demo-permission-" .. self.state.current_turn,
-      operation = { kind = "file_edit", path = self.calculator_path, diff = DIFF },
+      operation = test and { kind = "command", command = { TEST_COMMAND } }
+        or { kind = "file_edit", path = self.calculator_path, diff = DIFF },
       policy_decision = "ask",
       options = {
         { optionId = "reject-once", kind = "reject_once", name = "Reject" },
@@ -305,9 +362,9 @@ local function propose_edit(self, revision)
       },
       toolCall = {
         toolCallId = tool_id,
-        kind = "edit",
-        title = "Fix calculator.add",
-        rawInput = { path = self.calculator_path, diff = DIFF },
+        kind = kind,
+        title = self.tool_title,
+        rawInput = test and { command = TEST_COMMAND } or { path = self.calculator_path, diff = DIFF },
       },
     },
     respond = function(result)
@@ -330,12 +387,23 @@ local function propose_edit(self, revision)
         if self.revision ~= revision or self.state.status == "disposed" then
           return
         end
-        if M.sample_state(self.api.project_root) ~= "broken" then
+        if
+          M.sample_state(self.api.project_root) ~= (test and "fixed" or "broken")
+          or (test and not reported(self.api.fix))
+        then
           finish_turn(self, revision, "changed")
-        elseif selected == "allow-once" then
+        elseif selected ~= "allow-once" then
+          finish_turn(self, revision, cancelled and "cancelled" or "rejected")
+        elseif test then
+          -- Approval reveals the recorded report. The command is never dispatched.
+          finish_turn(self, revision, "allowed")
+        else
           local written, write_error = write_file(self.calculator_path, FIXED)
           if not written then
             self.pending_permission = nil
+            if self.worker then
+              self.stage = "stopped"
+            end
             complete_turn(self, nil, write_error)
             return
           end
@@ -345,10 +413,6 @@ local function propose_edit(self, revision)
             nvim.bo[buffer].modified = false
           end
           finish_turn(self, revision, "allowed")
-        elseif selected == "reject-once" then
-          finish_turn(self, revision, "rejected")
-        else
-          finish_turn(self, revision, "cancelled")
         end
       end)
       return true
@@ -358,36 +422,71 @@ local function propose_edit(self, revision)
   self.emitter:emit(event)
 end
 
+-- Both assignments start at approval. Only Tests waits for the saved edit.
+local function after_fix(api)
+  local tests = api.tests
+  if tests.stage ~= "waiting_fix" or tests.state.status ~= "prompting" then
+    return
+  end
+  if reported(api.fix) and M.sample_state(api.project_root) == "fixed" then
+    tests.stage = "tests"
+    request_permission(tests, tests.revision)
+  elseif api.fix.state.status == "ready" or api.fix.state.status == "disposed" then
+    finish_turn(tests, tests.revision, "cancelled")
+  end
+end
+
 local function replay(self, revision, prompt, display_text)
   if self.revision ~= revision or self.state.status ~= "prompting" then
     return
   end
   local copy, stage = self.api.copy, self.stage
-  if
-    (stage ~= "first" and stage ~= "retry" and stage ~= "check")
-    or not matches(prompt, display_text, copy[stage], self.calculator_path)
-  then
+  if self.worker and self.state.current_turn == 1 then
+    if self.worker == "tests" then
+      self.stage = "waiting_fix"
+      after_fix(self.api)
+    elseif M.sample_state(self.api.project_root) == "broken" then
+      request_permission(self, revision)
+    else
+      finish_turn(self, revision, "changed")
+    end
+    return
+  end
+  local expected
+  if stage == "first" or stage == "retry" or stage == "check" or stage == "coordinate" then
+    expected = copy[stage]
+  elseif stage == "waiting" and reported(self.api.fix) and reported(self.api.tests) then
+    expected = copy.followup
+  end
+  if not matches(prompt, display_text, expected, self.calculator_path) then
     self.notice = "mismatch"
     complete_turn(self, { stopReason = "end_turn" })
     return
   end
   local state, err = M.sample_state(self.api.project_root)
-  if state ~= (stage == "check" and "fixed" or "broken") then
+  local expected_state = (stage == "check" or stage == "waiting") and "fixed" or "broken"
+  if state ~= expected_state then
     self.notice = "changed"
     complete_turn(self, nil, err or "demo file does not match this step")
     return
   end
-  if stage ~= "check" then
-    propose_edit(self, revision)
-    return
-  end
-  if not reply(self, revision, copy.reading) then
-    return
-  end
-  if reply(self, revision, copy.answer, true) then
+  if stage == "coordinate" then
+    self.stage = "pending"
+  elseif stage == "waiting" then
+    if not reply(self, revision, copy.review) then
+      return
+    end
+    self.stage = "reviewed"
+  elseif stage == "check" then
+    if not reply(self, revision, copy.reading) or not reply(self, revision, copy.answer, true) then
+      return
+    end
     self.stage = "checked"
-    complete_turn(self, { stopReason = "end_turn" })
+  else
+    request_permission(self, revision)
+    return
   end
+  complete_turn(self, { stopReason = "end_turn" })
 end
 
 ---Subscribe to typed events from this browser-local Session.
@@ -737,7 +836,7 @@ function Api:remove_session(id)
   end
 end
 
----Create a local Session. Only a new Session after the fix can check it.
+---Create a local Session. The first Session starts the selected exercise.
 ---@param agent_name string
 ---@param options? louiselm.session.Options
 ---@param ready_callback? fun(session: louiselm.session.Session?, error?: string)
@@ -757,7 +856,7 @@ function Api:create_session(agent_name, options, ready_callback)
   local first = self.sessions[self.order[1]]
   local stage = "unrecorded"
   if not first then
-    stage = "first"
+    stage = self.exercise == 2 and "coordinate" or "first"
   elseif first.stage == "fixed" and #self.order == 1 then
     stage = "check"
   end
@@ -799,6 +898,9 @@ function Api:create_session(agent_name, options, ready_callback)
   end
   self.sessions[id] = session
   self.order[#self.order + 1] = id
+  if stage == "coordinate" then
+    self.coordinator = session
+  end
   if ready_callback ~= nil then
     self.schedule(0, function()
       if session:inspect().status ~= "disposed" then
@@ -899,6 +1001,9 @@ function Api:dispose()
     return true
   end
   self.disposed = true
+  if self.review then
+    self.review:dispose()
+  end
   local ids = nvim.deepcopy(self.order)
   for _, id in ipairs(ids) do
     local session = self.sessions[id]
@@ -910,7 +1015,7 @@ function Api:dispose()
 end
 
 ---Create the browser-local demo API. It never starts a process or Provider connection.
----@param options table `{ project_root, schedule?, language? }`.
+---@param options table `{ project_root, schedule?, language?, exercise? }`.
 ---@return table? api
 ---@return string? error_message
 function M.new(options)
@@ -918,7 +1023,7 @@ function M.new(options)
     return nil, "demo options must be a table"
   end
   for key in pairs(options) do
-    if key ~= "project_root" and key ~= "schedule" and key ~= "language" then
+    if key ~= "project_root" and key ~= "schedule" and key ~= "language" and key ~= "exercise" then
       return nil, "unknown demo option '" .. tostring(key) .. "'"
     end
   end
@@ -928,6 +1033,9 @@ function M.new(options)
   if options.schedule ~= nil and type(options.schedule) ~= "function" then
     return nil, "demo schedule must be a function"
   end
+  if options.exercise ~= nil and options.exercise ~= 1 and options.exercise ~= 2 then
+    return nil, "unknown demo exercise"
+  end
   local language = options.language or "en"
   if COPY[language] == nil then
     return nil, "unknown demo language '" .. tostring(language) .. "'"
@@ -935,6 +1043,7 @@ function M.new(options)
   local project_root = nvim.fs.normalize(nvim.fn.fnamemodify(options.project_root, ":p"))
   local api = setmetatable({
     project_root = project_root,
+    exercise = options.exercise or 1,
     language = language,
     copy = COPY[language],
     schedule = options.schedule or function(_, callback)
@@ -962,6 +1071,7 @@ local function watch(chat, session)
   local function publish()
     if nvim.api.nvim_buf_is_valid(buffer) then
       nvim.b[buffer].louiselm_replay = {
+        worker = session.worker,
         stage = session.stage,
         turn = session.state.current_turn,
         notice = session.notice,
@@ -975,11 +1085,112 @@ local function watch(chat, session)
     end
   end)
   publish()
+  return publish
+end
+
+local function start_workers(api, chat, copy)
+  local roles = { "fix", "tests" }
+  for _, role in ipairs(roles) do
+    local name = role == "fix" and "Fix" or "Tests"
+    local worker, err = api:create_session(AGENT, { name = name .. " · Muse Ember 1.1 Free" })
+    if not worker then
+      return false, err
+    end
+    worker.worker = role
+    worker.stage = role
+    api[role] = worker
+    local attached, attach_error = chat:attach(worker, { background = true })
+    if not attached then
+      worker:dispose()
+      return false, attach_error
+    end
+    watch(chat, worker)
+  end
+  for _, role in ipairs(roles) do
+    local turn, err = api[role]:prompt(copy.excerpt .. "\n" .. copy[role], function()
+      after_fix(api)
+    end)
+    if not turn then
+      return false, err
+    end
+  end
+  return true
+end
+
+-- Use the same inspector and keys as ui.coordination.present_assignment.
+-- Its live form requires private launch details and calls the text exact.
+local function review_assignments(api, chat, publish)
+  local coordinator = api.coordinator
+  if
+    not coordinator
+    or coordinator.stage ~= "pending"
+    or coordinator.state.status ~= "ready"
+    or chat:buffer(coordinator.state.id) ~= nvim.api.nvim_get_current_buf()
+  then
+    report_error("No assignments to review. Follow the guide.")
+    return
+  end
+  if api.review then
+    api.review:dispose()
+  end
+  local copy = api.copy
+  local lines = { copy.excerpt, copy.decisions, copy.permissions, "", "Fix", copy.fix, "", "Tests", copy.tests }
+  local prompt = require("louiselm.ui.decision_prompt").new()
+  local opened, err = prompt:inspect(lines, "Review assignments", function()
+    api.review = nil
+  end)
+  if not opened or not prompt.buffer then
+    prompt:dispose()
+    report_error(err or "Could not open the review.")
+    return
+  end
+  api.review = prompt
+  if prompt.window then
+    nvim.wo[prompt.window].linebreak = true
+  end
+  nvim.b[prompt.buffer].louiselm_assignments = true
+  local function decide(approve)
+    if api.review ~= prompt or not prompt:contains_current() then
+      return
+    end
+    local unchanged = nvim.deep_equal(lines, nvim.api.nvim_buf_get_lines(prompt.buffer, 0, -1, false))
+    api.review = nil
+    prompt:dispose()
+    if coordinator.stage ~= "pending" or coordinator.state.status ~= "ready" then
+      return
+    end
+    if not unchanged or M.sample_state(api.project_root) ~= "broken" then
+      coordinator.stage = "stopped"
+      coordinator.notice = "changed"
+    elseif not approve then
+      coordinator.stage = "coordinate"
+      coordinator.notice = "rejected"
+    else
+      coordinator.stage = "waiting"
+      coordinator.notice = nil
+      local started, start_error = start_workers(api, chat, copy)
+      if not started then
+        coordinator.stage = "stopped"
+        report_error(start_error)
+      end
+    end
+    publish()
+  end
+  local options = { buffer = prompt.buffer, silent = true, nowait = true }
+  nvim.keymap.set("n", "A", function()
+    decide(true)
+  end, options)
+  nvim.keymap.set("n", "R", function()
+    decide(false)
+  end, options)
 end
 
 ---@param api table
 ---@param chat louiselm.ui.Chat
-local function register_commands(api, chat)
+local function register_commands(api, chat, publish)
+  nvim.api.nvim_create_user_command("LouiselmReviewAssignments", function()
+    review_assignments(api, chat, publish)
+  end, { desc = "Review the recorded Fix and Tests assignments", force = true })
   nvim.api.nvim_create_user_command("LouiselmDemoLanguage", function(command)
     local _, language_error = api:set_language(command.args)
     report_error(language_error)
@@ -1025,7 +1236,7 @@ local function register_commands(api, chat)
 end
 
 ---Open LouiseLM's real chat UI on a disposable browser-local Session.
----@param options table `{ project_root, language? }`.
+---@param options table `{ project_root, language?, exercise? }`.
 ---@return table? runtime
 ---@return string? error_message
 function M.start(options)
@@ -1045,21 +1256,23 @@ function M.start(options)
     api:dispose()
     return nil, chat_error
   end
+  local name = options.exercise == 2 and "Coordinator" or "Fix calculator"
   local session, session_error =
-    chat:new_session(AGENT, { cwd = api.project_root, name = "Fix calculator · Muse Ember 1.1 Free" })
+    chat:new_session(AGENT, { cwd = api.project_root, name = name .. " · Muse Ember 1.1 Free" })
   if session == nil then
     chat:dispose()
     return nil, session_error
   end
-  local attached, context_error =
-    chat:queue_context({ label = "buffer: " .. calculator_path, text = "Current buffer: " .. calculator_path })
-  if not attached then
-    chat:dispose()
-    api:dispose()
-    return nil, context_error
+  if not api.coordinator then
+    local attached, context_error =
+      chat:queue_context({ label = "buffer: " .. calculator_path, text = "Current buffer: " .. calculator_path })
+    if not attached then
+      chat:dispose()
+      api:dispose()
+      return nil, context_error
+    end
   end
-  watch(chat, session)
-  register_commands(api, chat)
+  register_commands(api, chat, watch(chat, session))
   return { api = api, chat = chat, session = session }
 end
 

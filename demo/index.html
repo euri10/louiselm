@@ -11,7 +11,7 @@
     <main class="demo-shell">
       <section class="demo-guide" aria-labelledby="demo-title">
         <div class="topline">
-          <p id="demo-eyebrow" class="eyebrow">Recorded calculator exercise</p>
+          <p id="demo-eyebrow" class="eyebrow">Recorded calculator exercises</p>
           <div class="language-switch" aria-label="Guide language">
             <button type="button" data-language="en" aria-pressed="true">EN</button>
             <button type="button" data-language="zh-CN" aria-pressed="false">简体中文</button>
@@ -34,7 +34,7 @@
               <span id="profile-core-body">LouiseLM with Neovim’s native numbered selectors.</span>
             </button>
           </div>
-          <p id="profile-note" class="note">Excerpts omit tool details, outer whitespace and three stray backticks after the last prompt. Changing profile restarts the exercise.</p>
+          <p id="profile-note" class="note">Excerpts omit tool details. In exercise 1 we also removed outer whitespace and three stray backticks after the last prompt. Changing profile restarts the demo.</p>
         </section>
         <div class="guide-stage">
           <section id="guide-step" class="guide-step" hidden aria-live="polite" aria-labelledby="step-title">
@@ -61,6 +61,7 @@
           <section id="completion-panel" class="completion-panel" hidden aria-live="polite">
             <h2 id="completion-title">You checked the fix in a second Session</h2>
             <p id="completion-body">The saved file uses left + right. For add(2, 3) that gives 5. The Agent read both files. It ran no tests.</p>
+            <button id="next-exercise" class="action-button -primary" type="button" hidden>Start exercise 2 with a Coordinator</button>
             <a id="completion-install-link" class="action-button -primary" href="/docs/onboarding/">Install LouiseLM locally</a>
             <button id="replay-demo" class="action-button" type="button">Replay from the start</button>
             <button id="replay-other-profile" class="action-button" type="button">Replay in Core</button>

@@ -70,6 +70,7 @@ assert.doesNotMatch(guide, /type anything|non-empty request/i);
 assert.match(html, /id="type-action"/);
 assert.match(html, /id="skip-step"/);
 assert.match(html, /id="reset-demo"/);
+assert.match(html, /id="next-exercise"/);
 assert.match(html, /id="fallback-panel"/);
 assert.match(html, /id="completion-install-link"[^>]+-primary/);
 assert.match(html, /id="fallback-install-link"/);
@@ -90,6 +91,13 @@ for (const label of ['Type this', 'Press', 'What happens', '输入内容', '按�
 assert.match(bootstrap, /LouiselmSessionNew/);
 assert.match(bootstrap, /LouiselmSessionSwitch/);
 assert.match(bootstrap, /LouiselmDemoLanguage/);
+assert.match(bootstrap, /LouiselmReviewAssignments/);
+assert.match(bootstrap, /shortened the assignments and replies/);
+assert.match(bootstrap, /分工与回复均有删节/);
+assert.match(bootstrap, /No test ran in this tab/);
+assert.match(bootstrap, /Coordinator only read both reports and files/);
+assert.match(bootstrap, /Tests ran the existing test once on the saved fix/);
+assert.match(bootstrap, /Coordinator’s wait ended before the reports arrived/);
 assert.match(bootstrap, /project_root = "\/demo-project", language = language/);
 assert.match(bootstrap, /loadScript/);
 assert.match(bootstrap, /vendor-bundle\.js/);
@@ -130,14 +138,14 @@ for (const check of ['credentials', 'persistence', 'client analytics', 'prompt e
 // Exercise the shipped bootstrap while its first runtime script is loading,
 // then fail that request. Neither state has a chat in which visitors can type.
 const nodes = new Map();
-for (const id of ['guide-step', 'type-action', 'skip-step']) {
+for (const id of ['guide-step', 'type-action', 'skip-step', 'next-exercise']) {
 	assert.match(html, new RegExp(`id="${id}"[^>]*\\bhidden\\b`), `${id} must be hidden before JavaScript runs`);
 }
 const node = (id) => {
 	if (!nodes.has(id)) nodes.set(id, {
 		hidden: false, dataset: {}, textContent: '',
 		addEventListener() {}, setAttribute() {}, replaceChildren() {},
-		classList: { add() {} },
+		classList: { add() {}, toggle() {} },
 	});
 	return nodes.get(id);
 };
@@ -153,14 +161,14 @@ const browser = {
 	CustomEvent: class {}, console: { error() {} }, clearTimeout,
 };
 runInNewContext(bootstrap, browser);
-for (const id of ['guide-step', 'type-action', 'skip-step']) {
+for (const id of ['guide-step', 'type-action', 'skip-step', 'next-exercise']) {
 	assert.equal(node(id).hidden, true, `${id} must be hidden before chat is ready`);
 }
 pendingScript.onerror();
 await new Promise(setImmediate);
 assert.equal(browser.__louiselmDemo.phase, 'failed');
 assert.match(node('demo-status').textContent, /Could not start the demo/);
-for (const id of ['guide-step', 'type-action', 'skip-step']) {
+for (const id of ['guide-step', 'type-action', 'skip-step', 'next-exercise']) {
 	assert.equal(node(id).hidden, true, `${id} must remain hidden after startup fails`);
 }
 

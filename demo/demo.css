@@ -265,6 +265,42 @@ a {
   color: #b7d9b8;
 }
 
+/* Keep the four paragraphs of the Coordinator request visible above Neovim. */
+.demo-shell.-request > .demo-guide {
+  grid-template-columns: minmax(20rem, 3fr) minmax(0, 7fr);
+}
+
+.demo-shell.-request .step-details > .input {
+  font: inherit;
+  line-height: 1.25;
+}
+
+.step-details > .input > span {
+  display: block;
+}
+
+.step-details > .input > span + span {
+  margin-top: 0.25rem;
+}
+
+.demo-shell.-request .profile-choice > .options > button > span {
+  display: none;
+}
+
+.demo-shell.-request .guide-stage {
+  display: contents;
+}
+
+.demo-shell.-request .guide-step {
+  grid-column: 2;
+  grid-row: 1 / span 6;
+}
+
+.demo-shell.-request .guide-actions,
+.demo-shell.-request .status-banner {
+  grid-column: 1;
+}
+
 .guide-actions {
   display: flex;
   flex-wrap: wrap;
@@ -317,12 +353,21 @@ a {
   margin-top: 0;
 }
 
+.completion-panel > .action-button {
+  margin-bottom: 0.3rem;
+}
+
 .fallback-panel {
+  overflow-wrap: anywhere;
   margin-top: 1rem;
   padding-top: 1rem;
   border-top: 1px solid #47383c;
   color: #d4c9ca;
   line-height: 1.55;
+}
+
+.fallback-panel li {
+  white-space: pre-line;
 }
 
 .fallback-panel > h2 {
@@ -434,6 +479,34 @@ noscript {
   .step-details {
     margin-top: 0.3rem;
     row-gap: 0.25rem;
+  }
+
+  .demo-shell.-request .step-details > .input {
+    line-height: 1.2;
+  }
+
+  .demo-shell.-request .guide-step > .title,
+  .demo-shell.-request .guide-step > .progress {
+    display: inline;
+    margin-right: 0.75rem;
+  }
+
+  .demo-shell.-request .profile-choice {
+    margin: 0;
+  }
+
+  .demo-shell.-request .demo-guide > .summary {
+    margin-block: 0.15rem;
+    line-height: 1.25;
+  }
+
+  .demo-shell.-request .demo-guide > .title {
+    font-size: 1.25rem;
+  }
+
+  .completion-panel > h2,
+  .completion-panel > p {
+    margin-block: 0 0.5rem;
   }
 
   .status-banner {

@@ -63,12 +63,19 @@ Copy the matrix for each stage. Leave a row pending until all its checks pass.
 | Enhanced | English | pending | |
 | Enhanced | Simplified Chinese | pending | |
 
-The maintainer approved the public excerpts in louiselm-bsca8.2, comment
-11274. The run used OpenCode 2.7.0 and Muse Ember 1.1 Free. English replies
-are unchanged. We omitted tool details, outer prompt whitespace and three
-stray backticks after the last prompt. The Chinese prompts and replies are
-translations. No Agent connects during replay. No calculator code or tests
-ran in the recording.
+Both recordings used OpenCode 2.7.0 and Muse Ember 1.1 Free. The browser
+connects to no Agent. It runs no calculator code, worker or test. The
+Chinese prompts, assignments and replies are translations.
+
+- **Exercise 1** uses the approved excerpts in louiselm-bsca8.2, comment
+  11274. English replies are unchanged. We omitted tool details, outer
+  prompt whitespace and three stray backticks after the last prompt.
+  The Agent read two files. It ran no tests.
+- **Exercise 2** uses louiselm-bsca8.3, comment 11280. Check the evidence
+  in 11282. Both English prompts are complete. We shortened assignments
+  and replies. We left out private details, tool messages and repeated
+  checks. In this recording Tests really ran the existing test once on
+  the saved fix. It passed. The Coordinator only read reports and files.
 
 Start each row in a fresh browser context.
 
@@ -84,15 +91,41 @@ Start each row in a fresh browser context.
    The Agent read both files. It did not run the test.
 4. Run `:LouiselmSessionSwitch`. Choose **Fix calculator**. Check that the
    first conversation is intact. The guide should show the result and the
-   install link. Skip must never count as a completed exercise.
-5. Try accepting early, rejecting twice and cancelling. Check that no extra
+   install link. Choose **Start exercise 2 with a Coordinator**. Check
+   that only the Coordinator Chat is open. The fresh calculator subtracts
+   again. No report or permission should remain from the first exercise.
+5. Read the full four-paragraph prompt. Try changing it. Check for local
+   guidance only. Use **Type it for me**, then press Enter. Run
+   `:LouiselmReviewAssignments`. Both shortened assignments and the keys
+   must be visible. Press `q`. No worker starts. Reopen the review and
+   press `R`. No worker starts. Send the original prompt again.
+6. Reopen the review. Press `A` to approve both assignments once. The
+   Coordinator starts two local replays. Use `:LouiselmSessionSwitch`
+   to open **Fix**. Review the diff. Press `a` to allow this edit. Read
+   the report. Check that only the minus sign changed.
+7. Switch to **Tests**. Review the test command. Press `q`, select
+   **Allow once** and press Enter. Read the recorded result. The test
+   needed separate permission. The test file must still match the sample.
+8. The first wait ended before both reports arrived. Switch back to
+   **Coordinator**. Send the second prompt in that same Chat. Check
+   the recorded review against the saved file and the unchanged assertion.
+   There must still be only three Sessions. Check the install and replay
+   actions. Skip must never count as a completed exercise.
+
+Also check these paths on a fresh copy.
+
+1. Try accepting early, rejecting twice and cancelling. Check that no extra
    answer appears. Change either file during review. A stale proposal must
    never overwrite an edit or certify the result.
-6. Reset, replay and change profile. Each starts with one fresh Session and
+2. In exercise 2, try the second message before both reports arrive.
+   Reject the edit or the command. No missing report may be filled in.
+   No final review may appear. Reset with the assignments open and again
+   during the replay. Pending decisions must disappear.
+3. Reset, replay and change profile. Each starts with one fresh Session and
    the original file. Core uses a numbered selector and never requests
    `vendor-bundle.js`. Enhanced uses Snacks. Check the Session shortcuts
    under `Space l` and confirm `snacks.util.spawn` stays unloaded.
-7. Check 1920×1030, 1440×900 and 1280×720. The guide, controls and last
+4. Check 1920×1030, 1440×900 and 1280×720. The guide, controls and last
    Neovim row stay visible, even with the long prompt or the final answer.
    Only the editor scrolls. The static fallback may scroll normally.
 
@@ -119,12 +152,12 @@ Playwright starts and stops `scripts/serve-demo.mjs` on loopback, serving only
 to an extracted CI artifact directory when testing a downloaded build.
 The tests never use the component's environment URL or the production site.
 
-Each profile and language pair runs the real exercise without Skip.
-A separate layout test uses Skip to measure the seven instructions and
-the preview ending at all three sizes. The real exercise also measures
-the full check prompt and completion. Other cases cover edited input,
-keyboard entry, repeated refusal, cancellation, stale files, privacy,
-reset, profile changes and unsupported browsers.
+Each profile and language pair runs both exercises in order without Skip.
+Separate layout tests use Skip to measure all seven steps of exercise 1,
+all nine steps of exercise 2 and both preview endings at all three sizes.
+The full journey also measures the check prompt and both endings.
+Other cases cover edited input, keyboard entry, refusal, cancellation,
+stale files, privacy, reset, profile changes and unsupported browsers.
 
 Failures exit nonzero and produce JUnit, screenshots and traces under
 `reports/`, kept as GitLab artifacts. Keep the deployed journey matrix
@@ -147,7 +180,7 @@ pending until each row passes on the deployed route.
 - Confirm project reads and writes remain under the Neovim WASM in-memory
   filesystem. The demo must have no host filesystem access.
 - At a mobile width and again without cross-origin isolation, confirm the
-  localized static walkthrough and installation link are usable and that no
+  localized steps for both exercises and the install link are usable and no
   WASM/runtime asset is requested.
 - Confirm `/demo/**` responses carry
   `Cross-Origin-Opener-Policy: same-origin` and

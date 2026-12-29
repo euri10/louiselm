@@ -38,6 +38,7 @@
 		completion: document.getElementById('completion-panel'),
 		completionTitle: document.getElementById('completion-title'),
 		completionBody: document.getElementById('completion-body'),
+		nextExercise: document.getElementById('next-exercise'),
 		replayDemo: document.getElementById('replay-demo'),
 		replayOtherProfile: document.getElementById('replay-other-profile'),
 		fallback: document.getElementById('fallback-panel'),
@@ -47,9 +48,27 @@
 		tutorLink: document.getElementById('tutor-link'),
 	};
 
+	// Complete prompts approved in louiselm-bsca8.3 #11280. Preserve paragraph breaks on submission.
+	const coordinate = `Use the louiselm-sessions skill. Coordinate two LouiseLM Sessions, Fix and Tests. Propose both assignments together for my review before starting either worker. Do not use built-in helpers.
+
+Use OpenCode and explicitly select opencode/muse-ember-1.1-free for both workers. Verify your identity using OPENCODE_SESSION_ID and session.identity(). Use scripts/session-control.
+
+Fix should correct the addition bug in lua/calculator.lua only. Tests should run the existing test on the saved fix using nvim --headless -u NONE -i NONE --cmd 'set runtimepath^=.' -l tests/calculator_spec.lua without editing anything.
+
+Give me the assignment review command. After approval, collect both reports and review the result. Start each worker only once.`;
+	const followup = 'Check calc-fix and calc-tests. Read both final reports and review the result. Do not start new workers.';
+	const coordinateZh = `请使用 louiselm-sessions 技能。协调两个 LouiseLM Session，分别是 Fix 和 Tests。先把两项分工一起交给我审查，再启动任何一个工作 Session。不要使用内置助手。
+
+两个工作 Session 都要使用 OpenCode，并明确选择 opencode/muse-ember-1.1-free。用 OPENCODE_SESSION_ID 和 session.identity() 验证你的身份。使用 scripts/session-control。
+
+Fix 只修复 lua/calculator.lua 中的加法错误。Tests 要在修复保存后，用 nvim --headless -u NONE -i NONE --cmd 'set runtimepath^=.' -l tests/calculator_spec.lua 运行已有的测试，不得编辑任何内容。
+
+请告诉我审查分工的命令。批准后，收集两份报告并审查结果。每个工作 Session 只启动一次。`;
+	const followupZh = '检查 calc-fix 和 calc-tests。阅读两份最终报告并审查结果。不要启动新的工作 Session。';
+
 	const COPY = {
 		en: {
-			eyebrow: 'Recorded calculator exercise',
+			eyebrow: 'Recorded calculator exercises',
 			title: 'LouiseLM Interactive Demo',
 			summary: 'Local replay of OpenCode 2.7.0 with Muse Ember 1.1 Free. No Agent is connected. Neovim and your text stay in this tab.',
 			profileTitle: 'Choose the Neovim experience',
@@ -58,7 +77,15 @@
 			profileCoreTitle: 'Core',
 			profileCoreBody: 'LouiseLM with Neovim’s native numbered selectors.',
 			profileNote:
-				'Excerpts omit tool details, outer whitespace and three stray backticks after the last prompt. Changing profile restarts the exercise.',
+				'Excerpts omit tool details. In exercise 1 we also removed outer whitespace and three stray backticks after the last prompt. Changing profile restarts the demo.',
+			teamNote: 'Full prompts. We shortened the assignments and replies. We left out private details, tool messages and repeated checks. Switching profiles resets the demo.',
+			next: 'Start exercise 2 with a Coordinator',
+			rejected: 'You rejected both assignments. No worker started. Send the request again to try again.',
+			stoppedTitle: 'The recording stops here',
+			stoppedBody: 'The recording needs both permissions and both reports. Start exercise 2 again to follow the recorded choices.',
+			retryTeam: 'Try exercise 2 again',
+			reviewedTitle: 'The Coordinator reviewed both reports',
+			reviewedBody: 'You approved both assignments. You allowed the edit and the test separately. In the recording, Tests ran the existing test once on the saved fix. It passed. The Coordinator only read both reports and files. No test ran in this tab.',
 			replayOther: 'Replay in {profile}',
 			statusLabel: 'Status',
 			install: 'Install LouiseLM locally',
@@ -99,6 +126,15 @@
 				'When Ready, send “Try the calculator fix again.” The review opens directly. Press a to accept the same change.',
 				'Run :LouiselmSessionNew. Send “Read lua/calculator.lua and tests/calculator_spec.lua. Does the saved code satisfy add(2, 3) == 5? Explain briefly. Do not edit files or run commands.”',
 				'The Agent read both files. The saved code gives 5. No tests ran. Run :LouiselmSessionSwitch and choose Fix calculator to return.',
+				'Exercise 2 starts with the broken file again. The Coordinator assigns the work and reviews both reports. This is a recording. No test runs in this tab.',
+				'Send this request.\n' + coordinate,
+				'Run :LouiselmReviewAssignments. Read the shortened assignments.\nFix — Correct the addition bug in lua/calculator.lua only. […] Edit no other file, do not edit tests.\nTests — Do not edit anything. First read lua/calculator.lua and wait/poll (bounded, up to about 2 minutes) until the saved fix is present (M.add returns left + right) […] Do not rerun, retry until passing, or change any file.',
+				'Press A to approve both, R to reject or q to leave them pending. The edit and the test needed separate approval.',
+				'Use :LouiselmSessionSwitch to open Fix. Press a to allow the edit.\nShortened Fix report — […] changed `return left - right` to `return left + right` in `M.add`.',
+				'Switch to Tests. Read the command. Press q and choose Allow once. In the recording Tests ran the test once on the saved fix. It passed.\nShortened Tests report — **Yes, the test passed on the saved fix.**',
+				'The Coordinator’s wait ended before the reports arrived. Return to the same Chat. The user sent one more message.',
+				followup,
+				'The Coordinator only read both reports and files. Shortened reply — Independent review confirms `lua/calculator.lua:4` is `return left + right` and the test assertion is unchanged.',
 			],
 			tutor: 'Open the static Tutor',
 			statuses: {
@@ -163,6 +199,70 @@
 					check: 'The saved code gives 5 for add(2, 3). The Agent ran no tests.',
 				},
 			],
+			teamSteps: [
+				{
+					title: 'Ask the Coordinator',
+					prompt: coordinate,
+					focus: 'On a fresh copy, add(2, 3) gives −1 again. Click “Type it for me”.',
+					keys: 'Press `Enter` to send the full request.',
+					result: 'The Coordinator proposes two assignments and will review both reports.',
+					check: 'Recording only. No worker or test runs in this tab.',
+				},
+				{
+					title: 'Open the assignment review',
+					command: ':LouiselmReviewAssignments',
+					keys: 'Press `Enter` to see both assignments.',
+					result: 'Read what Fix and Tests may do. You decide whether to start them.',
+					check: 'No worker has started.',
+				},
+				{
+					title: 'Review both assignments',
+					focus: 'Read both excerpts in Neovim. Fix may edit one file. Tests must wait for the saved fix.',
+					keys: 'Press `A` to approve both, `R` to reject or `q` to leave them pending.',
+					result: 'A starts both recordings once. The edit and the test need separate approval.',
+					check: 'Neither worker starts until you approve.',
+				},
+				{
+					title: 'Switch to Fix',
+					command: ':LouiselmSessionSwitch', target: 2,
+					result: 'Fix asks to change one line. Tests waits for the saved fix.',
+					check: 'You approved both assignments. You have not approved any tools.',
+				},
+				{
+					title: 'Review the edit from Fix',
+					focus: 'Compare left - right with left + right in the diff.',
+					keys: 'Press `a` to allow this edit. Press `d` to reject it.',
+					result: 'Accepting saves the change in this tab. The Fix report appears.',
+					check: 'This permission covers only the edit.',
+				},
+				{
+					title: 'Read the Fix report and switch to Tests',
+					command: ':LouiselmSessionSwitch', target: 3,
+					result: 'Tests asks for permission to run the existing test once on the saved fix.',
+					check: 'The saved file now uses left + right. The test still needs approval.',
+				},
+				{
+					title: 'Review the test command',
+					focus: 'Read the command in Tests. It names tests/calculator_spec.lua.',
+					keys: 'Press `q` for choices. Press `Down` to select Allow once, then `Enter`.',
+					result: 'You will see the recorded report from Tests. The browser never runs the test.',
+					check: 'This permission is separate from the edit.',
+				},
+				{
+					title: 'Read the Tests report and return to the Coordinator',
+					command: ':LouiselmSessionSwitch', target: 1,
+					result: 'Return to the same Chat. The Coordinator’s wait ended before the reports arrived.',
+					check: 'In the recording, Tests ran the existing test once on the saved fix. It passed.',
+				},
+				{
+					title: 'Ask for the final review',
+					prompt: followup,
+					focus: 'The Coordinator’s wait ended early. The user sent one more message in this Chat.',
+					keys: 'Press `Shift+A` to type. Press `Enter` to send.',
+					result: 'The Coordinator reads both reports and both files. Read the review below.',
+					check: 'Both reports are ready. No new workers will start.',
+				},
+			],
 			backToCheck: {
 				title: 'Return to Check calculator',
 				command: ':LouiselmSessionSwitch',
@@ -181,7 +281,15 @@
 			profileEnhancedBody: '可搜索的 Snacks 选择器与 which-key 按键提示；默认选中。',
 			profileCoreTitle: '核心版',
 			profileCoreBody: 'LouiseLM 配合 Neovim 原生编号选择器。',
-			profileNote: '提示和回复均为中文翻译。已省略工具细节、首尾空白和最后一条提示后的三个多余反引号。切换版本会重新开始练习。',
+			profileNote: '提示和回复均为中文翻译。已省略工具细节。练习一还去掉了首尾空白和最后一条提示后的三个多余反引号。切换版本会重新开始练习。',
+			teamNote: '练习二 · 中文翻译。两条提示均为全文。分工与回复均有删节。省略了私人信息、工具消息和重复的检查。切换版本会重新开始练习。',
+			next: '开始练习二，使用 Coordinator',
+			rejected: '你拒绝了两项分工。两个工作 Session 都没有启动。重新发送请求即可再试。',
+			stoppedTitle: '录制回放到此停止',
+			stoppedBody: '回放需要两次授权和两份报告。重新开始练习二，按录制时的选择操作。',
+			retryTeam: '重试练习二',
+			reviewedTitle: 'Coordinator 已审查两份报告',
+			reviewedBody: '你先批准分工，再分别批准编辑和测试。录制时，Tests 在修复保存后运行了一次已有的测试，测试通过了。Coordinator 只阅读了两份报告和两个文件。此标签页没有运行测试。',
 			replayOther: '使用{profile}重新导览',
 			statusLabel: '状态',
 			install: '在本机安装 LouiseLM',
@@ -221,6 +329,15 @@
 				'状态变为 Ready 后，发送“请再次尝试修复计算器。” 审查窗口直接打开。按 a 接受相同的修改。',
 				'运行 :LouiselmSessionNew。发送“阅读 lua/calculator.lua 和 tests/calculator_spec.lua。已保存的代码满足 add(2, 3) == 5 吗？请简要说明。不要编辑文件或运行命令。”',
 				'Agent 阅读了两个文件。保存的代码会得到 5。没有运行测试。运行 :LouiselmSessionSwitch 并选择 Fix calculator，回到第一个 Session。',
+				'练习二从有错误的文件重新开始。Coordinator 负责分工和审查报告。这是录制回放，浏览器不会运行测试。',
+				'发送下面的请求（全文翻译）。\n' + coordinateZh,
+				'运行 :LouiselmReviewAssignments。阅读分工节选译文。\nFix — 只修复 lua/calculator.lua 中的加法错误。[…] 不要编辑其他文件，也不要编辑测试。\nTests — 不要编辑任何内容。先阅读 lua/calculator.lua，等待并轮询（最多约 2 分钟），直到修复已保存（M.add 返回 left + right）[…] 不要重复运行，不要重试到通过为止，也不要更改任何文件。',
+				'按 A 批准两项分工，按 R 拒绝，按 q 暂不决定。编辑和测试需要分别批准。',
+				'用 :LouiselmSessionSwitch 切换到 Fix。按 a 允许编辑。\nFix 报告节选译文 — […] 在 `M.add` 中将 `return left - right` 改为 `return left + right`。',
+				'切换到 Tests。阅读命令，按 q 后选择 Allow once。录制时，Tests 在修复保存后运行了一次测试，测试通过了。\nTests 报告节选译文 — **是的，测试在已保存的修复上通过了。**',
+				'两份报告送达前，Coordinator 的等待就结束了。回到同一个聊天窗口。用户又发送了一条消息。',
+				followupZh,
+				'Coordinator 只阅读了两份报告和两个文件。回复节选译文 — 独立审查确认 `lua/calculator.lua:4` 是 `return left + right`，测试断言没有变化。',
 			],
 			tutor: '打开静态 Tutor',
 			statuses: {
@@ -285,6 +402,70 @@
 					check: '保存的代码中 add(2, 3) 的结果为 5。Agent 没有运行测试。',
 				},
 			],
+			teamSteps: [
+				{
+					title: '请求 Coordinator 分工',
+					prompt: coordinateZh,
+					focus: '在全新副本中，add(2, 3) 的结果又是 −1。点击“帮我输入”。',
+					keys: '按 `Enter` 发送完整请求。',
+					result: 'Coordinator 会提出两项分工，并负责审查两份报告。',
+					check: '这是录制回放。此标签页不会启动工作 Session 或运行测试。',
+				},
+				{
+					title: '打开分工审查窗口',
+					command: ':LouiselmReviewAssignments',
+					keys: '按 `Enter` 查看两项分工。',
+					result: '阅读 Fix 和 Tests 可以做什么。由你决定是否启动。',
+					check: '两个工作 Session 都还没有启动。',
+				},
+				{
+					title: '审查两项分工',
+					focus: '阅读两段节选。Fix 只能编辑一个文件。Tests 要等修复保存。',
+					keys: '按 `A` 批准两项分工，按 `R` 拒绝，按 `q` 暂不决定。',
+					result: 'A 会启动两段回放，各一次。编辑和测试还要分别批准。',
+					check: '批准前两个工作 Session 都不会启动。',
+				},
+				{
+					title: '切换到 Fix',
+					command: ':LouiselmSessionSwitch', target: 2,
+					result: 'Fix 请求修改一行代码。Tests 等待修复保存。',
+					check: '你已批准分工。工具使用还未获批。',
+				},
+				{
+					title: '审查 Fix 的修改',
+					focus: '在差异窗口中对比 left - right 和 left + right。',
+					keys: '按 `a` 允许这次修改。按 `d` 拒绝。',
+					result: '接受后，修改会保存在此标签页。随后会显示 Fix 的报告。',
+					check: '本次授权只允许编辑。',
+				},
+				{
+					title: '阅读 Fix 的报告并切换到 Tests',
+					command: ':LouiselmSessionSwitch', target: 3,
+					result: 'Tests 请求在修复保存后运行一次已有的测试。',
+					check: '文件已保存，使用 left + right。测试还需要批准。',
+				},
+				{
+					title: '审查测试命令',
+					focus: '阅读 Tests 中的命令。它指定了 tests/calculator_spec.lua。',
+					keys: '按 `q` 查看选项。按 `下方向键` 选择 Allow once，再按 `Enter`。',
+					result: '你将看到 Tests 的录制报告。浏览器不会运行测试。',
+					check: '这次授权与编辑授权相互独立。',
+				},
+				{
+					title: '阅读 Tests 的报告并回到 Coordinator',
+					command: ':LouiselmSessionSwitch', target: 1,
+					result: '回到同一个聊天窗口。两份报告送达前，Coordinator 的等待就结束了。',
+					check: '录制时，Tests 在修复保存后运行了一次已有的测试，测试通过了。',
+				},
+				{
+					title: '请求最终审查',
+					prompt: followupZh,
+					focus: 'Coordinator 的等待提前结束了。用户在同一个聊天窗口又发送了一条消息。',
+					keys: '按 `Shift+A` 输入。按 `Enter` 发送。',
+					result: 'Coordinator 阅读两份报告和两个文件。请阅读下方的审查结果。',
+					check: '两份报告都已收到。不会启动新的工作 Session。',
+				},
+			],
 			backToCheck: {
 				title: '返回 Check calculator',
 				command: ':LouiselmSessionSwitch',
@@ -302,6 +483,7 @@
 		version: null,
 		language: 'en',
 		profile: 'enhanced',
+		exercise: new URLSearchParams(location.search).get('exercise') === '2' ? 2 : 1,
 		step: 0,
 		skipped: false,
 		backToCheck: false,
@@ -320,6 +502,21 @@
 
 	function text() {
 		return COPY[state.language];
+	}
+
+	function steps() {
+		return state.exercise === 2 ? text().teamSteps : text().steps;
+	}
+
+	function switchKeys(target) {
+		const english = state.language === 'en';
+		const name = ['Coordinator', 'Fix', 'Tests'][target - 1];
+		const start = state.position || (target === 1 ? 3 : target - 1);
+		const direction = target < start ? (english ? 'Up' : '上方向键') : (english ? 'Down' : '下方向键');
+		const keys = state.profile === 'core' ? [target] : Array(Math.abs(target - start)).fill(direction);
+		const choice = keys.map(key => '`' + key + '`').join(' ');
+		return english ? `Press \`Enter\`, then ${choice} for ${name} and \`Enter\`.`
+			: `按 \`Enter\`，再按 ${choice} 选择 ${name}，按 \`Enter\` 确认。`;
 	}
 
 	function statusText() {
@@ -346,7 +543,7 @@
 		elements.profileEnhancedBody.textContent = value.profileEnhancedBody;
 		elements.profileCoreTitle.textContent = value.profileCoreTitle;
 		elements.profileCoreBody.textContent = value.profileCoreBody;
-		elements.profileNote.textContent = value.profileNote;
+		elements.profileNote.textContent = state.exercise === 2 ? value.teamNote : value.profileNote;
 		elements.statusLabel.textContent = value.statusLabel;
 		elements.completionInstallLink.textContent = value.install;
 		elements.fallbackInstallLink.textContent = value.install;
@@ -374,6 +571,8 @@
 	}
 
 	function renderStep() {
+		elements.nextExercise.hidden = true;
+		elements.shell.classList.toggle('-request', state.exercise === 2 && state.step === 0 && !state.stop && state.phase === 'ready');
 		if (state.phase !== 'ready') {
 			elements.step.hidden = true;
 			elements.completion.hidden = true;
@@ -382,9 +581,12 @@
 			return;
 		}
 		const copy = text();
-		if (state.stop || state.step >= copy.steps.length) {
-			const end = state.stop || (state.skipped ? 'skipped' : 'completion');
-			elements.completion.classList.toggle('-complete', end === 'completion');
+		const guide = steps();
+		if (state.stop || state.step >= guide.length) {
+			const end = state.stop || (state.skipped ? 'skipped' : state.exercise === 2 ? 'reviewed' : 'completion');
+			elements.completion.classList.toggle('-complete', end === 'completion' || end === 'reviewed');
+			elements.nextExercise.hidden = end !== 'completion' && end !== 'stopped';
+			elements.nextExercise.textContent = end === 'stopped' ? copy.retryTeam : copy.next;
 			elements.completionTitle.textContent = copy[end + 'Title'];
 			elements.completionBody.textContent = copy[end + 'Body'];
 			elements.step.hidden = true;
@@ -393,21 +595,22 @@
 			elements.skipStep.hidden = true;
 			return;
 		}
-		const step = state.backToCheck ? copy.backToCheck : copy.steps[state.step];
+		const step = state.backToCheck ? copy.backToCheck : guide[state.step];
 		const input = step.command || step.prompt;
 		elements.step.hidden = false;
 		elements.completion.hidden = true;
 		elements.stepProgress.textContent = state.language === 'en'
-			? `Step ${state.step + 1} of ${copy.steps.length}`
-			: `步骤 ${state.step + 1} / ${copy.steps.length}`;
+			? `Exercise ${state.exercise} · Step ${state.step + 1} of ${guide.length}`
+			: `练习 ${state.exercise} · 步骤 ${state.step + 1} / ${guide.length}`;
 		elements.stepTitle.textContent = step.title;
 		elements.stepFocusLabel.textContent = text().focus;
 		elements.stepFocus.textContent = step.focus || text().commandFocus;
 		elements.stepInputLabel.hidden = elements.stepInput.hidden = !input;
 		elements.stepInputLabel.textContent = step.command ? text().command : text().prompt;
-		elements.stepInput.textContent = input || '';
+		elements.stepInput.replaceChildren(...(input || '').split(/(?<=\n\n)/).map(paragraph =>
+			Object.assign(document.createElement('span'), { textContent: paragraph })));
 		elements.stepKeysLabel.textContent = text().keys;
-		const keys = step.keys || step[state.profile];
+		const keys = step.target ? switchKeys(step.target) : step.keys || step[state.profile];
 		elements.stepKeys.replaceChildren(...keys.split('`').map((part, index) =>
 			index % 2 ? Object.assign(document.createElement('kbd'), { textContent: part }) : part));
 		elements.stepResultLabel.textContent = text().result;
@@ -549,10 +752,10 @@ return true`,
 
 	async function initializeLouiseLM() {
 		return requestLua(
-			`local root, profile, language = ...
+			`local root, profile, language, exercise = ...
 vim.opt.runtimepath:prepend(root)
 vim.api.nvim_set_current_dir("/demo-project")
-local runtime, runtime_error = require("louiselm.dev.demo").start({ project_root = "/demo-project", language = language })
+local runtime, runtime_error = require("louiselm.dev.demo").start({ project_root = "/demo-project", language = language, exercise = exercise })
 if not runtime then error(runtime_error or "LouiseLM demo failed") end
 if profile == "enhanced" then
   local vendor_root = "/home/user/.local/share/nvim/site/pack/louiselm/opt"
@@ -593,16 +796,17 @@ return {
   empty_prompt = vim.api.nvim_buf_get_lines(0, -2, -1, false)[1],
   profile = profile,
 }`,
-			[root, state.profile, state.language],
+			[root, state.profile, state.language, state.exercise],
 		);
 	}
 
 	// The review buffer is unnamed. Pair it with the pending permission on
 	// the original Session. No draft or transcript text crosses this boundary.
 	function inspectNvim() {
-		return requestLua(`local initial = ...
+		return requestLua(`local initial, exercise = ...
 local view = {
   current = vim.api.nvim_buf_get_name(0),
+  assignments = vim.b.louiselm_assignments == true,
   sample = require("louiselm.dev.demo").sample_state("/demo-project"),
   review = vim.bo.filetype == "diff"
     and vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] == "louiselm diff: /demo-project/lua/calculator.lua",
@@ -613,7 +817,12 @@ for _, buffer in ipairs(vim.api.nvim_list_bufs()) do
     if replay and replay.status ~= "disposed" then
       local name = vim.api.nvim_buf_get_name(buffer)
       if name == initial then
-        view.fix = replay
+        view[exercise == 2 and "coordinator" or "fix"] = replay
+        if view.current == name then view.position = 1 end
+      elseif replay.worker then
+        view[replay.worker] = replay
+        if replay.worker == "tests" then view.testsVisible = vim.fn.bufwinid(buffer) ~= -1 end
+        if view.current == name then view.position = replay.worker == "fix" and 2 or 3 end
       elseif replay.stage == "check" or replay.stage == "checked" then
         view.check = replay
         view.checkBuffer = name
@@ -621,10 +830,34 @@ for _, buffer in ipairs(vim.api.nvim_list_bufs()) do
     end
   end
 end
-return view`, [state.initialBuffer]);
+return view`, [state.initialBuffer, state.exercise]);
+	}
+
+	function observeTeam(view) {
+		const { coordinator, fix, tests, sample, position } = view;
+		if (!coordinator || !sample || coordinator.notice === 'changed') return { stop: 'changed' };
+		const { stage, notice, turn } = coordinator;
+		if (stage === 'coordinate' || stage === 'pending') {
+			if (sample !== 'broken') return { stop: 'changed' };
+			if (stage === 'coordinate') return { step: 0, notice, turn };
+			return { step: view.assignments ? 2 : 1, notice: notice && 'followCommand', turn };
+		}
+		if (!fix || !tests || fix.stage === 'stopped' || tests.stage === 'stopped') return { stop: 'stopped' };
+		if (sample !== (fix.stage === 'reported' ? 'fixed' : 'broken')) return { stop: 'changed' };
+		if (stage === 'reviewed') return { step: 9 };
+		if (view.review && fix.status === 'waiting_permission') return { step: 4 };
+		// A picker over Fix is still a switch. Wait for Tests to own the visible Chat.
+		if (!position) return view.testsVisible && tests.status === 'waiting_permission' ? { step: 6 } : null;
+		const active = [coordinator, fix, tests][position - 1];
+		const switching = { position, notice: active.notice && 'followCommand', turn: active.turn };
+		if (fix.stage !== 'reported') return { step: 3, ...switching };
+		if (tests.stage !== 'reported') return { step: 5, ...switching };
+		if (position !== 1) return { step: 7, ...switching };
+		return { step: 8, notice, turn };
 	}
 
 	function observe(view) {
+		if (state.exercise === 2) return observeTeam(view);
 		const { fix, check, current, sample } = view;
 		if (!fix || !sample || (state.checkBuffer && state.checkBuffer !== view.checkBuffer)) return { stop: 'changed' };
 		if (fix.stage === 'early') return { stop: sample === 'fixed' ? 'early' : 'changed' };
@@ -652,8 +885,8 @@ return view`, [state.initialBuffer]);
 			if (state.phase !== 'ready' || state.skipped) return;
 			const next = observe(view);
 			if (next && (next.stop || next.step !== state.step || !!next.backToCheck !== state.backToCheck ||
-				next.notice !== state.notice || next.turn !== state.turn)) {
-				Object.assign(state, { notice: undefined, turn: undefined, backToCheck: false }, next);
+				next.notice !== state.notice || next.turn !== state.turn || next.position !== state.position)) {
+				Object.assign(state, { notice: undefined, turn: undefined, backToCheck: false, position: undefined }, next);
 				renderStep();
 				document.dispatchEvent(new CustomEvent('louiselm-demo-state', { detail: { ...state } }));
 			}
@@ -668,7 +901,7 @@ return view`, [state.initialBuffer]);
 	let typing = false;
 	async function typeAction() {
 		const step = state.step;
-		const current = state.backToCheck ? text().backToCheck : text().steps[step];
+		const current = state.backToCheck ? text().backToCheck : steps()[step];
 		const command = current?.command;
 		const value = command || current?.prompt;
 		if (!value || state.phase !== 'ready' || elements.typeAction.hidden || typing) return;
@@ -693,8 +926,9 @@ local namespace = vim.api.nvim_get_namespaces()["louiselm.chat.prompt"]
 if not namespace or #vim.api.nvim_buf_get_extmarks(0, namespace, {row, 0}, {row, 0}, {}) == 0 then
   return "keptDraft"
 end
-vim.api.nvim_buf_set_text(0, row, #line, row, #line, {value})
-vim.api.nvim_win_set_cursor(0, {row + 1, #line + #value})
+local lines = vim.split(value, "\\n", { plain = true })
+vim.api.nvim_buf_set_text(0, row, #line, row, #line, lines)
+vim.api.nvim_win_set_cursor(0, {row + #lines, #lines[#lines] + (#lines == 1 and #line or 0)})
 if mode == "n" then vim.cmd("startinsert!") end
 return "readyToSend"`,
 				[!!command, value, step === 5 ? state.checkBuffer : state.initialBuffer, emptyPrompt],
@@ -709,12 +943,14 @@ return "readyToSend"`,
 		}
 	}
 
-	function restartWithProfile(profile) {
+	function restartWithProfile(profile, exercise = 1) {
 		if (profile !== 'core' && profile !== 'enhanced') return;
 		const url = new URL(location.href);
 		url.searchParams.set('profile', profile);
 		url.searchParams.set('language', state.language);
-		location.assign(url);
+		if (exercise === 2) url.searchParams.set('exercise', '2');
+		else url.searchParams.delete('exercise');
+		location.replace(url);
 	}
 
 	async function boot() {
@@ -761,10 +997,12 @@ return "readyToSend"`,
 		clearTimeout(checkTimer);
 		state.skipped = true;
 		state.backToCheck = false;
+		state.position = undefined;
 		state.step += 1;
 		renderStep();
 	});
 	elements.resetDemo.addEventListener('click', () => restartWithProfile(state.profile));
+	elements.nextExercise.addEventListener('click', () => restartWithProfile(state.profile, 2));
 	elements.replayDemo.addEventListener('click', () => restartWithProfile(state.profile));
 	elements.replayOtherProfile.addEventListener('click', () => {
 		restartWithProfile(state.profile === 'enhanced' ? 'core' : 'enhanced');

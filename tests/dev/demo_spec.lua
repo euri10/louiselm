@@ -45,7 +45,7 @@ end
 
 T["demo API"] = MiniTest.new_set()
 
-local function start_demo(schedule)
+local function start_demo(schedule, exercise)
   local root = fixture()
   local cwd = nvim.fn.getcwd()
   local commands = nvim.api.nvim_get_commands({ builtin = false })
@@ -70,8 +70,204 @@ local function start_demo(schedule)
     end
     nvim.fn.delete(root, "rf")
   end)
-  runtime = assert(Demo.start({ project_root = root, schedule = schedule }))
+  runtime = assert(Demo.start({ project_root = root, schedule = schedule, exercise = exercise }))
   return runtime
+end
+
+-- Full prompts and shortened excerpts approved in louiselm-bsca8.3 #11280.
+local coordinate =
+  [[Use the louiselm-sessions skill. Coordinate two LouiseLM Sessions, Fix and Tests. Propose both assignments together for my review before starting either worker. Do not use built-in helpers.
+
+Use OpenCode and explicitly select opencode/muse-ember-1.1-free for both workers. Verify your identity using OPENCODE_SESSION_ID and session.identity(). Use scripts/session-control.
+
+Fix should correct the addition bug in lua/calculator.lua only. Tests should run the existing test on the saved fix using nvim --headless -u NONE -i NONE --cmd 'set runtimepath^=.' -l tests/calculator_spec.lua without editing anything.
+
+Give me the assignment review command. After approval, collect both reports and review the result. Start each worker only once.]]
+local followup =
+  "Check calc-fix and calc-tests. Read both final reports and review the result. Do not start new workers."
+
+local function press(key)
+  nvim.api.nvim_feedkeys(key, "mx!", false)
+end
+
+local function team()
+  local queued, schedule = scheduler()
+  local runtime = start_demo(schedule, 2)
+  local coordinator = runtime.session
+  local function send(text)
+    assert(runtime.chat:submit(text))
+    wait_until(queued, function()
+      local queue = coordinator:queue_inspect()
+      return coordinator:inspect().status == "ready" and not queue.active and not queue.pending
+    end)
+  end
+  local function read(session)
+    local buf = assert(runtime.chat:buffer(session:inspect().id))
+    return table.concat(nvim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+  end
+  return runtime, queued, send, read
+end
+
+T["demo API"]["only the full recorded request and A can start both assignments"] = function()
+  local runtime, queued, send, read = team()
+  local api, coordinator = runtime.api, runtime.session
+  MiniTest.expect.equality(api:list_sessions(), { "demo-1" })
+  MiniTest.expect.equality(Demo.sample_state(api.project_root), "broken")
+  send(coordinate .. " extra")
+  MiniTest.expect.equality(coordinator.notice, "mismatch")
+  assert(not read(coordinator):find("Independent review", 1, true))
+  for _, key in ipairs({ "q", "R", "A" }) do
+    if key ~= "R" then
+      send(coordinate)
+    end
+    nvim.cmd.LouiselmReviewAssignments()
+    local review = table.concat(nvim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+    for _, text in ipairs({
+      "[A]",
+      "[R]",
+      "[q]",
+      "Correct the addition bug in lua/calculator.lua only. […] Edit no other file, do not edit tests.",
+      "Do not edit anything. First read lua/calculator.lua and wait/poll (bounded, up to about 2 minutes) until the saved fix is present (M.add returns left + right) […] Do not rerun, retry until passing, or change any file.",
+    }) do
+      assert(review:find(text, 1, true), text)
+    end
+    MiniTest.expect.equality(#api:list_sessions(), 1)
+    press(key)
+    drain(queued)
+    MiniTest.expect.equality(#api:list_sessions(), key == "A" and 3 or 1)
+  end
+  send(coordinate)
+  send(followup)
+  MiniTest.expect.equality(#api:list_sessions(), 3)
+  assert(not read(coordinator):find("Independent review", 1, true))
+  MiniTest.expect.equality(Demo.sample_state(api.project_root), "broken")
+end
+
+for _, change in ipairs({ "assignment", "calculator" }) do
+  T["demo API"]["A cannot start either worker after a changed " .. change] = function()
+    local runtime, queued, send = team()
+    send(coordinate)
+    nvim.cmd.LouiselmReviewAssignments()
+    if change == "assignment" then
+      nvim.bo.modifiable = true
+      nvim.api.nvim_buf_set_lines(0, -2, -1, false, { "different instruction" })
+    else
+      nvim.fn.writefile({ "-- another calculator" }, runtime.session.calculator_path)
+    end
+    press("A")
+    drain(queued)
+    MiniTest.expect.equality(runtime.api:list_sessions(), { "demo-1" })
+    MiniTest.expect.equality(runtime.session.notice, "changed")
+  end
+end
+
+local function approved()
+  local runtime, queued, send, read = team()
+  send(coordinate)
+  nvim.cmd.LouiselmReviewAssignments()
+  press("A")
+  drain(queued)
+  local api = runtime.api
+  MiniTest.expect.equality(api:list_sessions(), { "demo-1", "demo-2", "demo-3" })
+  local fix, tests = api:get_session("demo-2"), api:get_session("demo-3")
+  MiniTest.expect.equality({ fix:inspect().status, tests:inspect().status }, { "waiting_permission", "prompting" })
+  return runtime, queued, send, read, fix, tests
+end
+
+local function decide(session, option)
+  local event = assert(session.permission_event)
+  assert(event.respond({ outcome = { outcome = "selected", optionId = option } }))
+  local ok, err = event.respond({ outcome = { outcome = "selected", optionId = option } })
+  MiniTest.expect.equality({ ok, err }, { false, "permission request was already answered" })
+end
+
+T["demo API"]["two separate permissions, saved fix, both reports, then the same Chat"] = function()
+  local runtime, queued, send, read, fix, tests = approved()
+  local coordinator = runtime.session
+  local root = runtime.api.project_root
+  local spec = nvim.fn.readfile(root .. "/tests/calculator_spec.lua", "b")
+  MiniTest.expect.equality(tests.permission_event, nil)
+  MiniTest.expect.equality(fix.permission_event.data.operation.kind, "file_edit")
+  decide(fix, "allow-once")
+  MiniTest.expect.equality(Demo.sample_state(root), "broken")
+  drain(queued)
+  MiniTest.expect.equality(Demo.sample_state(root), "fixed")
+  MiniTest.expect.equality(tests.permission_event.data.operation, {
+    kind = "command",
+    command = { "nvim --headless -u NONE -i NONE --cmd 'set runtimepath^=.' -l tests/calculator_spec.lua" },
+  })
+  send(followup)
+  assert(not read(coordinator):find("Independent review", 1, true))
+  assert(read(fix):find("[…] changed `return left - right` to `return left + right` in `M.add`.", 1, true))
+  assert(not read(tests):find("test passed", 1, true))
+  decide(tests, "allow-once")
+  drain(queued)
+  send(followup .. "?")
+  assert(read(tests):find("**Yes, the test passed on the saved fix.**", 1, true))
+  assert(not read(coordinator):find("Independent review", 1, true))
+  send(followup)
+  wait_until(queued, function()
+    return read(coordinator):find(
+      "Independent review confirms `lua/calculator.lua:4` is `return left + right` and the test assertion is unchanged.",
+      1,
+      true
+    ) ~= nil
+  end)
+  send(followup)
+  MiniTest.expect.equality(select(2, read(coordinator):gsub("Independent review", "")), 1)
+  MiniTest.expect.equality({ fix:inspect().current_turn, tests:inspect().current_turn }, { 1, 1 })
+  MiniTest.expect.equality(nvim.fn.readfile(root .. "/tests/calculator_spec.lua", "b"), spec)
+end
+
+T["demo API"]["saved files must still match when the Coordinator reviews both reports"] = function()
+  local runtime, queued, _, read, fix, tests = approved()
+  decide(fix, "allow-once")
+  drain(queued)
+  decide(tests, "allow-once")
+  drain(queued)
+  nvim.fn.writefile({ "-- no longer the same assertion" }, runtime.api.project_root .. "/tests/calculator_spec.lua")
+  assert(runtime.chat:submit(followup))
+  wait_until(queued, function()
+    return runtime.session:queue_inspect().paused
+  end)
+  assert(read(tests):find("test passed", 1, true))
+  MiniTest.expect.equality(runtime.session.notice, "changed")
+  assert(not read(runtime.session):find("Independent review", 1, true))
+end
+
+for _, failure in ipairs({ "reject Fix", "reject Tests", "cancel", "missing Fix", "changed assertion", "reset" }) do
+  T["demo API"]["no false test pass or review after " .. failure] = function()
+    local runtime, queued, send, read, fix, tests = approved()
+    local reports = 0
+    tests:on(function(event)
+      if event.type == "chunk" then
+        reports = reports + 1
+      end
+    end)
+    decide(fix, failure == "reject Fix" and "reject-once" or "allow-once")
+    drain(queued)
+    if failure == "reject Fix" then
+      MiniTest.expect.equality(Demo.sample_state(runtime.api.project_root), "broken")
+      MiniTest.expect.equality(tests.permission_event, nil)
+    elseif failure == "cancel" then
+      assert(tests:cancel())
+    else
+      decide(tests, failure == "reject Tests" and "reject-once" or "allow-once")
+      if failure == "missing Fix" then
+        fix:dispose()
+      elseif failure == "changed assertion" then
+        nvim.fn.writefile({ "-- stale" }, runtime.api.project_root .. "/tests/calculator_spec.lua")
+      elseif failure == "reset" then
+        runtime.api:dispose()
+      end
+    end
+    drain(queued)
+    if failure ~= "reset" then
+      send(followup)
+      assert(not read(runtime.session):find("Independent review", 1, true))
+    end
+    MiniTest.expect.equality(reports, 0)
+  end
 end
 
 T["demo API"]["only the exact recorded prompt can open the first review"] = function()
