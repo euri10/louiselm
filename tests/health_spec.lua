@@ -228,6 +228,23 @@ T["check"]["warns instead of failing when the installed agent trails the latest 
   Health.reset()
 end
 
+T["check"]["reports an unknown version comparison without an upgrade warning"] = function()
+  MiniTest.finally(Health.reset)
+  assert(Louiselm.setup({
+    agents = {
+      example = { provider = "test-service", command = "agent", latest = { command = "latest" } },
+    },
+  }))
+  with_health_stubs(function(calls)
+    Health.check()
+    MiniTest.expect.equality(calls.warn, {})
+    MiniTest.expect.equality(nvim.tbl_contains(calls.ok, "agent — agent 1.2.3 (cannot compare versions)"), true)
+  end, function(command, _, callback)
+    callback({ code = 0, signal = 0, stdout = command[1] == "latest" and "nightly" or "agent 1.2.3" })
+    return {}
+  end)
+end
+
 T["check"]["reports discovered skills alongside invalid siblings"] = function()
   local root = nvim.fn.tempname()
   local source_dir = nvim.fs.joinpath(root, "source")

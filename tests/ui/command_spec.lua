@@ -2148,6 +2148,7 @@ T["command"]["separates failed probes from upgrades and excludes unchecked and c
   local missing_latest = agent(current, current)
   missing_latest.latest = { command = nvim.fn.tempname(), args = {} }
   local agents = {
+    ahead = agent("echo 2.0.1", "echo 1.9.9"),
     alpha = agent("echo 1.0.0", current, "first"),
     beta = agent("echo 1.1.0", current, "second"),
     current = agent(current, current),
@@ -2158,6 +2159,8 @@ T["command"]["separates failed probes from upgrades and excludes unchecked and c
     missing_latest = missing_latest,
     missing_version = missing_version,
     partial = agent("echo private-output; " .. failure, current),
+    unknown = agent("echo nightly", current),
+    unreadable = agent(current, "echo private-output"),
     upstream = agent(current, failure),
   }
 
@@ -2193,6 +2196,8 @@ T["command"]["separates failed probes from upgrades and excludes unchecked and c
       "louiselm: could not check missing_latest: latest-version executable not found on PATH",
       "louiselm: could not check missing_version: version executable not found on PATH",
       "louiselm: could not check partial: version command failed (exit 137)",
+      "louiselm: cannot compare versions for unknown",
+      "louiselm: cannot compare versions for unreadable",
       "louiselm: could not check upstream: latest-version command failed",
       "Upgrade all: 'update' 'first' && 'update' 'second'",
     }, "\n")

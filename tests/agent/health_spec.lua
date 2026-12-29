@@ -190,6 +190,42 @@ end
 
 T["check"]["latest version"] = MiniTest.new_set()
 
+T["check"]["latest version"]["orders successful versions and never starts the upgrade command"] = function()
+  local function check(installed, latest, exit)
+    local report
+    with_deferred_stubs(function()
+      return 1
+    end, function(calls)
+      assert(Health.check({
+        provider = "test-service",
+        command = "example",
+        args = {},
+        latest = { command = "upstream", args = {} },
+        upgrade = { "never-run" },
+      }, function(result)
+        report = result
+      end))
+      calls[1].on_exit({ code = exit or 0, stdout = installed })
+      calls[2].on_exit({ code = 0, stdout = latest })
+      MiniTest.expect.equality(#calls, 2)
+      MiniTest.expect.equality(calls[1].command, { "example", "--version" })
+      MiniTest.expect.equality(calls[2].command, { "upstream" })
+    end)
+    return assert(report).outdated
+  end
+
+  MiniTest.expect.equality(check("2.0.1", "1.9.9"), false)
+  MiniTest.expect.equality(check("Agent v1.10.0.", "1.9.9"), false)
+  MiniTest.expect.equality(check("1.9.9", "1.10.0"), true)
+  MiniTest.expect.equality(check("1.2.3+local", "1.2.3+other"), false)
+  MiniTest.expect.equality(check("1.2.3", "1.2.3-rc.1"), false)
+  MiniTest.expect.equality(check("1.2.3-rc.1", "1.2.3"), true)
+  MiniTest.expect.equality(check("nightly", "2.0.0"), nil)
+  MiniTest.expect.equality(check("1.0.0", string.rep("9", 500) .. ".0.0"), nil)
+  MiniTest.expect.equality(check("1.0.0", "build2.0.0"), nil)
+  MiniTest.expect.equality(check("1.0.0", "2.0.0", 1), nil)
+end
+
 T["check"]["latest version"]["combines both independent completions into one outdated report"] = function()
   local report
 

@@ -1632,7 +1632,7 @@ table<string, louiselm.agent.Definition>
 - `latest_error: string?` -- Why the latest-version check did not resolve a version.
 - `latest_version: string?` -- First line returned by the configured latest-version check.
 - `ok: boolean` -- Whether the executable responded with a version.
-- `outdated: boolean?` -- True when both the installed and latest versions resolved and differ.
+- `outdated: boolean?` -- True if upstream is newer, false if equal or older, nil if the versions could not be compared.
 - `version: string?` -- First line returned by `--version`.
 
 ### louiselm.agent.ProcessResult

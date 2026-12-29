@@ -64,10 +64,10 @@ Setup ~                                                     *louiselm.setup()*
   or |:LouiselmSessionSwitch|.
 
   Opening |:LouiselmChat| or creating a Session with |:LouiselmSessionNew|
-  refreshes Agent version checks asynchronously. Agents with a configured
-  latest check warn when their installed version differs, including major
-  releases, and show their configured upgrade guidance. Upgrade commands are
-  never executed automatically.
+  refreshes Agent version checks asynchronously. With latest configured,
+  LouiseLM shows upgrade instructions only for a newer version, including a
+  new major release. If it cannot compare the versions, it says so. LouiseLM
+  never runs upgrade commands.
 
 ==============================================================================
 Usage history                                                 *louiselm-usage*

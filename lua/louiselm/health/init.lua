@@ -48,6 +48,8 @@ local function describe_agent_result(result)
   end
   if result.outdated then
     message = message .. " (latest " .. (result.latest_version or "unknown") .. " available)"
+  elseif result.latest_version ~= nil and result.outdated == nil then
+    message = message .. " (cannot compare versions)"
   end
   return message, true, result.outdated == true
 end

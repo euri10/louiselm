@@ -157,9 +157,13 @@ To remove it, put the Agent command back and delete that folder.
 
 ## Keep your Agents up to date
 
-LouiseLM can tell you when an Agent is old. It never updates one by itself.
-Add `latest` to ask for the newest version, and `upgrade` to show the command
-you want to see in the warning.
+Add `latest` to check for a newer Agent version. LouiseLM shows your
+`upgrade` instructions only when the upstream version is newer. It never
+runs the upgrade command. Equal or older upstream versions stay quiet.
+
+Both checks should print a version such as `1.10.0` or `Agent v1.10.0` on
+the first line. If either version is unclear, LouiseLM says it cannot
+compare them.
 
 ```lua
 codex = {

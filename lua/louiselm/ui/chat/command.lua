@@ -226,7 +226,7 @@ local function staleness_failure(result)
     return "latest-version executable not found on PATH"
   elseif result.latest_error == "latest-version command returned no output" then
     return "latest-version command returned no output"
-  elseif result.latest_error ~= nil or result.outdated == nil then
+  elseif result.latest_error ~= nil or (result.outdated == nil and result.latest_version == nil) then
     return "latest-version command failed"
   end
 end
@@ -247,13 +247,17 @@ local function check_agent_staleness(definitions)
     end
     local lines, commands = {}, {}
     local outdated = 0
+    local level = nvim.log.levels.INFO
     for _, name in ipairs(names) do
       local result = results[name]
-      -- A nonzero version exit can still supply stdout and set outdated.
       local failure = definitions[name].latest and staleness_failure(result)
       if failure then
+        level = nvim.log.levels.WARN
         lines[#lines + 1] = string.format("louiselm: could not check %s: %s", name, failure)
+      elseif result ~= nil and result.latest_version ~= nil and result.outdated == nil then
+        lines[#lines + 1] = "louiselm: cannot compare versions for " .. name
       elseif result ~= nil and result.outdated then
+        level = nvim.log.levels.WARN
         outdated = outdated + 1
         lines[#lines + 1] = string.format(
           "louiselm: %s is outdated (%s installed, %s upstream)",
@@ -282,7 +286,7 @@ local function check_agent_staleness(definitions)
       lines[#lines + 1] = "Upgrade all: " .. table.concat(commands, " && ")
     end
     if #lines > 0 then
-      nvim.notify(table.concat(lines, "\n"), nvim.log.levels.WARN)
+      nvim.notify(table.concat(lines, "\n"), level)
     end
   end
 

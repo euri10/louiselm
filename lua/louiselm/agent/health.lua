@@ -7,21 +7,26 @@
 ---@field code? integer Version process exit code.
 ---@field latest_version? string First line returned by the configured latest-version check.
 ---@field latest_error? string Why the latest-version check did not resolve a version.
----@field outdated? boolean True when both the installed and latest versions resolved and differ.
+---@field outdated? boolean True if upstream is newer, false if equal or older, nil if the versions could not be compared.
 
 local Config = require("louiselm.agent.config")
 
 local M = {}
 
----Extract the trailing semver-looking token from a version string, ignoring
----terminal banner punctuation, so "@scope/pkg 1.6.0." compares equal to
----a bare "1.6.0" from a separate latest-version check. Falls back to the
----whole string when no such token is found (e.g. an already-bare version).
+---Parse only the final token of banners like "@scope/pkg v1.6.0.".
 ---@param value string
----@return string
 local function extract_version(value)
-  local without_terminal_punctuation = value:gsub("[%.%,;:!?]+%s*$", "")
-  return without_terminal_punctuation:match("v?(%d[%d%.%-%+%w]*)%s*$") or value
+  local token = value:gsub("[.,;:!?]+$", ""):match("%S+$")
+  if token == nil then
+    return nil
+  end
+  ---@diagnostic disable-next-line: undefined-global -- Neovim's semantic version parser.
+  local parsed = vim.version.parse(token, { strict = true })
+  -- Reject numbers that overflow or lose precision when parsed.
+  if parsed ~= nil and tostring(parsed) == token:gsub("^v", "") then
+    return parsed
+  end
+  return nil
 end
 
 ---@param value string
@@ -212,8 +217,12 @@ function M.check(definition, on_result)
     local health_result = build_version_result(version_result, normalized)
     health_result.latest_version = latest_version
     health_result.latest_error = latest_error
-    if health_result.version ~= nil and latest_version ~= nil then
-      health_result.outdated = extract_version(health_result.version) ~= extract_version(latest_version)
+    if health_result.ok and health_result.version ~= nil and latest_version ~= nil then
+      local installed = extract_version(health_result.version)
+      local upstream = extract_version(latest_version)
+      if installed ~= nil and upstream ~= nil then
+        health_result.outdated = installed < upstream
+      end
     end
     on_result(health_result)
   end
