@@ -548,11 +548,19 @@ Context and skills                                          *louiselm-context*
   profile_file, check each remaining link with readlink and use unlink on the
   verified link path only. LouiseLM never removes links.
 
+  Type / at the start of the Chat prompt to see this Session's commands in
+  Neovim's completion menu. Keep typing or use Ctrl-n to choose and Ctrl-y to
+  accept. A slash command leaves staged context for the next ordinary prompt.
+
   Context commands stage items until you submit a prompt.
   |:LouiselmMentionBuffer| queues the current buffer path and
-  |:LouiselmDiagnostics| queues its errors and warnings. |:LouiselmPickFile|
-  queues a path in the Session that opened the picker, even if you switch
-  Sessions.
+  |:LouiselmDiagnostics| queues its errors and warnings.
+
+  |:LouiselmPickFile| [directory] searches in the background using ripgrep or
+  Git ignore rules when available. Repeat the command or switch Sessions to
+  cancel a running search. Once the picker opens, a choice queues only the
+  path as text in the Session that opened it. Picking an image sends no image
+  data.
 
   Each selection or group of diagnostics stays in one Markdown code block,
   even if it contains its own code fences. |:LouiselmDiagnostics| includes up
@@ -756,7 +764,7 @@ Commands                                                   *louiselm-commands*
     Arguments: none
 
 :LouiselmPickFile                                          *:LouiselmPickFile*
-    Pick a file to queue as louiselm context
+    Pick a file path for Chat or cancel the current search
     Arguments: optional
 
 :LouiselmPickSkill                                        *:LouiselmPickSkill*

@@ -4,7 +4,7 @@ local T = MiniTest.new_set()
 ---@diagnostic disable-next-line: undefined-global -- Neovim runs this integration fixture.
 local nvim = vim
 
-local function tutor()
+local function tutor(commands)
   local child = MiniTest.new_child_neovim()
   MiniTest.finally(function()
     if child.is_running() then
@@ -13,13 +13,19 @@ local function tutor()
     end
   end)
   child.start({ "--noplugin", "-u", "NONE", "-i", "NONE" })
+  if commands then
+    child.env.LOUISELM_MOCK_AVAILABLE_COMMANDS = nvim.json.encode(commands)
+    child.env.TEST_COMMAND_UPDATE = nvim.json.encode({
+      { sessionUpdate = "available_commands_update", availableCommands = { { name = "a.b", description = "New" } } },
+    })
+  end
   child.lua([[
     vim.opt.rtp:prepend(vim.fn.getcwd())
     assert(require("louiselm").setup({ agents = { mock = {
       provider = "test-service",
       command = vim.v.progpath,
       args = { "--headless", "--noplugin", "-i", "NONE", "-u", vim.fn.getcwd() .. "/tests/mock/init.lua",
-        "-c", "lua require('louiselm.dev.mock_agent').run()" },
+        "-c", "lua require('louiselm.dev.mock_agent').run({prompt_updates=vim.env.TEST_COMMAND_UPDATE and vim.json.decode(vim.env.TEST_COMMAND_UPDATE) or nil})" },
     } } }))
     vim.cmd.LouiselmTutor()
     vim.cmd.normal({ "ggV", bang = true })
@@ -45,6 +51,52 @@ local function submit(child, chat)
   MiniTest.expect.equality(sent[2].text == "hello", true)
   MiniTest.expect.equality(sent[1].text == child.lua_get("vim.g.echoed"), true)
   return sent[1].text
+end
+
+local function matches(child)
+  return child.lua_get([[vim.tbl_map(function(item) return item.word end, vim.fn.complete_info({"items"}).items)]])
+end
+
+T["a leading slash offers only this Session's commands without replacing manual input"] = function()
+  local child, first = tutor({ { name = "audit", description = "Review" } })
+  child.type_keys("<Esc>GA", "/", "a", "u")
+  MiniTest.expect.equality(child.fn.getline("$"), "> /au")
+  MiniTest.expect.equality(child.fn.pumvisible(), 1)
+  MiniTest.expect.equality(nvim.tbl_contains(matches(child), "/audit"), true)
+  child.type_keys("<C-e>")
+  MiniTest.expect.equality(child.fn.pumvisible(), 0)
+  child.type_keys("x")
+  MiniTest.expect.equality(child.fn.getline("$"), "> /aux")
+  child.type_keys("<Esc>02lCsee /au")
+  MiniTest.expect.equality(child.fn.pumvisible(), 0)
+  child.type_keys("<Esc>")
+  child.env.LOUISELM_MOCK_AVAILABLE_COMMANDS = "[]"
+  child.cmd("LouiselmSessionNew")
+  child.lua([[assert(vim.wait(6000, function() return vim.fn.getline(2):find("status=ready",1,true) end,5))]])
+  child.type_keys("<Esc>GA/au")
+  MiniTest.expect.equality(child.fn.pumvisible(), 0)
+  child.type_keys("<Esc>")
+  child.api.nvim_set_current_buf(first)
+  child.type_keys("G02lC/au")
+  MiniTest.expect.equality(nvim.tbl_contains(matches(child), "/audit"), true)
+end
+
+T["completion uses replaced commands, literal prefixes and the user's completion options"] = function()
+  local child = tutor({ { name = "audit", description = "Review" } })
+  child.o.completeopt = "menuone,noselect"
+  child.bo.omnifunc = "syntaxcomplete#Complete"
+  child.bo.completefunc = "syntaxcomplete#Complete"
+  child.cmd("LouiselmMentionBuffer")
+  child.type_keys("<Esc>GA/au")
+  MiniTest.expect.equality(matches(child), { "/audit" })
+  child.type_keys("<C-n><C-y>", " notes<CR>")
+  child.lua([[assert(vim.wait(6000, function() return vim.g.sent and vim.g.echoed end,5))]])
+  MiniTest.expect.equality(child.g.sent, { { type = "text", text = "/audit notes" } })
+  child.type_keys("<Esc>GA/a.")
+  MiniTest.expect.equality(matches(child), { "/a.b" })
+  MiniTest.expect.equality(child.o.completeopt, "menuone,noselect")
+  MiniTest.expect.equality(child.bo.omnifunc, "syntaxcomplete#Complete")
+  MiniTest.expect.equality(child.bo.completefunc, "syntaxcomplete#Complete")
 end
 
 T["tutorial"] = MiniTest.new_set({
@@ -100,10 +152,16 @@ T["erased context"]["only the visible question reaches the echo Agent"] = functi
     ]])
     child.cmd("LouiselmDiagnostics")
   else
-    child.lua([[
+    child.lua(
+      [[
       vim.api.nvim_feedkeys(vim.keycode("1<CR>"), "nt", false)
       vim.cmd.LouiselmPickFile("tests/mock")
-    ]])
+      local chat = ...
+      assert(vim.wait(3000, function() return vim.fn.getbufline(chat,"$")[1] ~= "> " end,5))
+    ]],
+      { chat }
+    )
+    kind = "path"
   end
   child.api.nvim_set_current_buf(chat)
   child.type_keys("<Esc>G")
@@ -217,6 +275,78 @@ T["a Session opened from Chat inherits the file fallback"] = function()
   MiniTest.expect.equality(nvim.endswith(child.api.nvim_get_current_line(), "/docs/tutorial.md] "), true)
 end
 
+T["cancelling, switching or disposing during a scan never opens a late picker"] = function()
+  local child, first = tutor()
+  enable_picker(child)
+  child.cmd("LouiselmSessionNew")
+  local second = child.api.nvim_get_current_buf()
+  child.lua(
+    [[
+    local first, second = ...
+    vim.api.nvim_set_current_buf(first)
+    vim.cmd.LouiselmPickFile("tests/mock")
+    assert(not Snacks.picker.get()[1], "synchronous picker")
+    vim.cmd.LouiselmPickFile("tests/mock")
+    assert(vim.fn.execute("messages"):find("file search cancelled", 1, true))
+    vim.cmd.LouiselmPickFile("tests/mock")
+    vim.api.nvim_set_current_buf(second)
+    vim.api.nvim_set_current_buf(first)
+    assert(not vim.wait(200, function() return Snacks.picker.get()[1] ~= nil end, 5))
+    assert(vim.fn.getline("$") == "> ")
+    vim.cmd.LouiselmPickFile("tests/mock")
+    require("louiselm.ui.chat.command").register()
+    assert(not vim.wait(200, function() return Snacks.picker.get()[1] ~= nil end, 5))
+  ]],
+    { first, second }
+  )
+end
+
+T["an image selection queues a path and sends only text"] = function()
+  local child, chat = tutor()
+  local path = child.lua([[
+    local dir = vim.fn.tempname()
+    assert(vim.fn.mkdir(dir) == 1)
+    local path = dir .. "/tiny $[1].png"
+    assert(vim.fn.writefile({"dummy"},path) == 0)
+    vim.api.nvim_feedkeys(vim.keycode("1<CR>"), "nt", false)
+    vim.cmd.LouiselmPickFile(dir)
+    assert(vim.wait(3000, function() return vim.fn.getline("$") ~= "> " end, 5))
+    return path
+  ]])
+  MiniTest.expect.equality(child.fn.getline("$"), "> [context: path: " .. path .. "] ")
+  MiniTest.expect.equality(submit(child, chat), "File path: " .. path)
+end
+
+T["failed searches leave a typed draft intact"] = function()
+  local child = tutor()
+  child.type_keys("<Esc>GAkeep me<Esc>")
+  child.lua([[
+    local dir = vim.fn.tempname()
+    assert(vim.fn.mkdir(dir) == 1)
+    vim.env.PATH = dir
+    local function expect_error(root, message)
+      local ok, err = pcall(vim.cmd.LouiselmPickFile, root)
+      if ok then
+        assert(vim.wait(3000, function()
+          return vim.fn.execute("messages"):find(message, 1, true)
+        end, 5), message)
+      else
+        assert(err:find(message, 1, true), err)
+      end
+      assert(vim.fn.getline("$") == "> keep me")
+    end
+    expect_error(dir .. "/missing", "not an existing directory")
+    expect_error(dir, "no files found")
+    assert(vim.fn.writefile({"build/"}, dir .. "/.gitignore") == 0)
+    expect_error(dir, "cannot apply ignore rules")
+    if vim.fn.has("unix") == 1 and vim.uv.getuid() ~= 0 then
+      assert(vim.uv.fs_chmod(dir, 0))
+      expect_error(dir, "could not scan")
+      assert(vim.uv.fs_chmod(dir, 448))
+    end
+  ]])
+end
+
 T["file picker"] = MiniTest.new_set({ parametrize = { { "switch" }, { "wipe" }, { "stop" }, { "dispose" } } })
 
 T["file picker"]["binds the Session before the provider delivers the choice"] = function(action)
@@ -266,7 +396,7 @@ T["file picker"]["binds the Session before the provider delivers the choice"] = 
     MiniTest.expect.equality(child.lua_get('vim.fn.execute("messages")'):find(reason, 1, true) ~= nil, true)
     return
   end
-  MiniTest.expect.equality(submit(child, first) == "Referenced file: " .. child.lua_get("vim.g.choice"), true)
+  MiniTest.expect.equality(submit(child, first) == "File path: " .. child.lua_get("vim.g.choice"), true)
 end
 
 return T

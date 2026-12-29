@@ -35,12 +35,25 @@ use the [install guide](onboarding.md). For every command and setting, run
   admission settles and closes on dispatch. If the prompt was never sent, the edited review
   unlocks for an explicit retry. If delivery is uncertain, check the target
   Session first. LouiseLM keeps the text but blocks resubmission from that review.
-- **Send editor context.** Queue the current buffer, a file, a Visual selection,
+- **Complete Agent commands.** Type `/` at the start of the Chat prompt to see
+  commands for this Session in Neovim's completion menu. Keep typing or
+  choose a match with `Ctrl-n` and accept it with `Ctrl-y`. Manual commands
+  still work. A slash command leaves staged context for the next ordinary prompt.
+- **Send editor context.** Queue the current buffer path, a file path, a Visual selection,
   or diagnostics for the next prompt. In Visual mode, `<leader>ls` queues the
   selected text for Chat. Each selection or group of diagnostics stays in
   one Markdown code block, even if it contains its own code fences.
   LouiseLM sends up to 50 errors and warnings. Each message ends on a
   complete UTF-8 character within 500 bytes.
+
+  `:LouiselmPickFile [directory]` (`<leader>lf`) searches in the background.
+  Repeat the command or switch Sessions to cancel a running search. Once
+  the picker opens, a choice belongs to the Session that opened it.
+  The Agent receives only the path as text, even for an image.
+
+  The search uses ripgrep's ignore rules when available, or Git's file
+  list in a repository. Plain folders need neither tool. If the built-in
+  search finds an ignore file it cannot apply, enter the path manually.
 
   `<leader>le` captures the selection before asking for an instruction.
   Inline replaces a characterwise or linewise selection only

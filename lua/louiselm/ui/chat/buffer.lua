@@ -11,6 +11,7 @@ local nvim = vim
 ---@field replay_active? boolean Defer the parser during history writes, keeping Markdown layout and reveal marks.
 ---@field on_prompt_edit fun() Observe changes to the private editable prompt.
 ---@field prompt_prefix fun(): string Current caller-owned visible context prefix.
+---@field commands? fun(): louiselm.session.AvailableCommand[] Latest commands for this Session.
 ---@field on_enter fun() Mark the owning view as seen.
 ---@field submit fun() Submit through Chat coordination.
 
@@ -1388,6 +1389,38 @@ function Buffer:dispose()
   end
 end
 
+local function complete_command(view, options)
+  local cursor = nvim.api.nvim_win_get_cursor(0)
+  local line = nvim.api.nvim_get_current_line()
+  local prefix = "> " .. options.prompt_prefix()
+  local typed = line:sub(#prefix + 1)
+  if
+    not nvim.startswith(line, prefix)
+    or not typed:match("^/%S*$")
+    or cursor[2] ~= #line
+    or cursor[1] ~= current_prompt_line(view) + 1
+    or nvim.fn.complete_info({ "mode" }).mode ~= ""
+  then
+    return
+  end
+  local matches = {}
+  for _, command in ipairs(options.commands()) do
+    local word = "/" .. command.name
+    if nvim.startswith(word, typed) and word ~= typed and not word:find("[%s%c]") then
+      matches[#matches + 1] = { word = word, menu = command.description:gsub("%c", " ") }
+    end
+  end
+  if #matches == 0 then
+    return
+  end
+  local flags = nvim.opt.completeopt:get()
+  -- complete() otherwise inserts the first match immediately, even for "/".
+  if not nvim.list_contains(flags, "noselect") and not nvim.list_contains(flags, "noinsert") then
+    table.insert(matches, 1, { word = typed, menu = "Keep typing" })
+  end
+  nvim.fn.complete(#prefix + 1, matches)
+end
+
 ---Create the scratch buffer, coordinates, buffer-local handlers and navigation keys.
 ---@param state louiselm.session.State Initial Session snapshot.
 ---@param options louiselm.ui.ChatBufferOptions Host callbacks and display settings.
@@ -1476,6 +1509,25 @@ function M.new(state, options)
     })
   end
   mark_prompt(view, view.prompt_line)
+  if options.commands then
+    -- Trigger only on typing. TextChangedI also fires when Ctrl-E dismisses
+    -- the menu, and InsertCharPre itself runs under textlock.
+    nvim.api.nvim_create_autocmd("InsertCharPre", {
+      buffer = buffer,
+      callback = function()
+        if
+          nvim.v.char == "/"
+          or nvim.startswith(nvim.api.nvim_get_current_line(), "> " .. options.prompt_prefix() .. "/")
+        then
+          nvim.schedule(function()
+            if nvim.api.nvim_get_current_buf() == buffer and nvim.fn.mode() == "i" then
+              complete_command(view, options)
+            end
+          end)
+        end
+      end,
+    })
+  end
   nvim.api.nvim_create_autocmd({ "BufLeave", "WinLeave", "FocusLost" }, {
     buffer = buffer,
     callback = function()

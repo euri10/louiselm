@@ -1292,7 +1292,7 @@ function M.register(open_form)
     local root = arguments.args ~= "" and arguments.args or nil
     local _, pick_error = chat:pick_file(root)
     report_error(pick_error)
-  end, { nargs = "?", desc = "Pick a file to queue as louiselm context", force = true })
+  end, { nargs = "?", desc = "Pick a file path for Chat or cancel the current search", force = true })
 
   nvim.api.nvim_create_user_command(
     "LouiselmMentionBuffer",

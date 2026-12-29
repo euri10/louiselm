@@ -664,7 +664,17 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Context commands stage items until you submit a prompt. :LouiselmMentionBuffer queues the current buffer path and :LouiselmDiagnostics queues its errors and warnings. :LouiselmPickFile queues a path in the Session that opened the picker, even if you switch Sessions.",
+        "Type / at the start of the Chat prompt to see this Session's commands in Neovim's completion menu. Keep typing or use Ctrl-n to choose and Ctrl-y to accept. A slash command leaves staged context for the next ordinary prompt.",
+        context
+      )
+      append_prose(
+        lines,
+        "Context commands stage items until you submit a prompt. :LouiselmMentionBuffer queues the current buffer path and :LouiselmDiagnostics queues its errors and warnings.",
+        context
+      )
+      append_prose(
+        lines,
+        ":LouiselmPickFile [directory] searches in the background using ripgrep or Git ignore rules when available. Repeat the command or switch Sessions to cancel a running search. Once the picker opens, a choice queues only the path as text in the Session that opened it. Picking an image sends no image data.",
         context
       )
       append_prose(

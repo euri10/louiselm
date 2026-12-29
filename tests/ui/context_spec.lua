@@ -149,6 +149,56 @@ end
 
 T["files"] = MiniTest.new_set()
 
+local function listed(root)
+  local result
+  local cancel = assert(Context.files.list(root, function(files, err)
+    result = { files, err, nvim.in_fast_event() }
+  end))
+  assert(type(cancel) == "function", "file listing must return a cancellation function")
+  MiniTest.finally(function()
+    cancel()
+  end)
+  MiniTest.expect.equality(result, nil)
+  assert(nvim.wait(3000, function()
+    return result ~= nil
+  end, 5))
+  MiniTest.expect.equality(result[3], false)
+  return assert(result[1], result[2])
+end
+
+T["files"]["skips ignored output and Git metadata without losing hidden or literal names"] = function()
+  local root = nvim.fn.tempname()
+  MiniTest.finally(function()
+    nvim.fn.delete(root, "rf")
+  end)
+  assert(nvim.fn.mkdir(root .. "/build", "p") == 1)
+  local init = nvim.system({ "git", "init", "-q" }, { cwd = root }):wait()
+  assert(init.code == 0, init.stderr)
+  for _, name in ipairs({ "build/object", "old.o", ".hidden", "a [1] $.lua" }) do
+    assert(nvim.fn.writefile({}, root .. "/" .. name) == 0)
+  end
+  assert(nvim.fn.writefile({ "build/", "*.o" }, root .. "/.gitignore") == 0)
+  MiniTest.expect.equality(listed(root), { root .. "/.gitignore", root .. "/.hidden", root .. "/a [1] $.lua" })
+end
+
+T["files"]["scans plain folders in a worker even without search tools"] = function()
+  local child = MiniTest.new_child_neovim()
+  MiniTest.finally(child.stop)
+  child.start({ "--noplugin", "-u", "NONE", "-i", "NONE" })
+  child.lua([[
+    vim.opt.rtp:prepend(vim.fn.getcwd())
+    local root = vim.fn.tempname()
+    assert(vim.fn.mkdir(root .. "/nested/.git", "p") == 1)
+    vim.fn.writefile({}, root .. "/nested/.git/info")
+    vim.fn.writefile({}, root .. "/nested/plain")
+    vim.env.PATH = root
+    local result
+    assert(require("louiselm.ui.context.files").list(root, function(files, err) result = { files, err } end))
+    assert(vim.wait(3000, function() return result end))
+    assert(vim.deep_equal(result[1], { root .. "/nested/plain" }), vim.inspect(result))
+  ]])
+end
+
 T["files"]["keeps directory and file names literal in staged context"] = function()
   local root = nvim.fn.tempname()
   local cwd = nvim.fn.getcwd()
@@ -163,12 +213,12 @@ T["files"]["keeps directory and file names literal in staged context"] = functio
   local literal = nvim.fs.joinpath(folder, "$HOME.txt")
   assert(nvim.fn.writefile({}, path) == 0)
   assert(nvim.fn.writefile({}, literal) == 0)
-  local files = Context.files.list(folder)
+  local files = listed(folder)
   local item = assert(Context.files.context(path))
   MiniTest.expect.equality(nvim.fn.readdir(root), { nvim.fs.basename(folder) })
   MiniTest.expect.equality(files, { literal, path })
-  MiniTest.expect.equality(item, { label = "file: " .. path, text = "Referenced file: " .. path })
-  MiniTest.expect.equality(assert(Context.files.context(literal)).label, "file: " .. literal)
+  MiniTest.expect.equality(item, { label = "path: " .. path, text = "File path: " .. path })
+  MiniTest.expect.equality(assert(Context.files.context(literal)).label, "path: " .. literal)
 end
 
 T["files"]["lists files and picks one through the native picker"] = function()
@@ -177,7 +227,7 @@ T["files"]["lists files and picks one through the native picker"] = function()
   nvim.fn.writefile({ "one" }, nvim.fs.joinpath(root, "one.txt"))
   nvim.fn.writefile({ "two" }, nvim.fs.joinpath(root, "nested", "two.txt"))
 
-  local files = assert(Context.files.list(root))
+  local files = listed(root)
   MiniTest.expect.equality(files, {
     nvim.fs.joinpath(root, "nested", "two.txt"),
     nvim.fs.joinpath(root, "one.txt"),
@@ -196,15 +246,20 @@ T["files"]["lists files and picks one through the native picker"] = function()
     MiniTest.expect.equality(items, files)
     callback(items[1])
   end
+  MiniTest.finally(function()
+    nvim.ui.select = original_select
+    nvim.cmd.stopinsert = original_stopinsert
+    nvim.fn.delete(root, "rf")
+  end)
   assert(Context.files.pick(root, function(path)
     selected = path
   end))
-  nvim.ui.select = original_select
-  nvim.cmd.stopinsert = original_stopinsert
+  assert(nvim.wait(3000, function()
+    return selected ~= nil
+  end, 5))
 
   MiniTest.expect.equality(mode_at_select, "n")
   MiniTest.expect.equality(selected, files[1])
-  nvim.fn.delete(root, "rf")
 end
 
 T["skills"] = MiniTest.new_set()

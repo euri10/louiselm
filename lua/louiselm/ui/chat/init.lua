@@ -62,6 +62,7 @@ local nvim = vim
 ---@field renderer louiselm.ui.ChatBuffer Buffer lifecycle and presentation coordinates.
 ---@field session louiselm.session.Session Attached session.
 ---@field source_buffer integer Fallback source for context commands invoked inside Chat.
+---@field cancel_file_scan? fun() Cancel the search until the file picker opens.
 ---@field draft louiselm.ui.ChatDraft Staged content and queued text, independent of buffer coordinates.
 ---@field workflow_phase? louiselm.routing.PhaseMetadata Last phase-tagged skill used by this view.
 ---@field tool_inspect_windows table<integer, boolean> Floating raw-payload windows owned by this chat.
@@ -2094,6 +2095,13 @@ local function stop_resume_discovery(self)
   end
 end
 
+local function cancel_file_scan(view)
+  if view.cancel_file_scan then
+    view.cancel_file_scan()
+    view.cancel_file_scan = nil
+  end
+end
+
 ---@param self louiselm.ui.Chat
 ---@param view louiselm.ui.ChatView
 local function enter_view(self, view)
@@ -2104,6 +2112,7 @@ local function enter_view(self, view)
   if self.current_id ~= state.id then
     local previous = self.current_id and self.views[self.current_id]
     if previous ~= nil then
+      cancel_file_scan(previous)
       previous.resume_choice = nil
     end
     if self.resume_discovery ~= nil and self.resume_discovery.session == nil then
@@ -2206,6 +2215,9 @@ local function attach_session(self, session, background)
     end,
     prompt_prefix = function()
       return view.draft.context_prefix
+    end,
+    commands = function()
+      return session:inspect().commands or {}
     end,
     on_enter = function()
       if not self.disposed and self.views[state.id] == view then
@@ -2793,6 +2805,7 @@ function Chat:to_markdown(session_id, path, callback)
 end
 
 local function release_view(self, view, defer_retire)
+  cancel_file_scan(view)
   Edit.close(view)
   cancel_failure_timer(view)
   local views = view.session.chat_views or {}
@@ -3525,7 +3538,16 @@ function Chat:pick_file(root)
   if view == nil then
     return false, "no chat session is attached"
   end
-  return Context.files.pick(root, function(path)
+  if view.cancel_file_scan then
+    cancel_file_scan(view)
+    nvim.notify("louiselm: file search cancelled")
+    return true
+  end
+  local cancel, list_error = Context.files.pick(root, function(path, search_error)
+    if search_error then
+      self.notify_error(search_error)
+      return
+    end
     if path == nil or self.disposed then
       return
     end
@@ -3543,7 +3565,15 @@ function Chat:pick_file(root)
     if queue_error then
       nvim.notify("louiselm: " .. queue_error, nvim.log.levels.ERROR)
     end
+  end, function()
+    view.cancel_file_scan = nil
+    return not self.disposed
+      and self.views[self.current_id] == view
+      and nvim.api.nvim_buf_is_loaded(view.renderer.buffer)
+      and not self.decisions:is_active()
   end)
+  view.cancel_file_scan = cancel
+  return cancel ~= nil, list_error
 end
 
 ---Pick a skill and queue its slash invocation for the active chat prompt.

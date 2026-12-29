@@ -41,6 +41,11 @@ file. Press Esc to leave Insert mode before using commands or shortcuts.
 To stop the current turn, use `:LouiselmCancel` (`<leader>lC`).
 The Session stays with the Agent that started it.
 
+Start a prompt with `/` to see commands the Agent offers in this Session.
+For example, type `/au` if it offers `/audit`. Use Neovim's `Ctrl-n` and
+`Ctrl-p` to choose a match and `Ctrl-y` to accept it, or keep typing.
+Press Enter to send. A slash inside a sentence is ordinary text.
+
 ## Permissions
 
 An Agent can still request a safety check in Bypass Permissions mode.
@@ -66,11 +71,16 @@ a passage and ask how it supports the Agent's explanation.
 | --- | --- | --- |
 | `:LouiselmMentionBuffer` | `<leader>lb` | Current file path |
 | `:LouiselmDiagnostics` | `<leader>ld` | Diagnostics from that file |
-| `:LouiselmPickFile` | `<leader>lf` | File chosen for the Session that opened the picker, even if you switch |
+| `:LouiselmPickFile` | `<leader>lf` | File path for the Session that opened the picker |
 | `:LouiselmSendSelection` | Visual `<leader>ls` | Selected text |
 
 In Chat, `:LouiselmMentionBuffer` and `:LouiselmDiagnostics` use the file
 you opened Chat from.
+
+The file search runs in the background. Repeat `:LouiselmPickFile` or switch
+Sessions to cancel a search in progress. Once the picker opens, choose a
+path or cancel in the picker. The `[context: path: …]` label means the Agent
+will receive the path as text. Picking a PNG sends no image data.
 
 Erase an item's `[context: …]` label to leave it out of your next prompt.
 You can undo the edit before sending. If two selections have the same label
