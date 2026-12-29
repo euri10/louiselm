@@ -40,7 +40,7 @@ pub(crate) fn run(db: &Path, all: bool, explicit: &[String]) -> Result<(Value, u
     let mut diagnostics = Vec::new();
     for source in &discovered {
         if source.state != "present" {
-            store::unavailable(&mut connection, source, &source.state)?;
+            store::unavailable(&mut connection, source, &source.state, None)?;
             diagnostics.push(json!({"source_id":source.id,"code":source.state}));
             continue;
         }
@@ -54,8 +54,12 @@ pub(crate) fn run(db: &Path, all: bool, explicit: &[String]) -> Result<(Value, u
                 skipped += 1;
             }
             Err(error) => {
-                store::unavailable(&mut connection, source, error.code)?;
-                diagnostics.push(json!({"source_id":source.id,"code":error.code}));
+                store::unavailable(&mut connection, source, error.code, error.reason)?;
+                let mut diagnostic = json!({"source_id":source.id,"code":error.code});
+                if let Some(reason) = error.reason {
+                    diagnostic["reason"] = json!(reason);
+                }
+                diagnostics.push(diagnostic);
             }
         }
     }
@@ -114,6 +118,7 @@ fn refresh(connection: &mut rusqlite::Connection, source: &sources::Source) -> R
     if !snapshot && fingerprint(&source.path)? != before {
         return Err(crate::error::Failure {
             code: "source_changed_retry",
+            reason: None,
             message: "Source changed while being read; refresh again".into(),
             exit: 4,
             cause: None,

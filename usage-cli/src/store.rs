@@ -16,6 +16,7 @@ pub(crate) fn open(path: &Path, write: bool) -> Result<Connection> {
     if !write && !path.try_exists()? {
         return Err(Failure {
             code: "index_missing",
+            reason: None,
             message: format!(
                 "Index {} missing. Run louiselm-usage index --all first (or provide --source FORMAT=PATH)",
                 path.display()
@@ -123,7 +124,12 @@ pub(crate) fn unchanged(connection: &Connection, source: &str, digest: &str) -> 
         .unwrap_or(false))
 }
 
-pub(crate) fn unavailable(connection: &mut Connection, source: &Source, code: &str) -> Result<()> {
+pub(crate) fn unavailable(
+    connection: &mut Connection,
+    source: &Source,
+    code: &str,
+    reason: Option<&'static str>,
+) -> Result<()> {
     let previous: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sources WHERE id=?1 AND digest!='')",
         [&source.id],
@@ -134,9 +140,11 @@ pub(crate) fn unavailable(connection: &mut Connection, source: &Source, code: &s
     } else {
         code
     };
+    let detail = reason.unwrap_or(code);
+    let diagnostics = json!({detail:1}).to_string();
     let same: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sources WHERE id=?1 AND state=?2)",
-        params![source.id, code],
+        "SELECT EXISTS(SELECT 1 FROM sources WHERE id=?1 AND state=?2 AND diagnostics=?3)",
+        params![source.id, code, diagnostics],
         |r| r.get(0),
     )?;
     if same {
@@ -144,7 +152,7 @@ pub(crate) fn unavailable(connection: &mut Connection, source: &Source, code: &s
     }
     let transaction = connection.savepoint()?;
     transaction.execute("INSERT INTO sources VALUES(?1,?2,?3,'',?4,?5,datetime('now')) ON CONFLICT(id) DO UPDATE SET state=excluded.state,diagnostics=excluded.diagnostics,observed_at=excluded.observed_at",
-        params![source.id,source.format,source.path.to_string_lossy(),code,json!({code:1}).to_string()])?;
+        params![source.id,source.format,source.path.to_string_lossy(),code,diagnostics])?;
     transaction.execute("UPDATE meta SET value=value+1 WHERE key='generation'", [])?;
     transaction.commit()?;
     Ok(())
@@ -173,7 +181,7 @@ pub(crate) fn check_missing(connection: &mut Connection) -> Result<()> {
         .collect::<std::result::Result<Vec<_>, _>>()?;
     for source in sources {
         if !source.path.exists() {
-            unavailable(connection, &source, "missing_retained_snapshot")?;
+            unavailable(connection, &source, "missing_retained_snapshot", None)?;
         }
     }
     Ok(())

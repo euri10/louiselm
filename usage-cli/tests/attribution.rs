@@ -52,18 +52,51 @@ fn stores_with_and_without_the_empty_import_tables_read_the_same() {
 #[test]
 fn a_store_with_imported_history_is_refused_instead_of_counted() {
     for imported in [
-        "UPDATE turns SET id='import:sha256:aa:bb' WHERE id='durable-a'",
-        "UPDATE option_events SET id='import-option:sha256:aa:bb'",
+        "UPDATE turns SET id='import:sha256:PRIVATE_ID:bb' WHERE id='durable-a'",
+        "UPDATE option_events SET id='import-option:sha256:PRIVATE_ID:bb'",
     ] {
         let fixture = Fixture::new();
         let source = turns(&fixture);
         let db = Connection::open(fixture.0.join("turns.sqlite3")).unwrap();
         assert_eq!(db.execute(imported, []).unwrap(), 1);
-        let result = fixture.run(&["index", "--source", &source]);
+        let index = ["index", "--source", &source];
+        let errors = ["sources", "--state", "storage_error"];
+        db.execute_batch("ALTER TABLE option_events RENAME TO unavailable")
+            .unwrap();
+        assert_eq!(fixture.run(&index).status.code(), Some(4));
+        let generic = fixture.ok(&errors);
+        assert_eq!(
+            generic["rows"][0]["diagnostics"],
+            json!({"storage_error":1})
+        );
+        db.execute_batch("ALTER TABLE unavailable RENAME TO option_events")
+            .unwrap();
+        let result = fixture.run(&index);
         assert_eq!(result.status.code(), Some(4));
         let report: Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(report["diagnostics"][0]["code"], "storage_error");
+        assert_eq!(
+            report["diagnostics"][0]["reason"],
+            "unsupported_imported_turns"
+        );
+        let sources = fixture.ok(&errors);
+        assert_ne!(generic["generation"], sources["generation"]);
+        assert_eq!(
+            sources["rows"][0]["diagnostics"],
+            json!({"unsupported_imported_turns":1})
+        );
+        assert!(!report.to_string().contains("PRIVATE_ID"));
+        assert!(!sources.to_string().contains("PRIVATE_ID"));
+        assert_eq!(result.stderr, b"");
         assert_eq!(fixture.ok(&["stats", "turns"])["rows"], json!([]));
+        assert_eq!(fixture.run(&index).status.code(), Some(4));
+        assert_eq!(fixture.ok(&errors)["generation"], sources["generation"]);
+        db.execute_batch("DROP TABLE option_events").unwrap();
+        assert_eq!(fixture.run(&index).status.code(), Some(4));
+        assert_eq!(
+            fixture.ok(&errors)["rows"][0]["diagnostics"],
+            json!({"storage_error":1})
+        );
     }
 }
 

@@ -7,6 +7,8 @@ pub(crate) type Result<T> = std::result::Result<T, Failure>;
 #[derive(Debug)]
 pub(crate) struct Failure {
     pub code: &'static str,
+    /// Only fixed diagnostic keys may be stored in a source index.
+    pub reason: Option<&'static str>,
     pub message: String,
     pub exit: u8,
     pub cause: Option<Box<dyn std::error::Error + Send + Sync>>,
@@ -16,6 +18,7 @@ impl Failure {
     pub fn query(message: impl Into<String>) -> Self {
         Self {
             code: "invalid_query",
+            reason: None,
             message: message.into(),
             exit: 2,
             cause: None,
@@ -25,6 +28,7 @@ impl Failure {
     pub fn storage(message: impl Into<String>) -> Self {
         Self {
             code: "storage_error",
+            reason: None,
             message: message.into(),
             exit: 3,
             cause: None,

@@ -97,6 +97,10 @@ them. `index --source FORMAT=PATH` adds an explicit file/archive directory.
 If a directory was missing, repeat the same index command after restoring
 it. Both tools clear the directory warning when they can read it again.
 Individual files that are still missing keep their own status.
+If `index` reports `storage_error` with reason `unsupported_imported_turns`,
+the store contains turns or option changes imported by an older LouiseLM.
+Usage refuses that store. Look for the same reason in the diagnostics from
+`sources --state storage_error`. The next scan updates older warnings.
 
 Exit codes: 0 success, 2 invalid query, 3 I/O/index integrity failure,
 4 partial indexing. Errors use JSON on stderr; results use stdout. Help/version

@@ -23,9 +23,12 @@ pub(super) fn read(path: &Path, source: &str) -> Result<Parsed> {
     db.busy_timeout(Duration::from_secs(1))?;
     let transaction = db.transaction()?;
     if transaction.query_row(IMPORTED, [], |row| row.get(0))? {
-        return Err(Failure::storage(
-            "Store holds turns imported by an older LouiseLM, which are no longer supported",
-        ));
+        return Err(Failure {
+            reason: Some("unsupported_imported_turns"),
+            ..Failure::storage(
+                "Store holds turns imported by an older LouiseLM, which are no longer supported",
+            )
+        });
     }
     let mut query = transaction.prepare(TURNS)?;
     let mut records = query.query([])?;
