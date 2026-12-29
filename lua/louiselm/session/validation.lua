@@ -429,6 +429,39 @@ function M.codex_system_error(value)
   return type(thread_status) == "table" and thread_status.type == "systemError"
 end
 
+---Reduce a replacement ACP plan to counts and one short step for this turn.
+---@param entries unknown ACP plan entries.
+---@return {completed: integer, total: integer, step?: string, active: boolean}? plan Nil for empty or malformed progress.
+function M.plan(entries)
+  if type(entries) ~= "table" or not nvim.islist(entries) or #entries == 0 then
+    return nil
+  end
+  local completed, active, pending = 0, nil, nil
+  for _, entry in ipairs(entries) do
+    if type(entry) ~= "table" or not non_empty_string(entry.content) then
+      return nil
+    end
+    if entry.status == "completed" then
+      completed = completed + 1
+    elseif entry.status == "in_progress" then
+      active = active or entry.content
+    elseif entry.status == "pending" then
+      pending = pending or entry.content
+    else
+      return nil
+    end
+  end
+  local step = active or pending
+  if step then
+    local last = nvim.str_byteindex(step, "utf-32", 60, false)
+    step = step:sub(1, last):gsub("[%c%s]+", " ") .. (last < #step and "…" or "")
+    if step:lower():find("%f[%a]data:") or step:find("://", 1, true) then
+      step = nil
+    end
+  end
+  return { completed = completed, total = #entries, step = step, active = active ~= nil }
+end
+
 local FAILURE_TITLE_LIMIT = 256
 local FAILURE_CATEGORIES = { "access", "connection", "limit", "request", "service" }
 

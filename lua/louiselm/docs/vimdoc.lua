@@ -454,6 +454,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "Chat and the transcript mark non-text replies with labels such as [image], [resource link] and [audio], including on Resume. LouiseLM leaves the content and addresses hidden. Nothing opens or downloads automatically. When the Agent sends a plan, the Chat header shows the completed count and a short current or next step. Updates replace that summary.",
+        context
+      )
+      append_prose(
+        lines,
         "Prompt silence has no time limit. Use :LouiselmCancel to request Stop. After five seconds of silence, Chat shows No reply. Run :LouiselmCancel again to see which Sessions share the process. Keep waiting leaves them open. Close this Session keeps your draft and discards queued prompts. Other Sessions stay open. The outcome is uncertain. Check the work before sending again. A reply clears the offer. LouiseLM never resubmits an interrupted prompt automatically.",
         context
       )

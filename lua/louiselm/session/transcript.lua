@@ -4,8 +4,8 @@
 ---  - "user": visible prompt text or replayed user chunks. Markdown also
 ---    includes the context blocks sent with a live prompt.
 ---  - "plan": proposed plan text presented for review.
----  - "assistant": agent response text, accumulated across consecutive `chunk`
----    events.
+---  - "assistant": agent response text and safe labels for non-text parts,
+---    accumulated across consecutive `chunk` events.
 ---  - "reasoning": agent reasoning text (`agent_thought_chunk` events), kept
 ---    separate from the answer it precedes.
 ---  - "tool_call": one ACP tool call, with every field the agent ever sent across
@@ -68,17 +68,34 @@ Transcript.__index = Transcript
 ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
 local nvim = vim
 
----@param value unknown
----@return string? text
-local function chunk_text(value)
+---Read a chunk for Chat and transcript display. Never copy a media payload,
+---address or stray text field into an answer label.
+---@param value unknown Raw chunk event data.
+---@param assistant? boolean Use fixed labels for non-text answer parts.
+---@return string? text Nil for missing text.
+---@return boolean? label A placeholder cannot certify receipt of an unread text answer.
+function M.chunk_text(value, assistant)
   if type(value) ~= "table" then
     return nil
+  end
+  local content = value.content
+  if assistant and type(content) == "table" and content.type ~= nil and content.type ~= "text" then
+    local kind = content.type
+    if kind == "resource_link" then
+      local uri = content.uri
+      local valid = type(uri) == "string" and uri:find("^%a[%w+.-]*:[^%s%c]+$")
+      return valid and "[resource link] " or "[invalid link] ", true
+    end
+    if kind == "image" or kind == "audio" or kind == "resource" then
+      return "[" .. kind .. "] ", true
+    end
+    return "[unsupported content] ", true
   end
   if type(value.text) == "string" then
     return value.text
   end
-  if type(value.content) == "table" and type(value.content.text) == "string" then
-    return value.content.text
+  if type(content) == "table" and type(content.text) == "string" then
+    return content.text
   end
   return nil
 end
@@ -215,20 +232,20 @@ function Transcript:record(event)
       retain_from = retain_from,
     }
   elseif event.type == "chunk" then
-    local text = chunk_text(event.data)
+    local text, label = M.chunk_text(event.data, true)
     if text ~= nil then
       append_text(self, "assistant", text)
-      if text ~= "" then
+      if not label and text ~= "" then
         return #self.entries
       end
     end
   elseif event.type == "user_chunk" then
-    local text = chunk_text(event.data)
+    local text = M.chunk_text(event.data)
     if text ~= nil then
       append_text(self, "user", text)
     end
   elseif event.type == "thought_chunk" then
-    local text = chunk_text(event.data)
+    local text = M.chunk_text(event.data)
     if text ~= nil then
       append_text(self, "reasoning", text)
     end

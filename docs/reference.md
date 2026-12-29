@@ -231,6 +231,16 @@ a known reset shows local time. At reset the label changes to
 Dispatching a new prompt or receiving fresh Agent output clears the alert.
 Temporary warnings and unread answers are yellow.
 
+Chat and the transcript show `[image]`, `[resource link]`, `[resource]` and
+`[audio]` in the order the Agent sent them, including on Resume. A missing
+or malformed link gets an `[invalid link]` label. The labels contain no
+addresses or file data. LouiseLM opens and downloads nothing automatically.
+
+When the Agent reports a plan, the Chat header shows how many steps are
+complete and a short preview of the current or next step. Each update
+replaces the summary. An empty plan or a new turn clears it. A progress
+update never asks for approval.
+
 The live Session remembers a completed answer even when no chat is attached.
 Focusing a buffer that shows it marks that answer read across views. This
 leaves permission requests pending. A new dispatch or autonomous wake replaces

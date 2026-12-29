@@ -571,6 +571,13 @@ function M.session_header(state)
     "status=" .. tostring(state.status or "unknown"),
     display_text,
   }
+  local plan = state.plan
+  if plan then
+    session_parts[#session_parts + 1] = ("Plan %d/%d"):format(plan.completed, plan.total)
+    if plan.step then
+      session_parts[#session_parts + 1] = plan.step .. (plan.active and " (in progress)" or " (next)")
+    end
+  end
   if state.skills_policy ~= nil then
     session_parts[#session_parts + 1] = "skills=" .. state.skills_policy
   end

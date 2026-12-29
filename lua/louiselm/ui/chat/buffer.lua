@@ -1,5 +1,6 @@
 local Status = require("louiselm.ui.chat.status")
 local BugReport = require("louiselm.ui.bug_report")
+local chunk_text = require("louiselm.session.transcript").chunk_text
 
 ---@diagnostic disable-next-line: undefined-global -- Neovim injects its runtime API.
 local nvim = vim
@@ -582,21 +583,6 @@ local function replace_prompt(view, text)
 end
 
 ---@param value unknown
----@return string? text Text carried by an ACP chunk.
-local function chunk_text(value)
-  if type(value) ~= "table" then
-    return nil
-  end
-  if type(value.text) == "string" then
-    return value.text
-  end
-  if type(value.content) == "table" and type(value.content.text) == "string" then
-    return value.content.text
-  end
-  return nil
-end
-
----@param value unknown
 ---@return string
 local function tool_id(value)
   if type(value) == "table" then
@@ -1075,7 +1061,7 @@ function Buffer:render(event, replay_active, continuing_prompt)
       view.replay_prompt_mark = mark
     end
   elseif event.type == "chunk" then
-    local text = chunk_text(event.data)
+    local text = chunk_text(event.data, true)
     if text ~= nil then
       render_prose(view, event.data, text)
     end

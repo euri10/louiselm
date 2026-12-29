@@ -83,6 +83,7 @@ local nvim = vim
 ---@field cumulative_usage? louiselm.session.CumulativeUsage Latest Session token report, independent of turn Usage.
 ---@field usage? louiselm.session.TurnUsage Measured calls or legacy usage for the last settled turn.
 ---@field activity? string Current generic tool activity.
+---@field plan? {completed: integer, total: integer, step?: string, active: boolean} Latest progress with the first active or pending step.
 ---@field session_failure? louiselm.session.SessionFailure Latest Agent-provided Session failure status.
 ---@field resume_permission_modes? louiselm.session.ResumePermissionMode[] Explicit replacement choices after a refused load; no mode has been selected.
 ---@field skills_policy louiselm.skills.Policy Effective session-static Agent Skills policy.
@@ -1006,6 +1007,7 @@ local function handle_session_info(self, meta)
         return
       end
       self.answering_id = id
+      self.state.plan = nil
       self.transcript.break_text = true
       self.state.unread_turn_id, self.state.unread_answer_index = nil, nil
     end
@@ -1115,9 +1117,13 @@ local function handle_notification(self, message)
   if is_agent_progress and clear_session_failure(self) then
     emit(self, "state_changed", { status = self.state.status, activity = self.state.activity })
   end
-  if update_type == "session_rewound" then
+  if update_type == "plan" then
+    self.state.plan = Validation.plan(update.entries)
+    emit(self, "state_changed", { status = self.state.status, activity = self.state.activity })
+  elseif update_type == "session_rewound" then
     local cut = Rewind.cut(self, update.cursorId)
     if cut then
+      self.state.plan = nil
       emit(self, "session_rewound", { index = cut.index, turn = cut.turn, total = cut.total })
     end
   elseif update_type == "cursor_update" then
@@ -1129,6 +1135,10 @@ local function handle_notification(self, message)
     -- already records it; only forward user messages outside an active turn,
     -- where they represent session/load replay history.
     if not prompt_active(self) then
+      if self.state.plan then
+        self.state.plan = nil
+        emit(self, "state_changed", { status = self.state.status, activity = self.state.activity })
+      end
       emit(self, "user_chunk", update)
     end
   elseif update_type == "agent_thought_chunk" then
@@ -3040,6 +3050,8 @@ local function prepare_prompt(self, prompt, turn_id, provider, before_dispatch)
         return
       end
       turn.dispatched = true
+      local had_plan = self.state.plan ~= nil
+      self.state.plan = nil
       self.answering_id = turn_id
       local superseded = self.state.unread_turn_id
       self.state.unread_turn_id, self.state.unread_answer_index = nil, nil
@@ -3057,7 +3069,7 @@ local function prepare_prompt(self, prompt, turn_id, provider, before_dispatch)
         display_text = display_text,
         queue_entry = self.queue and self.queue:entry_for_turn(turn_id) or nil,
       })
-      if cleared or superseded then
+      if cleared or superseded or had_plan then
         emit(self, "state_changed", { status = self.state.status, activity = self.state.activity })
       end
     end)

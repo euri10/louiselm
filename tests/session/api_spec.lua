@@ -7215,6 +7215,123 @@ T["new"]["keeps a Session alive through a long human permission wait and subsequ
   restore_processes(original_system)
 end
 
+-- Simulated direct answer from louiselm-mpxt0. Replay order, malformed
+-- blocks, plan changes and embedded resources are additional synthetic cases.
+T["answer parts"] = MiniTest.new_set()
+
+local function answer_chat(replay)
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }))
+  local session = replay and assert(api:load_session("agent", "a")) or assert(api:create_session("agent"))
+  local process = processes[1]
+  local chat =
+    assert(require("louiselm.ui.chat").new(api, { start_insert_on_switch = false, markdown_highlighting = false }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(session))
+  respond(process, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+  if not replay then
+    respond(process, 2, { sessionId = "a" })
+    assert(submit(session, "read"))
+  end
+  local function update(data)
+    notification(process, "session/update", { sessionId = "a", update = data })
+  end
+  local function lines()
+    return table.concat(nvim.api.nvim_buf_get_lines(assert(chat:buffer()), 0, -1, false), "\n")
+  end
+  return session, process, update, lines
+end
+
+for _, replay in ipairs({ false, true }) do
+  T["answer parts"]["safe labels in Chat and transcript, replay: " .. tostring(replay)] = function()
+    local session, process, update, lines = answer_chat(replay)
+    local chunks = 0
+    session:on(function(event)
+      if event.type == "chunk" then
+        chunks = chunks + 1
+      end
+    end)
+    for _, content in ipairs({
+      { type = "image", data = "PRIVATE", mimeType = "image/png" },
+      { type = "resource_link", uri = "https://PRIVATE.example/path?key=PRIVATE", name = "PRIVATE" },
+      { type = "audio", data = "PRIVATE", mimeType = "audio/wav" },
+      { type = "text", text = "done" },
+    }) do
+      update({ sessionUpdate = "agent_message_chunk", content = content })
+    end
+    update({ sessionUpdate = "plan", entries = { { content = "Check changes", status = "in_progress" } } })
+    respond(process, replay and 2 or 3, replay and {} or { stopReason = "end_turn" })
+    wait_ready(session)
+    assert(nvim.wait(3000, function()
+      return lines():find("done", 1, true) ~= nil
+    end))
+    local entries = session.transcript:snapshot()
+    local answer = "[image] [resource link] [audio] done"
+    MiniTest.expect.equality({ chunks, entries[#entries].text }, { 4, answer })
+    assert(lines():find(answer, 1, true) and lines():find("Plan 0/1 · Check changes (in progress)", 1, true))
+    assert(not lines():find("PRIVATE") and not nvim.json.encode(entries):find("PRIVATE"))
+    MiniTest.expect.equality(#process.writes, replay and 2 or 3)
+  end
+end
+
+T["answer parts"]["media only and broken links never fall back to raw fields"] = function()
+  local session, process, update, lines = answer_chat(false)
+  for _, content in ipairs({
+    { type = "image", data = "PRIVATE", text = "PRIVATE" },
+    { type = "resource_link", uri = {} },
+    { type = "resource_link", uri = "broken\nPRIVATE" },
+    { type = "resource_link", uri = "data:text/plain,PRIVATE" },
+    { type = "resource", resource = { blob = "PRIVATE" } },
+    { type = "audio", data = "PRIVATE" },
+  }) do
+    update({ sessionUpdate = "agent_message_chunk", content = content, text = "PRIVATE" })
+  end
+  respond(process, 3, { stopReason = "end_turn" })
+  wait_ready(session)
+  local answer = "[image] [invalid link] [invalid link] [resource link] [resource] [audio]"
+  MiniTest.expect.equality(nvim.trim(session.transcript:snapshot()[2].text), answer)
+  assert(nvim.wait(1000, function()
+    return lines():find(answer, 1, true) ~= nil
+  end))
+  assert(not lines():find("PRIVATE"))
+  MiniTest.expect.equality(session:inspect().unread_turn_id, nil)
+end
+
+T["answer parts"]["plan replaces its bounded step, clears and cannot carry over"] = function()
+  local session, process, update, lines = answer_chat(false)
+  local function plan(entries, expected)
+    update({ sessionUpdate = "plan", entries = entries })
+    assert(
+      nvim.wait(1000, function()
+        return expected and lines():find(expected, 1, true) ~= nil or not expected and not lines():find("Plan ")
+      end),
+      "missing or stale plan"
+    )
+  end
+  local first = { content = "Check\nfiles", status = "in_progress" }
+  local next_step = { content = "Read " .. string.rep("é", 200) .. "PRIVATE", status = "pending" }
+  plan({ first, next_step }, "Plan 0/2 · Check files (in progress)")
+  first.status = "completed"
+  plan({ first, next_step }, "Plan 1/2 · Read é")
+  assert(not lines():find("Check files") and not lines():find("PRIVATE") and lines():find("… (next)", 1, true))
+  next_step.status = "completed"
+  plan({ first, next_step }, "Plan 2/2")
+  assert(not lines():find("Read é"))
+  plan({ { content = "See data:image/png;base64,PRIVATE", status = "in_progress" } }, "Plan 0/1")
+  assert(not lines():find("PRIVATE"))
+  plan({}, nil)
+  plan({ { content = { data = "PRIVATE" }, status = "in_progress" } }, nil)
+  plan({ first }, "Plan 1/1")
+  respond(process, 3, { stopReason = "end_turn" })
+  assert(submit(session, "second"))
+  assert(nvim.wait(1000, function()
+    return not lines():find("Plan ")
+  end))
+  assert(not lines():find("PRIVATE"))
+end
+
 local function session_activity(process, state, session_id)
   notification(process, "session/update", {
     sessionId = session_id or "agent-acp",

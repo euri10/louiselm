@@ -255,6 +255,12 @@ Sessions                                                   *louiselm-sessions*
   afterward. Set 'nomousemoveevent' to disable hover. No mouse mappings are
   replaced. Headless Session APIs do not change these options.
 
+  Chat and the transcript mark non-text replies with labels such as [image],
+  [resource link] and [audio], including on Resume. LouiseLM leaves the
+  content and addresses hidden. Nothing opens or downloads automatically. When
+  the Agent sends a plan, the Chat header shows the completed count and a
+  short current or next step. Updates replace that summary.
+
   Prompt silence has no time limit. Use |:LouiselmCancel| to request Stop.
   After five seconds of silence, Chat shows No reply. Run |:LouiselmCancel|
   again to see which Sessions share the process. Keep waiting leaves them

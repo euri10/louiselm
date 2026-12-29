@@ -298,6 +298,7 @@ string|table
 - `manual_pair: { model: (boolean|string)?, effort: (boolean|string)? }?` -- Whole effective pair protected after an operator option change.
 - `mcp: louiselm.session.McpState` -- Safe snapshot of configured MCP servers and ACP forwarding, never connection health.
 - `name: string` -- User-facing session name.
+- `plan: { completed: integer, total: integer, step: string?, active: boolean }?` -- Latest progress with the first active or pending step.
 - `reader: (louiselm.session.ReaderState)?`
 - `reader_outcome: (louiselm.session.ReaderOutcome)?` -- Automatic reader decision or last job in this turn. Absent usage is unknown.
 - `recording_error: (louiselm.session.RecordingError)?` -- Storage failure or unresolved current Provider; subsequent dispatch requires recovery.
