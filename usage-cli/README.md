@@ -92,6 +92,9 @@ limits its record. `--format table` offers a human-readable tab-separated view.
 `sources` lists indexed metadata, freshness and diagnostics. Before an index
 exists, or with `--discover`, it lists known filesystem sources without importing
 them. `index --source FORMAT=PATH` adds an explicit file/archive directory.
+If a directory was missing, repeat the same index command after restoring
+it. Both tools clear the directory warning when they can read it again.
+Individual files that are still missing keep their own status.
 
 Exit codes: 0 success, 2 invalid query, 3 I/O/index integrity failure,
 4 partial indexing. Errors use JSON on stderr; results use stdout. Help/version

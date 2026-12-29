@@ -150,6 +150,15 @@ pub(crate) fn unavailable(connection: &mut Connection, source: &Source, code: &s
     Ok(())
 }
 
+// Both indexes record a missing root, but a successful directory scan
+// produces only files. Never remove retained file snapshots.
+pub(crate) fn clear_missing_directories(db: &Connection, directories: &[String]) -> Result<usize> {
+    Ok(db.execute(
+        "DELETE FROM sources WHERE state='missing' AND id IN (SELECT value FROM json_each(?))",
+        [serde_json::to_string(directories)?],
+    )?)
+}
+
 pub(crate) fn check_missing(connection: &mut Connection) -> Result<()> {
     let sources = connection
         .prepare("SELECT id,format,path FROM sources WHERE state IN ('indexed','partial')")?

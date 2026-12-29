@@ -69,7 +69,7 @@ pub(crate) fn roots() -> Result<Vec<(String, PathBuf)>> {
     ])
 }
 
-pub(crate) fn discover(all: bool, explicit: &[String]) -> Result<Vec<Source>> {
+pub(crate) fn discover(all: bool, explicit: &[String]) -> Result<(Vec<Source>, Vec<String>)> {
     let mut roots = if all { roots()? } else { Vec::new() };
     for item in explicit {
         let (format, path) = item
@@ -81,9 +81,15 @@ pub(crate) fn discover(all: bool, explicit: &[String]) -> Result<Vec<Source>> {
         roots.push((format.to_owned(), PathBuf::from(path)));
     }
     let mut found = Vec::new();
+    let mut directories = Vec::new();
     for (format, path) in roots {
         match fs::canonicalize(&path) {
-            Ok(path) => walk(&format, &path, &mut found, 0),
+            Ok(root) => {
+                if walk(&format, &root, &mut found, 0) {
+                    // A missing root was recorded under the supplied path.
+                    directories.push(source_id(&format, &path));
+                }
+            }
             Err(error) => found.push(source(
                 &format,
                 path,
@@ -97,11 +103,11 @@ pub(crate) fn discover(all: bool, explicit: &[String]) -> Result<Vec<Source>> {
     }
     found.sort_by(|a, b| a.id.cmp(&b.id));
     found.dedup_by(|a, b| a.id == b.id);
-    Ok(found)
+    Ok((found, directories))
 }
 
 pub(crate) fn report(options: &crate::cli::SourceQuery) -> Result<Value> {
-    let discovered = discover(true, &[])?;
+    let (discovered, _) = discover(true, &[])?;
     let signature = digest(&serde_json::to_vec(&json!([
         discovered,
         options.state,
@@ -149,40 +155,47 @@ pub(crate) fn report(options: &crate::cli::SourceQuery) -> Result<Value> {
     }
 }
 
+fn source_id(format: &str, path: &Path) -> String {
+    digest(format!("{format}:{}", path.display()).as_bytes())
+}
+
 fn source(format: &str, path: PathBuf, state: &str) -> Source {
-    let id = digest(format!("{format}:{}", path.display()).as_bytes());
     Source {
-        id,
+        id: source_id(format, &path),
         format: format.to_owned(),
         path,
         state: state.to_owned(),
     }
 }
 
-fn walk(format: &str, path: &Path, found: &mut Vec<Source>, depth: u32) {
+// True when the path itself was a directory we could read.
+fn walk(format: &str, path: &Path, found: &mut Vec<Source>, depth: u32) -> bool {
     if depth > 32 {
         found.push(source(format, path.into(), "depth_limit"));
-        return;
+        return false;
     }
     let Ok(meta) = fs::symlink_metadata(path) else {
         found.push(source(format, path.into(), "inaccessible"));
-        return;
+        return false;
     };
     if meta.file_type().is_symlink() {
         found.push(source(format, path.into(), "symlink_skipped"));
-        return;
+        return false;
     }
     if meta.is_dir() {
         let Ok(entries) = fs::read_dir(path) else {
             found.push(source(format, path.into(), "inaccessible"));
-            return;
+            return false;
         };
         for entry in entries {
             match entry {
-                Ok(entry) => walk(format, &entry.path(), found, depth + 1),
+                Ok(entry) => {
+                    walk(format, &entry.path(), found, depth + 1);
+                }
                 Err(_) => found.push(source(format, path.into(), "inaccessible")),
             }
         }
+        return true;
     } else if meta.is_file() && (depth == 0 || recognized(format, path)) {
         use std::os::unix::fs::MetadataExt;
         let state = if meta.uid() == rustix::process::getuid().as_raw() {
@@ -192,6 +205,7 @@ fn walk(format: &str, path: &Path, found: &mut Vec<Source>, depth: u32) {
         };
         found.push(source(format, path.to_path_buf(), state));
     }
+    false
 }
 
 fn recognized(format: &str, path: &Path) -> bool {

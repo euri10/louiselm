@@ -527,6 +527,20 @@ pub(super) fn import(db: &Connection, all: bool, explicit: &[String]) -> Result<
     refresh(db, all, explicit, false, false)
 }
 
+fn known_sources(db: &Connection) -> Result<Vec<Source>> {
+    Ok(db
+        .prepare("SELECT id,format,path,state FROM sources")?
+        .query_map([], |r| {
+            Ok(Source {
+                id: r.get(0)?,
+                format: r.get(1)?,
+                path: r.get::<_, String>(2)?.into(),
+                state: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 pub(super) fn refresh(
     db: &Connection,
     all: bool,
@@ -565,17 +579,7 @@ pub(super) fn refresh(
         mirror_ids: (!version).then(BTreeSet::new),
     };
     let mut inputs = explicit.to_vec();
-    let known = db
-        .prepare("SELECT id,format,path,state FROM sources")?
-        .query_map([], |r| {
-            Ok(Source {
-                id: r.get(0)?,
-                format: r.get(1)?,
-                path: r.get::<_, String>(2)?.into(),
-                state: r.get(3)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let known = known_sources(db)?;
     if version || (rebuild && !all && inputs.is_empty()) {
         for s in &known {
             if s.path.to_string_lossy().contains("[REDACTED]") {
@@ -586,7 +590,13 @@ pub(super) fn refresh(
             inputs.push(format!("{}={}", s.format, s.path.display()));
         }
     }
-    let mut sources = sources::discover(all, &inputs)?;
+    let (mut sources, directories) = sources::discover(all, &inputs)?;
+    if !preview {
+        let restored = crate::store::clear_missing_directories(db, &directories)?;
+        if restored > 0 {
+            run.changes.insert("restored_directories", restored as u64);
+        }
+    }
     for s in &known {
         if !s.path.try_exists()?
             && s.state != "missing"

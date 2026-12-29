@@ -26,11 +26,14 @@ fn fingerprint(path: &Path) -> Result<String> {
 }
 
 pub(crate) fn run(db: &Path, all: bool, explicit: &[String]) -> Result<(Value, u8)> {
-    let discovered = sources::discover(all, explicit)?;
+    let (discovered, directories) = sources::discover(all, explicit)?;
     let mut connection = store::open(db, true)?;
     // One published generation: queries continue to see the previous complete
     // snapshot while individual imports and canonical joins are prepared.
     connection.execute_batch("BEGIN IMMEDIATE")?;
+    if store::clear_missing_directories(&connection, &directories)? > 0 {
+        connection.execute("UPDATE meta SET value=value+1 WHERE key='generation'", [])?;
+    }
     store::check_missing(&mut connection)?;
     let mut indexed = 0;
     let mut skipped = 0;

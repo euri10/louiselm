@@ -180,6 +180,59 @@ fn gemini_document_cites_each_message_in_the_original_file() {
 }
 
 #[test]
+fn restored_directory_clears_only_its_missing_warning_in_both_indexes() {
+    let f = Fixture::new();
+    let root = f.0.join("late");
+    let source = format!("codex={}", root.display());
+    let index = ["index", "--source", &source];
+    f.recall(&index, 4);
+    f.ok(&index);
+    fs::create_dir(&root).unwrap();
+    let file = f.log("codex", "late/sample.jsonl", &[
+        json!({"type":"session_meta","payload":{"id":"s"}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":"mulberry"}}),
+    ]);
+    let only_file = ["index", "--source", &file];
+    f.recall(&only_file, 4);
+    f.ok(&only_file);
+    f.recall(&["index", "--rebuild", "--dry-run", "--source", &source], 0);
+    let warnings = || {
+        let rows = |v: Value| {
+            v["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|s| s["state"] == "missing" && s["path"] == root.to_str().unwrap())
+                .count()
+        };
+        (rows(f.ok(&["sources"])), rows(f.recall(&["sources"], 0)))
+    };
+    assert_eq!(warnings(), (1, 1));
+    let usage = f.ok(&index);
+    assert_eq!(usage["coverage"]["partial_or_unavailable_sources"], 0);
+    let recall = f.recall(&index, 0);
+    assert_eq!(warnings(), (0, 0));
+    assert_eq!(recall["coverage"]["state"], "indexed");
+    assert_eq!(f.ok(&index)["generation"], usage["generation"]);
+    assert_eq!(f.recall(&index, 0)["generation"], recall["generation"]);
+    fs::rename(&root, f.0.join("moved")).unwrap();
+    assert_eq!(f.run(&index).status.code(), Some(4));
+    assert_eq!(f.recall(&index, 4)["coverage"]["retained"], 1);
+    assert_eq!(warnings(), (1, 1));
+    assert_eq!(
+        f.recall(&["search", "mulberry"], 0)["rows"][0]["session_id"],
+        "codex:s"
+    );
+    assert_eq!(
+        f.ok(&["sources", "--state", "missing_retained_snapshot"])["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn one_body_serves_both_search_indexes() {
     let f = Fixture::new();
     let src = f.proxy();

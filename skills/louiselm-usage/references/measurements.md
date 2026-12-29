@@ -100,6 +100,8 @@ Discovery covers known current-user stores for Codex, Claude, OpenCode, Copilot,
 Gemini, ACP adapter/proxy and LouiseLM. It does not scan arbitrary home folders,
 other users, deleted histories or remote machines. Add an explicit local archive
 with `index --source FORMAT=PATH`; `schema` lists format identifiers.
+After restoring a missing archive directory, repeat the same scan to clear
+its warning. Check for individual files that are still missing.
 
 Refresh reparses changed files transactionally; unchanged JSONL files are hashed
 and skipped. Mutable SQLite stores use read-only snapshots. Malformed records,
