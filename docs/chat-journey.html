@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Follow a typed question into a LouiseLM Session, then see how Neovim folds tool rows and colors Markdown without changing the words.">
+<title>How a chat takes shape in Neovim</title>
+<style>
+:root{--bg:#f3f5f8;--card:#fff;--ink:#17202c;--soft:#566274;--line:#d3dae3;--p:#1f66d1;--c:#8a4bb8;--n:#1d7f4e;--a:#ae4d08;--sel:#e4ecf9;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#11161d;--card:#1a212b;--ink:#e7ecf3;--soft:#9eabbd;--line:#323d4b;--p:#74a9ff;--c:#cf9bf2;--n:#66cf98;--a:#f5a064;--sel:#233146;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:1180px;margin:auto;padding:28px 16px 60px}
+h1{font-size:clamp(1.5rem,4vw,2.1rem);line-height:1.2;margin:0 0 8px;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:0}
+.lead{max-width:70ch;margin:0 0 16px}
+a{color:var(--p)}
+button{cursor:pointer;background:none;color:inherit;font:inherit;border:0}
+:focus-visible{outline:3px solid var(--p);outline-offset:2px}
+.cols{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:20px;align-items:start}
+.map,.info{background:var(--card);border:1px solid var(--line);border-radius:10px}
+.info{position:sticky;top:12px;padding:18px;scroll-margin-top:10px}
+.info p{margin:4px 0 0}
+.info h3{font-size:.88rem;margin:14px 0 0;color:var(--soft)}
+.info .path{font-size:.9rem;margin:0 0 4px;font-weight:650}
+.screen{border:2px solid var(--line);border-radius:14px;padding:10px 14px;margin-top:6px;background:var(--bg)}
+details{margin-top:14px}
+summary{cursor:pointer;font-weight:600;font-size:.92rem}
+.src{list-style:none;padding:0;margin:6px 0 0;font:.82rem/1.45 ui-monospace,monospace;overflow-wrap:anywhere}
+.src li{margin-top:8px}
+.src span{color:var(--soft);display:block}
+.nav{display:flex;gap:10px;margin-top:16px}
+.nav button{flex:1;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-weight:600}
+.nav button:disabled{opacity:.45;cursor:default}
+.nav button:enabled:hover{background:var(--sel)}
+#return{display:none}
+.quiz{margin-top:32px;max-width:70ch}
+.quiz details{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.quiz p{margin:6px 0 0}
+footer{margin-top:32px;color:var(--soft);font-size:.88rem;max-width:75ch}
+@media(max-width:820px){
+  main{padding:18px 12px 40px}
+  .cols{grid-template-columns:minmax(0,1fr);gap:14px}
+  .info{position:static;padding:14px}
+  #return{display:block}
+}
+.key{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:.9rem;margin:0 0 14px}
+.key span{display:flex;align-items:center;gap:8px}
+.key i{width:34px;border-top:5px solid var(--ink)}
+.key i.local{width:12px;height:12px;border:0;border-radius:50%;background:var(--ink)}
+.map{overflow:clip}
+.head,.row{display:grid;grid-template-columns:218px minmax(0,1fr);align-items:center}
+.head{position:sticky;top:0;background:var(--card);z-index:1;border-bottom:1px solid var(--line);font-size:.82rem;font-weight:650;padding:8px 0}
+.head>b{padding-left:12px}
+.lanes{display:grid;grid-template-columns:repeat(4,1fr);text-align:center}
+.part{padding:9px 12px 5px;font-size:.85rem;font-weight:650;color:var(--soft);border-top:1px solid var(--line)}
+.head+.part{border:0}
+.row{width:100%;text-align:left;padding:0;min-height:40px;scroll-margin-top:40px}
+.row:hover{background:var(--bg)}
+.row[aria-current]{background:var(--sel);font-weight:650}
+.row:focus-visible{outline-offset:-3px}
+.name{display:flex;gap:8px;padding:4px 4px 4px 12px;font-size:.92rem;line-height:1.25}
+.name b{min-width:1.5em;text-align:right;font-variant-numeric:tabular-nums;color:var(--soft)}
+.track{position:relative;height:100%;background:linear-gradient(to right,transparent calc(50% - .5px),var(--line) 0 calc(50% + .5px),transparent 0) 0 0/25% 100%}
+.dot,.bar{position:absolute;top:50%;left:var(--start);background:currentColor;transform:translateY(-50%)}
+.dot{width:12px;height:12px;border-radius:50%;margin-left:-6px}
+.bar{height:5px;width:calc(var(--length) - 10px)}
+.bar::after{content:"";position:absolute;left:100%;top:50%;transform:translateY(-50%);border:7px solid transparent;border-left:11px solid;border-right:0}
+.bar.left{transform:translateY(-50%) rotate(180deg);transform-origin:left center}
+.screen{border-radius:3px}
+.screen small{display:block;color:var(--soft)}
+.screen pre{margin:6px 0 0;font: .94rem/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.colored .bold{font-weight:bold;color:var(--n)}
+.colored .label{color:var(--p);text-decoration:underline}
+.colored .target{color:var(--c)}
+#try{min-height:36px;margin-top:8px;color:var(--p);text-decoration:underline;padding:0;font-size:.9rem}
+@media(max-width:820px){
+  .head,.row{grid-template-columns:42% minmax(0,1fr)}
+  .head{font-size:clamp(.65rem,2.4vw,.82rem)}
+  .head>b{padding-left:6px}
+  .name{padding-left:4px;font-size:.85rem;gap:5px}
+  .row{min-height:44px}
+}
+</style>
+</head>
+<body>
+<main>
+<h1>How a chat takes shape in Neovim</h1>
+<p class="lead">You ask what color the door is. An <b>Agent</b> checks a note and replies in pieces. The chat joins the letters. Neovim colors them as you read.</p>
+<p class="lead">Pick a step or use the arrow keys. Try the fold in step 9 and the colors in step 11.</p>
+<div class="key"><span><i></i>Pass a message</span><span><i class="local"></i>Stay in one place</span></div>
+
+<div class="cols">
+<nav class="map" id="map" aria-label="The steps of a chat">
+  <div class="head"><b>Step</b><div class="lanes" id="lanes"></div></div>
+</nav>
+<section class="info" id="info" aria-labelledby="title" tabindex="-1">
+  <div aria-live="polite" aria-atomic="true">
+    <p class="path" id="path"></p>
+    <h2 id="title"></h2>
+    <p id="story"></p>
+    <div class="screen">
+      <small id="caption"></small>
+      <pre id="sample"></pre>
+      <button id="try" hidden></button>
+    </div>
+    <h3>Why this way?</h3>
+    <p id="why"></p>
+    <h3>What it costs</h3>
+    <p id="cost"></p>
+  </div>
+  <details><summary>Show the code files</summary><ul class="src" id="files"></ul></details>
+  <div class="nav"><button id="back">Back</button><button id="return">Steps</button><button id="next">Next</button></div>
+</section>
+</div>
+
+<section class="quiz">
+<h2>Can you explain it now?</h2>
+<details><summary>What happens if the Agent sends only half a word?</summary>
+<p>The chat shows the letters it has. The next piece can finish the word on the same line. A piece can even end in the middle of a Markdown link.</p></details>
+<details><summary>Do the colors change what I copy?</summary>
+<p>No. Try step 11. The stars, brackets and link target stay in the line when the colors change. You can copy them all.</p></details>
+<details><summary>Where did the two successful tools go?</summary>
+<p>They are still in the buffer. Press <b>za</b> on the fold to see the rows. To read a tool result, put the cursor on its row and use <b>:LouiselmInspectTool</b>.</p></details>
+</section>
+<footer>
+<p><b>Editor</b> means Neovim. <b>Chat</b> is the part of LouiseLM that reads your draft and draws the conversation. The <b>Session</b> keeps track of one conversation with one <b>Agent</b>.</p>
+<p>The example is invented. The Session starts idle and the Agent can use both tools. The pictures show parts of the chat with the usual Markdown highlighting. The file type and colors are set up when the chat opens.</p>
+<p>See <a href="map.html">the map of LouiseLM</a> or follow <a href="phone-journey.html">a question from your phone</a>.</p>
+</footer>
+</main>
+<script>
+const S=[
+{
+  "t": "Type a draft",
+  "a": 0,
+  "b": 0,
+  "w": "Neovim calls a page of text a buffer. The chat is one of these pages. Your draft starts after the > sign at the bottom. A mark follows it as lines appear above.",
+  "label": "In Neovim",
+  "s": "> What color is the door? Link the note.",
+  "y": "The chat keeps plain text in memory. Neovim draws the Agent’s name above a reply. Writing the name into the answer would put it in the text you copy or search.",
+  "cost": "What you copy can look different from the screen. The > sign comes along. The name above the reply stays behind.",
+  "f": [
+    ["lua/louiselm/ui/chat/buffer.lua", ["M.new", "mark_prompt"]],
+    ["lua/louiselm/ui/chat/decorations.lua", ["Decorations:answer", "draw"]]
+  ]
+},
+{
+  "t": "Press Enter",
+  "a": 0,
+  "b": 1,
+  "w": "In Insert mode, Enter tells the chat to read the whole draft. It takes off the > prefix on each line. It keeps the line breaks you typed.",
+  "label": "The question without the prompt sign",
+  "s": "What color is the door? Link the note.",
+  "y": "Reading only the first line used to leave the rest behind. Now a second line travels with the first, even if it changes the whole request.",
+  "cost": "If you want to add a line in Insert mode, a plain Enter would send too soon. In Normal mode, Enter takes you back to the draft.",
+  "f": [
+    ["lua/louiselm/ui/chat/buffer.lua", ["M.new", "Buffer:prompt_text"]],
+    ["lua/louiselm/ui/chat/init.lua", ["Chat:submit"]],
+    ["lua/louiselm/ui/chat/draft.lua", ["Draft:prompt_text"]]
+  ]
+},
+{
+  "t": "Save a place in line",
+  "a": 1,
+  "b": 2,
+  "w": "A Session is one conversation with one Agent. The chat gives this Session a copy of the question and any material you attached. It uses a queue even when the Agent is free.",
+  "label": "Once the queue saves the question, you can type again",
+  "s": "> ",
+  "y": "One waiting draft could be overwritten by the next message. The queue keeps each instruction separate. New typing cannot change a question already in line.",
+  "cost": "The private queue can hold your words on disk. A busy Agent makes you wait. You can review waiting work in :LouiselmQueue.",
+  "f": [
+    ["lua/louiselm/ui/chat/init.lua", ["queue_prompt"]],
+    ["lua/louiselm/session/lifecycle.lua", ["Session:enqueue"]],
+    ["lua/louiselm/session/queue.lua", ["Queue:enqueue", "commit", "pump"]]
+  ]
+},
+{
+  "t": "Record the turn",
+  "a": 2,
+  "b": 2,
+  "w": "When the Session is ready, it takes the next instruction. It saves the start of a turn in SQLite. A turn is one instruction and the Agent’s work on it.",
+  "label": "Examples of facts in the turn record",
+  "s": "Agent · Model · start time",
+  "y": "Recording only at the end could miss work that stops halfway through. The start record keeps the settings used for this turn. It leaves out the question itself.",
+  "cost": "If this write fails, the question waits. The chat says “Prompt not sent” and gives a reason. Check the queue before trying again.",
+  "f": [
+    ["lua/louiselm/session/lifecycle.lua", ["Session:prompt", "prepare_prompt", "reject_prompt"]],
+    ["lua/louiselm/session/recording.lua", ["Store:append", "Store:flush"]],
+    ["lua/louiselm/ui/chat/init.lua", ["handle_event"]]
+  ]
+},
+{
+  "t": "Ask the Agent",
+  "a": 2,
+  "b": 3,
+  "w": "The Session passes the words and a conversation ID to the Agent program. The chat puts the sent question above your new draft. The Agent may now use a remote Model.",
+  "label": "In Neovim",
+  "s": "> What color is the door? Link the note.\n\n> ",
+  "y": "With one shared language, the Agent Client Protocol (ACP), the plugin can talk to many Agents. It uses the ID to keep the conversation straight even when you switch windows.",
+  "cost": "Sending the message only means the local write worked. You still need a reply to know what happened.",
+  "f": [
+    ["lua/louiselm/acp/init.lua", ["Client:prompt", "Client:request"]],
+    ["lua/louiselm/acp/transport.lua", ["Transport:send"]],
+    ["lua/louiselm/ui/chat/buffer.lua", ["Buffer:queued_prompt"]]
+  ]
+},
+{
+  "t": "Hear about a tool",
+  "a": 3,
+  "b": 2,
+  "w": "The Agent uses a tool to find the note. It reports the call, then sends updates. The Session checks the conversation ID. Each tool call has its own ID too.",
+  "label": "Two updates for the same call",
+  "s": "Find note  ·  Running\nFind note  ·  Completed",
+  "y": "Adding a new line for every update would repeat the same job. The chat can change one row from “Running” to “Completed” while other tools have their own rows.",
+  "cost": "The row shows the latest state. Put the cursor on it and use :LouiselmInspectTool to see the details the Agent supplied.",
+  "f": [
+    ["lua/louiselm/session/lifecycle.lua", ["handle_notification"]],
+    ["lua/louiselm/session/transcript.lua", ["Transcript:record", "merge_tool_call"]],
+    ["lua/louiselm/ui/chat/status.lua", ["M.tool_status", "M.tool_label"]],
+    ["lua/louiselm/ui/chat/init.lua", ["Chat:inspect_tool"]]
+  ]
+},
+{
+  "t": "Draw short rows",
+  "a": 1,
+  "b": 0,
+  "w": "The chat gives the tool a short caption. Here the Agent finds the note, then reads it. Both calls succeed. Neovim shows a check mark in place of each success label.",
+  "label": "Two tool rows before the answer",
+  "s": "    ✓ Find note\n    ✓ Read note",
+  "y": "Commands can contain lots of punctuation. Reading every mark as Markdown used too much memory in long chats. Four spaces at the start tell the Markdown reader to treat the row as code.",
+  "cost": "The spaces come along when you copy a row. A long caption ends in an ellipsis. Copying a success gives you the word “Completed” behind the check mark.",
+  "f": [
+    ["lua/louiselm/ui/chat/init.lua", ["observe_view_event", "handle_event"]],
+    ["lua/louiselm/ui/chat/buffer.lua", ["Buffer:render", "anchor_row"]],
+    ["lua/louiselm/ui/chat/status.lua", ["M.tool_label"]]
+  ]
+},
+{
+  "t": "Get the first letters",
+  "a": 3,
+  "b": 2,
+  "w": "The Agent starts the reply. It can send even part of a word. The Session keeps the text in order and tells the chat about each piece.",
+  "label": "First piece from the Agent",
+  "s": "**Bl",
+  "y": "If the Agent waited for a whole answer, you would see nothing while it wrote. Sending small pieces lets you read along.",
+  "cost": "For a moment you may see half a word or just the opening marks for bold text.",
+  "f": [
+    ["lua/louiselm/acp/transport.lua", ["process_stdout"]],
+    ["lua/louiselm/acp/init.lua", ["receive_message"]],
+    ["lua/louiselm/session/lifecycle.lua", ["handle_notification", "emit"]],
+    ["lua/louiselm/session/transcript.lua", ["Transcript:record", "append_text"]]
+  ]
+},
+{
+  "t": "Fold finished work",
+  "a": 2,
+  "b": 1,
+  "w": "The first words reach the chat. The tool rows above them can now close into a fold. A fold keeps the lines in the buffer and shows just one line in their place.",
+  "label": "A closed fold above the first letters",
+  "s": "▸  2 tools\n\n**Bl",
+  "y": "Showing every successful call can push the answer far down the screen. Consecutive successes fold together. A single successful call with a long title can fold too. Failures stay visible.",
+  "cost": "Press za on a fold to open it. This reveals the rows or a long title. The tool inspector is where you look for the actual result.",
+  "f": [
+    ["lua/louiselm/ui/chat/init.lua", ["observe_view_event", "handle_event"]],
+    ["lua/louiselm/ui/chat/buffer.lua", ["Buffer:render", "close_tool_fold_run", "toggle_chat_fold"]],
+    ["lua/louiselm/ui/chat/decorations.lua", ["summary"]]
+  ],
+  "expanded": "    ✓ Find note\n    ✓ Read note\n\n**Bl"
+},
+{
+  "t": "Join the pieces",
+  "a": 1,
+  "b": 0,
+  "w": "The Agent sends the rest of the word and the closing stars. The chat adds them to the last line. It starts another line when it finds a line break.",
+  "label": "The letters in the buffer",
+  "s": "**Blue**. See [note](#door).",
+  "y": "A new row for every piece would break words apart. Joining the pieces above your draft also lets you type your next question while the reply grows.",
+  "cost": "The chat must keep track of two places as lines move, the end of the answer and the start of your draft.",
+  "f": [
+    ["lua/louiselm/ui/chat/buffer.lua", ["Buffer:render", "mark_prompt"]],
+    ["lua/louiselm/ui/chat/init.lua", ["handle_event"]]
+  ]
+},
+{
+  "t": "Add Markdown colors",
+  "a": 0,
+  "b": 0,
+  "w": "Imagine using colored pencils on the same words. Neovim’s built-in reader, Tree-sitter, spots pairs of stars and the parts of a link. Your color scheme tells Neovim how to draw each part.",
+  "label": "Try it on the same line",
+  "s": "**Blue**. See [note](#door).",
+  "paint": true,
+  "y": "LouiseLM uses the reader already in Neovim. This keeps the chat in one buffer and avoids an extra Markdown plugin. In a test, a separate rich preview was slow to draw long commands.",
+  "cost": "Your theme may look different. You still see Markdown source. For example, a table can have uneven columns.",
+  "f": [
+    ["lua/louiselm/ui/chat/init.lua", ["M.new"]],
+    ["lua/louiselm/ui/chat/buffer.lua", ["M.new"]]
+  ]
+},
+{
+  "t": "Give chat its own type",
+  "a": 0,
+  "b": 0,
+  "w": "A file type is a name tag. The chat wears the tag “louiselm-session”. When it opens, LouiseLM also asks Neovim to use the Markdown reader. The tag and the reader do different jobs.",
+  "label": "Two settings for the same buffer",
+  "s": "File type    louiselm-session\nReader       markdown",
+  "y": "The old “markdown” tag made an image plugin look through the whole conversation on each keystroke. The chat has its own tag so typing can skip that extra work.",
+  "cost": "Other extras that switch on only for Markdown files may skip the chat too.",
+  "f": [
+    ["lua/louiselm/ui/chat/buffer.lua", ["M.new"]]
+  ]
+},
+{
+  "t": "Keep the whole link",
+  "a": 0,
+  "b": 0,
+  "w": "Look at the word note. The brackets mark the label. The part in parentheses says where it points. The stars around Blue are still there too.",
+  "label": "The target stays visible, even after another prompt",
+  "s": "**Blue**. See [note](#door).",
+  "paint": true,
+  "y": "Hiding the marks can leave just the label. You lose sight of the destination. LouiseLM puts an invisible mark over the whole buffer that tells Neovim to show every character. Its end follows the draft as it moves.",
+  "cost": "Those characters take room. A long link can wrap onto another screen line. A successful tool row gets one exception for its short check mark.",
+  "f": [
+    ["lua/louiselm/ui/chat/buffer.lua", ["M.new", "Buffer:show", "anchor_row"]]
+  ]
+},
+{
+  "t": "Finish the turn",
+  "a": 3,
+  "b": 2,
+  "w": "The Agent sends a final result. The Session tells the chat the turn is over. In this example the whole answer is already on screen. You can ask the next question.",
+  "label": "In Neovim",
+  "s": "> What color is the door? Link the note.\n\n▸  2 tools\n\n**Blue**. See [note](#door).\n\n> ",
+  "paint": true,
+  "y": "A pause between words can mean the Agent is still working. A separate result tells the Session when to finish, even if the answer looked complete a moment ago.",
+  "cost": "If the connection breaks first, the words on screen alone cannot tell you whether the work finished.",
+  "f": [
+    ["lua/louiselm/session/lifecycle.lua", ["handle_prompt_result", "complete_turn"]],
+    ["lua/louiselm/ui/chat/init.lua", ["handle_event"]],
+    ["lua/louiselm/ui/chat/buffer.lua", ["Buffer:finish_turn"]]
+  ]
+}
+];
+
+const byId = id => document.getElementById(id);
+const info = byId("info"), back = byId("back"), next = byId("next");
+const narrow = matchMedia("(max-width:820px)");
+let current = 0;
+
+function showCode(files) {
+  byId("files").replaceChildren(...files.map(([path, names]) => {
+    const item = document.createElement("li"), functions = document.createElement("span");
+    functions.textContent = names.join(", ");
+    for (const segment of path.split(/(?<=\/)/)) item.append(segment, document.createElement("wbr"));
+    item.append(functions);
+    return item;
+  }));
+}
+
+// Source files are siblings. The site puts each guide in its own directory.
+if (location.pathname.endsWith("/") || location.pathname.endsWith("/index.html")) {
+  for (const link of document.querySelectorAll("a[href$='.html']")) {
+    link.href = "../" + link.getAttribute("href").slice(0, -5) + "/" + (location.protocol === "file:" ? "index.html" : "");
+  }
+}
+
+const lanes = ["Editor", "Chat", "Session", "Agent"];
+const colors = ["var(--p)", "var(--n)", "var(--c)", "var(--a)"];
+const sections = {0:"From draft to Agent", 5:"The Agent works", 9:"How the words appear", 13:"The result"};
+const map = byId("map");
+function element(tag, style, text) {
+  const node = document.createElement(tag);
+  node.className = style;
+  if (text) node.textContent = text;
+  return node;
+}
+lanes.forEach((lane, i) => {
+  const name = element("span", "", lane);
+  name.style.color = colors[i];
+  byId("lanes").append(name);
+});
+
+function route({a, b}) {
+  return a === b ? "In the " + lanes[a] : lanes[a] + " → " + lanes[b];
+}
+const rows = S.map((step, index) => {
+  if (sections[index]) map.append(element("div", "part", sections[index]));
+  const row = element("button", "row");
+  row.tabIndex = -1;
+  row.setAttribute("aria-label", "Step " + (index + 1) + ". " + step.t + ". " + route(step));
+  const name = element("span", "name");
+  name.append(element("b", "", index + 1), element("span", "", step.t));
+  const track = element("span", "track");
+  track.style.color = colors[step.a];
+  track.style.setProperty("--start", 12.5 + 25 * step.a + "%");
+  track.append(element("span", "dot"));
+  if (step.a !== step.b) {
+    track.style.setProperty("--length", 25 * Math.abs(step.b - step.a) + "%");
+    track.append(element("span", step.b > step.a ? "bar" : "bar left"));
+  }
+  row.append(name, track);
+  row.onclick = () => select(index);
+  map.append(row);
+  return row;
+});
+
+function example(step) {
+  const sample = byId("sample"), toggle = byId("try");
+  byId("caption").textContent = step.label;
+  sample.textContent = step.s;
+  const interactive = step.paint || step.expanded;
+  if (!interactive && document.activeElement === toggle) info.focus({preventScroll:true});
+  toggle.hidden = !interactive;
+  if (step.paint) {
+    // Change only the style. Keep every character available for copying.
+    const styles = {"**Blue**":"bold", "[note]":"label", "(#door)":"target"};
+    const parts = step.s.split(/(\*\*Blue\*\*|\[note\]|\(#door\))/);
+    sample.replaceChildren(...parts.map(text => styles[text] ? element("span", styles[text], text) : text));
+    sample.className = "colored";
+    toggle.textContent = "Take the colors off";
+    toggle.onclick = () => {
+      const on = sample.classList.toggle("colored");
+      toggle.textContent = on ? "Take the colors off" : "Put the colors back";
+    };
+  } else if (step.expanded) {
+    let open = false;
+    toggle.textContent = "Open the fold";
+    toggle.onclick = () => {
+      open = !open;
+      sample.textContent = open ? step.expanded : step.s;
+      toggle.textContent = open ? "Close the fold" : "Open the fold";
+    };
+  }
+}
+
+function show(index) {
+  rows[current].removeAttribute("aria-current");
+  rows[current].tabIndex = -1;
+  current = index;
+  const part = S[index];
+  rows[index].tabIndex = 0;
+  rows[index].setAttribute("aria-current", "step");
+  byId("title").textContent = (index + 1) + ". " + part.t;
+  byId("story").textContent = part.w;
+  byId("why").textContent = part.y;
+  byId("cost").textContent = part.cost;
+  showCode(part.f);
+  back.disabled = index === 0;
+  next.disabled = index === S.length - 1;
+  byId("path").textContent = route(part);
+  byId("path").style.color = colors[part.a];
+  example(part);
+}
+
+function select(index) {
+  show(index);
+  if (narrow.matches) {
+    info.focus({preventScroll:true});
+    info.scrollIntoView({block:"start"});
+  }
+}
+function move(index) {
+  show(index);
+  if (narrow.matches) info.scrollIntoView({block:"start"});
+  else rows[current].scrollIntoView({block:"nearest"});
+  if (back.disabled) next.focus({preventScroll:true});
+  if (next.disabled) back.focus({preventScroll:true});
+}
+back.onclick = () => move(current - 1);
+next.onclick = () => move(current + 1);
+byId("return").onclick = () => rows[current].focus();
+document.querySelector(".cols").addEventListener("keydown", event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const delta = {ArrowRight:1, ArrowDown:1, ArrowLeft:-1, ArrowUp:-1}[event.key];
+  if (!delta) return;
+  const row = rows.indexOf(event.target);
+  if (row < 0 && (event.key === "ArrowUp" || event.key === "ArrowDown")) return;
+  event.preventDefault();
+  const index = Math.max(0, Math.min(S.length - 1, (row < 0 ? current : row) + delta));
+  if (row < 0) move(index);
+  else {
+    show(index);
+    rows[current].focus();
+  }
+});
+show(0);
+</script>
+</body>
+</html>
