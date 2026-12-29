@@ -16,10 +16,10 @@ works without it. You need Linux with a systemd user session and Git.
    ```sh
    git clone https://github.com/euri10/louiselm.git
    cd louiselm
-   ./scripts/install-capture-service --release 0.3.0
+   ./scripts/install-capture-service --release 0.3.1
    ```
 
-   Use the number from an exact release tag such as `capture-v0.3.0`.
+   Use the number from an exact release tag such as `capture-v0.3.1`.
    The script checks both checksums, the version and the metadata. It puts
    the program in `~/.local/bin/louiselm-capture`. The systemd user unit
    and example settings come from the checkout. The script creates

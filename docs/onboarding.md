@@ -78,7 +78,7 @@ Review `quickstart.lua` in that folder. If the download failed, use the
 The file and the plugin come from `main`, the newest code.
 Neovim keeps the downloaded version until you run `:lua vim.pack.update()`.
 To choose a published version, add its tag as `version` next to `src`, for
-example `version = "plugin-v0.4.2"`. The
+example `version = "plugin-v0.5.0"`. The
 [release guide](https://github.com/euri10/louiselm/blob/main/docs/releases.md#installation-and-pinning)
 names the current tag.
 
