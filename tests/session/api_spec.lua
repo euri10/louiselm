@@ -758,6 +758,22 @@ for _, shared in ipairs({ false, true }) do
     end
     local process = processes[1]
     local chat, shows = stop_chat(api, a)
+    local function waiting()
+      local marks = nvim.api.nvim_buf_get_extmarks(assert(chat:buffer()), -1, 0, -1, { details = true })
+      for _, mark in ipairs(marks) do
+        for _, chunk in ipairs(mark[4].virt_text or {}) do
+          if chunk[1]:find("waiting", 1, true) then
+            return chunk[1]
+          end
+        end
+      end
+    end
+    assert(a:enqueue("second", function(id, err)
+      assert(id, err)
+    end))
+    assert(nvim.wait(3000, function()
+      return waiting() == "1 waiting · :LouiselmQueue"
+    end))
     assert(chat:cancel())
     advance(5300)
     local recovery = assert(a:inspect().stop_recovery, "no recovery after Stop")
@@ -780,6 +796,8 @@ for _, shared in ipairs({ false, true }) do
     assert(nvim.wait(3000, function()
       return shows("outcome uncertain") and shows(":LouiselmResume") and shows("> keep draft")
     end))
+    MiniTest.expect.equality(waiting(), nil)
+    MiniTest.expect.equality({ chat:manage_queue() }, { false, "Session is closed" })
     respond(process, shared and 4 or 3, { stopReason = "cancelled" })
     advance(720000)
     MiniTest.expect.equality({ a:inspect().status, a:inspect().stop_recovery }, { "disposed" })

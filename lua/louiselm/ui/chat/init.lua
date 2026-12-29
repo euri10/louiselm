@@ -1472,6 +1472,14 @@ local function acknowledge_display(self, view)
   end
 end
 
+local function update_queue_indicator(view, queue)
+  if not queue.disposed and (#queue.entries > 0 or queue.paused or queue.uncertain) then
+    view.renderer:queue_indicator(#queue.entries, queue.paused or queue.uncertain)
+  else
+    view.renderer:clear_queue_indicator()
+  end
+end
+
 ---@param self louiselm.ui.Chat
 ---@param view louiselm.ui.ChatView
 ---@param event louiselm.session.Event
@@ -1728,11 +1736,7 @@ local function handle_event(self, view, event, completed_state, cancelled)
         view.renderer:append({ "Queue: " .. queue.reason })
       end
     end
-    if #queue.entries > 0 or queue.paused or queue.uncertain then
-      view.renderer:queue_indicator(#queue.entries, queue.paused or queue.uncertain)
-    else
-      view.renderer:clear_queue_indicator()
-    end
+    update_queue_indicator(view, queue)
   end
 end
 
@@ -2330,10 +2334,7 @@ local function attach_session(self, session, background)
       view.rendered_turn_id = state.unread_turn_id
     end
   end
-  local queue = session:queue_inspect()
-  if #queue.entries > 0 or queue.paused or queue.uncertain then
-    view.renderer:queue_indicator(#queue.entries, queue.paused or queue.uncertain)
-  end
+  update_queue_indicator(view, session:queue_inspect())
   local buffer = view.renderer.buffer
   local suspension
   if not background then
@@ -3276,6 +3277,9 @@ function Chat:manage_queue()
     return false, "no chat session is attached"
   end
   local queue = view.session:queue_inspect()
+  if queue.disposed or view.session:inspect().status == "disposed" then
+    return false, "Session is closed"
+  end
   local choices = {}
   if queue.paused and not queue.uncertain then
     choices[#choices + 1] = { action = "continue", label = "Continue queue" }

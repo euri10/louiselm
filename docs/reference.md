@@ -377,8 +377,9 @@ If the Agent stays silent for five seconds after Stop, Chat shows **No reply**.
 Run `:LouiselmCancel` again to review the affected Session and any others
 sharing its process. **Keep waiting** leaves everything open. **Close this
 Session** keeps your draft and discards queued prompts. Other Sessions stay
-open. The outcome of the interrupted turn is uncertain. Check the work before
-sending again. Use `:LouiselmResume` to reload a saved conversation yourself.
+open. Once closed, Chat hides the waiting count and `:LouiselmQueue` offers
+no actions. The outcome of the interrupted turn is uncertain. Check the work
+before sending again. Use `:LouiselmResume` to reload a saved conversation yourself.
 A reply clears the offer. Ordinary prompts have no silence timeout.
 
 If `sqlite3` is missing before Send can save the instruction, Chat keeps

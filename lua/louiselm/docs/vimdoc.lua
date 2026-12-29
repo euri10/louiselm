@@ -474,7 +474,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Prompt silence has no time limit. Use :LouiselmCancel to request Stop. After five seconds of silence, Chat shows No reply. Run :LouiselmCancel again to see which Sessions share the process. Keep waiting leaves them open. Close this Session keeps your draft and discards queued prompts. Other Sessions stay open. The outcome is uncertain. Check the work before sending again. A reply clears the offer. LouiseLM never resubmits an interrupted prompt automatically.",
+        "Prompt silence has no time limit. Use :LouiselmCancel to request Stop. After five seconds of silence, Chat shows No reply. Run :LouiselmCancel again to see which Sessions share the process. Keep waiting leaves them open. Close this Session keeps your draft and discards queued prompts. Other Sessions stay open. Once closed, Chat hides the waiting count and :LouiselmQueue offers no actions. The interrupted turn has an uncertain outcome. Check the work before sending again. A reply clears the offer. LouiseLM never resubmits an interrupted prompt automatically.",
         context
       )
       append_prose(

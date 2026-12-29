@@ -283,9 +283,10 @@ Sessions                                                   *louiselm-sessions*
   After five seconds of silence, Chat shows No reply. Run |:LouiselmCancel|
   again to see which Sessions share the process. Keep waiting leaves them
   open. Close this Session keeps your draft and discards queued prompts. Other
-  Sessions stay open. The outcome is uncertain. Check the work before sending
-  again. A reply clears the offer. LouiseLM never resubmits an interrupted
-  prompt automatically.
+  Sessions stay open. Once closed, Chat hides the waiting count and
+  |:LouiselmQueue| offers no actions. The interrupted turn has an uncertain
+  outcome. Check the work before sending again. A reply clears the offer.
+  LouiseLM never resubmits an interrupted prompt automatically.
 
   Delegated Sessions have a separate operation deadline. Expiry shows Timed
   out after the configured duration. In a stopped ordinary Session with a

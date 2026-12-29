@@ -1134,6 +1134,7 @@ T["Session Disposal completes only after its saved waiting work is fenced"] = fu
   end)
   MiniTest.expect.equality(finished, nil)
   MiniTest.expect.equality(session:inspect().status, "disposing")
+  MiniTest.expect.equality(session:queue_inspect().entries[1].display_text, "waiting at disposal")
   MiniTest.expect.equality({ session:prompt("late") }, { nil, "session is not ready" })
   release()
   wait_for(function()
@@ -1141,6 +1142,8 @@ T["Session Disposal completes only after its saved waiting work is fenced"] = fu
   end)
   MiniTest.expect.equality({ finished, failure }, { true })
   MiniTest.expect.equality(session:inspect().status, "disposed")
+  MiniTest.expect.equality(session:queue_inspect().disposed, true)
+  MiniTest.expect.equality(session:queue_inspect().entries[1].display_text, "waiting at disposal")
 end
 
 for _, outcome in ipairs({ "absent", "hardlinked", "unlinked again" }) do
