@@ -329,6 +329,8 @@ fn request(
 struct Editor {
     process: Process,
     reports: mpsc::Receiver<String>,
+    // Each Agent leads its own group, so the editor's group cannot account for it.
+    agents: Vec<ProcessId>,
     group_active: bool,
 }
 
@@ -376,15 +378,18 @@ impl Editor {
                 }
             }
         });
-        let editor = Self {
+        let mut editor = Self {
             process: Process(child),
             reports,
+            agents: Vec::new(),
             group_active: true,
         };
         let targets = editor.report();
+        let pid = editor.process.0.id();
+        editor.agents = live_processes(|stat| stat.parent == pid && stat.group != pid);
         assert!(
-            live_group_members(editor.process.0.id()).len() >= 3,
-            "echo Agents must share the owned editor group"
+            editor.agents.len() >= 2,
+            "both echo Agents must run in their own process groups"
         );
         (editor, targets)
     }
@@ -436,9 +441,11 @@ impl Editor {
             return Err("could not stop the disposable editor process group".into());
         }
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !live_group_members(pid).is_empty() {
+        // The Agents exit when the editor's end of their input closes.
+        while !live_processes(|stat| stat.group == pid || self.agents.contains(&stat.id)).is_empty()
+        {
             if Instant::now() >= deadline {
-                return Err("disposable editor process group still has live members".into());
+                return Err("disposable editor or its Agents are still live".into());
             }
             thread::sleep(Duration::from_millis(10));
         }
@@ -460,31 +467,50 @@ impl Drop for Editor {
     }
 }
 
-fn process_stat(pid: u32) -> Option<(char, u32)> {
+// A PID alone can be reused. Its start time makes it unique on this boot.
+#[derive(Clone, Copy, PartialEq)]
+struct ProcessId {
+    pid: u32,
+    started: u64,
+}
+
+struct ProcessStat {
+    id: ProcessId,
+    state: char,
+    parent: u32,
+    group: u32,
+}
+
+fn process_stat(pid: u32) -> Option<ProcessStat> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let fields = stat
         .rsplit_once(") ")?
         .1
         .split_whitespace()
         .collect::<Vec<_>>();
-    Some((
-        fields.first()?.chars().next()?,
-        fields.get(2)?.parse().ok()?,
-    ))
+    Some(ProcessStat {
+        id: ProcessId {
+            pid,
+            started: fields.get(19)?.parse().ok()?,
+        },
+        state: fields.first()?.chars().next()?,
+        parent: fields.get(1)?.parse().ok()?,
+        group: fields.get(2)?.parse().ok()?,
+    })
 }
 
 fn process_state(pid: u32) -> Option<char> {
-    process_stat(pid).map(|(state, _)| state)
+    process_stat(pid).map(|stat| stat.state)
 }
 
-fn live_group_members(group: u32) -> Vec<u32> {
+fn live_processes(matches: impl Fn(&ProcessStat) -> bool) -> Vec<ProcessId> {
     fs::read_dir("/proc")
         .unwrap()
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
-            let (state, process_group) = process_stat(pid)?;
-            (process_group == group && state != 'Z').then_some(pid)
+            let stat = process_stat(pid)?;
+            (stat.state != 'Z' && matches(&stat)).then_some(stat.id)
         })
         .collect()
 }
