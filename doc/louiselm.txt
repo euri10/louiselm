@@ -184,7 +184,9 @@ Sessions                                                   *louiselm-sessions*
   Each Chat Session has an ordered queue of up to 20 waiting instructions.
   Send freezes the visible text and selected context. An unsent draft stays in
   the composer. Use |:LouiselmQueue| to inspect, cancel, replace or reorder
-  waiting entries and to Continue after Stop or failure. After a confirmed
+  waiting entries and to Continue after Stop or failure. A usage limit reset
+  never sends waiting instructions. If the queue is paused, open
+  |:LouiselmQueue| and choose Continue queue after review. After a confirmed
   Stop, an empty queue resumes on its own. If you reject an edit and the Agent
   cancels the turn, you can send a new question once the queue is empty and
   the outcome is known. Instructions submitted before cancellation finishes

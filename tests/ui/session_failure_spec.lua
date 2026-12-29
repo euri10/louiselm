@@ -24,7 +24,14 @@ local function fixture()
   local chat = assert(Chat.new(api, { start_insert_on_switch = false }))
   MiniTest.finally(function()
     chat:dispose()
-    assert(api:dispose())
+    local disposed, disposal_error
+    assert(api:dispose(function(ok, err)
+      disposed, disposal_error = ok, err
+    end))
+    await(function()
+      return disposed ~= nil
+    end)
+    assert(disposed, disposal_error)
     local flushed
     api:flush_recording(function(err)
       assert(not err)
@@ -140,6 +147,53 @@ T["a stopped background turn stays red across idle, another wake and focus until
     return other:inspect().status == "ready" and bar():find("LouiselmStatusReady#Your turn", 1, true) ~= nil
   end)
   MiniTest.expect.equality(other:inspect().session_failure, nil)
+end
+
+T["queued limit"] = MiniTest.new_set({ parametrize = { { true }, { false } } })
+T["queued limit"]["reset explains Continue until the queue is explicitly resumed"] = function(waiting)
+  local _, chat, current, _, dir = fixture()
+  assert(chat:attach(current))
+  await(function()
+    return current:inspect().status == "ready"
+  end)
+  local requests = dir .. "/" .. current:inspect().acp_session_id
+  assert(chat:submit("limit"))
+  await(function()
+    local queue = current:queue_inspect()
+    return queue.paused
+      and not queue.pending
+      and queue.active == nil
+      and nvim.wo.winbar:find("Usage limit reset", 1, true) ~= nil
+  end)
+  local reset_bar = nvim.wo.winbar
+  if waiting then
+    assert(chat:submit("next question"))
+    await(function()
+      local queue = current:queue_inspect()
+      return #queue.entries == 1 and not queue.pending
+    end)
+  end
+  local queue = current:queue_inspect()
+  assert(queue.paused and not queue.uncertain)
+  MiniTest.expect.equality(#nvim.fn.readfile(requests), 1)
+  local paused_bar = nvim.wo.winbar
+  nvim.api.nvim_feedkeys("1\r", "nt", false)
+  assert(chat:manage_queue())
+  await(function()
+    local now = current:queue_inspect()
+    return not now.pending and not now.paused and now.active == nil and #now.entries == 0
+  end)
+  MiniTest.expect.equality(#nvim.fn.readfile(requests), waiting and 2 or 1)
+  if waiting then
+    assert(nvim.tbl_contains(nvim.api.nvim_buf_get_lines(chat:buffer(), 0, -1, false), "next question answer"))
+  else
+    await(function()
+      return nvim.wo.winbar:find("Usage limit reset, you can continue", 1, true) ~= nil
+    end)
+  end
+  local instruction = "Usage limit reset · :LouiselmQueue → Continue queue"
+  assert(reset_bar:find(instruction, 1, true), reset_bar)
+  assert(paused_bar:find(instruction, 1, true), paused_bar)
 end
 
 return T

@@ -989,6 +989,7 @@ T["transport loss preserves uncertain dispatched work and pauses later entries"]
   MiniTest.expect.equality(queue.active_status, "uncertain")
   MiniTest.expect.equality(queue.entries[1].id, second)
   MiniTest.expect.equality(queue.paused, true)
+  MiniTest.expect.equality(session:inspect().queue_blocker, "uncertain")
 end
 
 T["a failed transport write remains uncertain when admission reports uncertainty"] = function()

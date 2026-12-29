@@ -10,6 +10,13 @@ local function snapshot(id, agent)
   return { id = id, name = id, agent = agent, status = "ready", current_turn = 0, config_options = {} }
 end
 
+T["a reset never offers Continue for uncertain work"] = function()
+  local state = snapshot("session", "agent")
+  state.session_failure = { id = "limit", revision = 1, severity = "error", title = "Limit", resets_at = os.time() }
+  state.queue_blocker = "uncertain"
+  MiniTest.expect.equality(Status.turn_label(state), "Usage limit reset · Review :LouiselmQueue")
+end
+
 T["winbar counts completed compactions beside context with neutral styling"] = function()
   local state = snapshot("session", "agent")
   state.source = "loaded"

@@ -1488,8 +1488,10 @@ local function handle_event(self, view, event, completed_state, cancelled)
     end
   end
 
+  local after_queue_change = event.type == "queue_changed" and view.session:inspect()
   if
     event.type == "state_changed"
+    or (after_queue_change and after_queue_change.session_failure and after_queue_change.session_failure.resets_at)
     or event.type == "answer_seen"
     or event.type == "classifier_changed"
     or event.type == "reader_changed"
@@ -1497,7 +1499,7 @@ local function handle_event(self, view, event, completed_state, cancelled)
     or event.type == "usage_updated"
     or event.type == "recording_changed"
   then
-    local state = view.session:inspect()
+    local state = after_queue_change or view.session:inspect()
     view.renderer:header(state)
     if event.type == "answer_seen" and self.attention and state.acp_session_id then
       self.attention:seen(state.acp_session_id, event.data.turn_id)
@@ -1606,7 +1608,10 @@ local function handle_event(self, view, event, completed_state, cancelled)
     local state = view.session:inspect()
     local can_continue = event.data.can_continue == true and state.status ~= "error" and state.status ~= "disposed"
     local message = field(event.data, "message") or "unknown session error"
-    view.renderer:error(event.data.resets_at and Status.failure_text(message, event.data.resets_at) or message)
+    if event.data.resets_at then
+      message = Status.failure_text(message, event.data.resets_at, state.queue_blocker)
+    end
+    view.renderer:error(message)
     if
       state.status == "error"
       and state.source == "new"

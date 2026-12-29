@@ -134,6 +134,12 @@ for line in sys.stdin:
             frame["params"]["sessionId"] = session
             send(id=99, method=frame["method"], params=frame["params"])
             continue
+        elif task == "limit":
+            # Synthetic quota error as in tests/session/api_spec.lua, with a short reset.
+            reset = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 2))
+            send(id=pending, error={"code": -32003, "message": "synthetic limit", "data": {"resetsAt": reset}})
+            pending = None
+            continue
         elif task in ("failure", "fatal"):
             send(id=pending, error={"code": -32003 if task == "failure" else -32000, "message": "synthetic refusal"})
             pending = None

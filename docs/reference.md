@@ -226,8 +226,12 @@ state and when windows resize.
 
 A reported turn failure stays red even after you read the answer. The current
 label, background entry, picker and chat show the reason. A usage limit with
-a known reset shows local time. At reset the label changes to
-`Usage limit reset, you can continue`. Nothing is sent automatically.
+a known reset shows local time. A reset sends nothing automatically.
+If the queue is paused, the label shows
+`Usage limit reset · :LouiselmQueue → Continue queue`. Open `:LouiselmQueue`,
+review the waiting instructions and choose **Continue queue**. If the outcome
+is uncertain, the label asks you to review the queue and Continue is unavailable.
+With no pause, the label says `Usage limit reset, you can continue`.
 Dispatching a new prompt or receiving fresh Agent output clears the alert.
 Temporary warnings and unread answers are yellow.
 

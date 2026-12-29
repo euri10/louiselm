@@ -152,12 +152,18 @@ end
 ---Render a failure on one line, using local time for a known reset.
 ---@param title string Sanitized diagnostic.
 ---@param resets_at? number Unix seconds.
+---@param queue_blocker? "paused"|"uncertain" Current queue state.
 ---@return string text Plain text, without statusline escapes.
-function M.failure_text(title, resets_at)
+function M.failure_text(title, resets_at, queue_blocker)
   if not resets_at then
     return single_line(title)
   end
   if os.time() >= resets_at then
+    if queue_blocker == "uncertain" then
+      return "Usage limit reset · Review :LouiselmQueue"
+    elseif queue_blocker == "paused" then
+      return "Usage limit reset · :LouiselmQueue → Continue queue"
+    end
     return "Usage limit reset, you can continue"
   end
   return single_line(title) .. ", resets " .. os.date("%H:%M", math.ceil(resets_at))
@@ -176,7 +182,7 @@ local function failure_label(state)
       or state.status == "prompting"
     )
   then
-    return M.failure_text(failure.title, failure.resets_at)
+    return M.failure_text(failure.title, failure.resets_at, state.queue_blocker)
   end
 end
 

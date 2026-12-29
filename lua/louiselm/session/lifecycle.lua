@@ -85,6 +85,7 @@ local nvim = vim
 ---@field activity? string Current generic tool activity.
 ---@field plan? {completed: integer, total: integer, step?: string, active: boolean} Latest progress with the first active or pending step.
 ---@field session_failure? louiselm.session.SessionFailure Latest Agent-provided Session failure status.
+---@field queue_blocker? "paused"|"uncertain" Queue pause or uncertain outcome, without the queued content.
 ---@field resume_permission_modes? louiselm.session.ResumePermissionMode[] Explicit replacement choices after a refused load; no mode has been selected.
 ---@field skills_policy louiselm.skills.Policy Effective session-static Agent Skills policy.
 ---@field embedded_context boolean Whether the Agent accepts embedded resource prompt context.
@@ -2340,6 +2341,12 @@ end
 ---@return louiselm.session.State state Copy of current state.
 function Session:inspect()
   local state = nvim.deepcopy(self.state)
+  local queue = self.queue and self.queue.state
+  if queue and queue.uncertain then
+    state.queue_blocker = "uncertain"
+  elseif queue and queue.paused then
+    state.queue_blocker = "paused"
+  end
   local revision = self.stop_watch and self.stop_watch.revision
   if revision then
     local siblings = {}
