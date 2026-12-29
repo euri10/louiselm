@@ -16,8 +16,8 @@ rendered_page() {
 
 make_safe_artifact() {
 	local root=$1
-	local source=$2
-	mkdir -p "$root/docs/phone-journey" "$root/docs/film" "$root/blog" "$root/build" "$root/demo/runtime"
+	local source=$2 guide
+	mkdir -p "$root/docs/film" "$root/blog" "$root/build" "$root/demo/runtime"
 	mkdir -p "$source/docs" "$source/assets"
 	printf 'icon bytes\n' >"$source/assets/louiselm-favicon.ico"
 	rendered_page "Chat with ACP Agents inside Neovim." >"$root/index.html"
@@ -27,8 +27,11 @@ make_safe_artifact() {
 	# no description.
 	: >"$root/demo/index.html"
 	: >"$root/demo/runtime/nvim.data"
-	printf 'journey\n' >"$source/docs/phone-journey.html"
-	cp "$source/docs/phone-journey.html" "$root/docs/phone-journey/index.html"
+	for guide in phone-journey map chat-journey; do
+		mkdir -p "$root/docs/$guide"
+		printf '%s\n' "$guide" >"$source/docs/$guide.html"
+		cp "$source/docs/$guide.html" "$root/docs/$guide/index.html"
+	done
 	printf 'film page\n' | tee "$source/docs/film.html" >"$root/docs/film/index.html"
 	printf 'film\n' | tee "$source/assets/louiselm-film.mp4" >"$root/docs/film/film.mp4"
 	printf 'poster\n' | tee "$source/assets/louiselm-film-poster.webp" >"$root/docs/film/poster.webp"
@@ -72,13 +75,22 @@ for file in index.html film.mp4 poster.webp; do
 	cp "$work_dir/film-file" "$safe/docs/film/$file"
 done
 
-journey="$safe/docs/phone-journey/index.html"
-printf 'other bytes\n' >"$journey"
-if "$check_artifact" "$safe" "$source_root" >"$work_dir/check.log" 2>&1; then
-	echo "expected rejection for a changed phone journey page" >&2
-	exit 1
-fi
-cp "$source_root/docs/phone-journey.html" "$journey"
+for guide in phone-journey map chat-journey; do
+	page="$safe/docs/$guide/index.html"
+	for problem in changed missing; do
+		if [ "$problem" = changed ]; then
+			printf 'other bytes\n' >"$page"
+		else
+			rm "$page"
+		fi
+		if "$check_artifact" "$safe" "$source_root" >"$work_dir/check.log" 2>&1 ||
+			! grep -Fq "docs/$guide/index.html" "$work_dir/check.log"; then
+			echo "expected rejection for a $problem $guide page" >&2
+			exit 1
+		fi
+	done
+	cp "$source_root/docs/$guide.html" "$page"
+done
 
 for forbidden in \
 	"conversations/session.html" \

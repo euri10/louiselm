@@ -44,15 +44,20 @@ while IFS= read -r -d '' path; do
 	esac
 done < <(find "$artifact" -mindepth 1 -type d -print0)
 
-for route in index.html docs/index.html blog/index.html demo/index.html docs/phone-journey/index.html docs/film/index.html; do
+for route in index.html docs/index.html blog/index.html demo/index.html docs/film/index.html; do
 	if [ ! -f "$artifact/$route" ]; then
 		reject "missing /${route%index.html} route ($route)"
 	fi
 done
 
-if ! cmp -s "$artifact/docs/phone-journey/index.html" "$source_root/docs/phone-journey.html"; then
-	reject "docs/phone-journey/index.html is not docs/phone-journey.html"
-fi
+for guide in phone-journey map chat-journey; do
+	route="docs/$guide/index.html"
+	if [ ! -f "$artifact/$route" ]; then
+		reject "missing /docs/$guide/ route ($route)"
+	elif ! cmp -s "$artifact/$route" "$source_root/docs/$guide.html"; then
+		reject "$route differs from docs/$guide.html"
+	fi
+done
 
 # The film page has no other content, so compare every file with its source.
 for pair in index.html:docs/film.html film.mp4:assets/louiselm-film.mp4 poster.webp:assets/louiselm-film-poster.webp; do

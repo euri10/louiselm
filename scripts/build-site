@@ -27,11 +27,14 @@ command -v myst >/dev/null 2>&1 || {
 
 # Standalone pages: MyST has no way to publish an HTML file unchanged, and its
 # theme plays videos in a loop without controls.
-mkdir -p "$repo_root/_build/html/docs/phone-journey" "$repo_root/_build/html/docs/film"
+for guide in phone-journey map chat-journey; do
+	mkdir -p "$repo_root/_build/html/docs/$guide"
+	cp "$repo_root/docs/$guide.html" "$repo_root/_build/html/docs/$guide/index.html"
+done
+mkdir -p "$repo_root/_build/html/docs/film"
 cp "$repo_root/docs/film.html" "$repo_root/_build/html/docs/film/index.html"
 cp "$repo_root/assets/louiselm-film.mp4" "$repo_root/_build/html/docs/film/film.mp4"
 cp "$repo_root/assets/louiselm-film-poster.webp" "$repo_root/_build/html/docs/film/poster.webp"
-cp "$repo_root/docs/phone-journey.html" "$repo_root/_build/html/docs/phone-journey/index.html"
 
 node "$script_dir/build-demo.mjs" "$repo_root" "$repo_root/_build/html" "$@"
 

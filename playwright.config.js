@@ -2,7 +2,7 @@ const { defineConfig } = require('@playwright/test');
 
 module.exports = defineConfig({
 	testDir: './scripts',
-	testMatch: 'test-demo-layout.js',
+	testMatch: ['test-demo-layout.js', 'test-visual-docs.js'],
 	forbidOnly: !!process.env.CI,
 	workers: 1,
 	timeout: 120_000,

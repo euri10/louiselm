@@ -8,8 +8,19 @@ title: Documentation
 [set up your first chat](onboarding.md) in Neovim. Then open the
 [Tutor](tutorial.md) with `:LouiselmTutor` to try a task.
 
+## See how it works
+
+- [Explore the map of LouiseLM](https://louiselm.com/docs/map/). See what
+  runs on your computer and where your words go.
+- [Follow a chat in Neovim](https://louiselm.com/docs/chat-journey/). See how
+  a typed question reaches the Agent and how Neovim colors the reply.
+- [Follow one phone message to the Agent and back](https://louiselm.com/docs/phone-journey/)
+  in 18 steps you can click.
 - [Watch the 27-second film](https://louiselm.com/docs/film/) to see two Sessions, Neovim and a phone
   work on one task.
+
+## Guides
+
 - Read the [reference guide](reference.md) for the exact behavior of the chat
   bar, the queue, permissions, Handoff and MCP servers.
 - Add [optional tools](optional-tools.md) such as a task list, skills and
@@ -21,8 +32,6 @@ title: Documentation
   extension is the fallback.
 - [Set up phone control](https://github.com/euri10/louiselm/blob/main/android/README.md#phone-control-workspace)
   to read or operate Sessions from Android.
-- [Follow one phone message to the Agent and back](https://louiselm.com/docs/phone-journey/)
-  in 18 steps you can click.
 - Make [encrypted backups of Agent logs](https://github.com/euri10/louiselm/blob/main/docs/acp-log-backups.md).
 - Use `:help louiselm` for commands and the [API appendix](../doc/api.md)
   for headless Sessions and Lua types.
