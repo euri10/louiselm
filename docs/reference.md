@@ -337,6 +337,14 @@ Close several attached Sessions with `:LouiselmSessionClose session-3 session-4`
 Tab completes local Session IDs. Explicit IDs use one Close/Keep confirmation
 listing the group and flagging active work or queued prompts; Keep is the default.
 Without arguments, the command closes the current Session as before.
+
+If a dedicated Agent supports `session/close`, LouiseLM gives it two seconds
+to reply before stopping the process. Otherwise shutdown starts immediately.
+On Unix, LouiseLM sends SIGTERM to the process group it started while it
+still owns the group leader. Children that leave the group are outside its
+reach. A shared Agent stays running until its last Session closes.
+LouiseLM reports a refused or timed-out request or an unconfirmed process exit.
+
 If the saved queue cannot be fenced, the local view can still close after the
 local Session stops; a warning says its saved queue disposal is unconfirmed.
 The fallback does not retry or resend the saved instructions.

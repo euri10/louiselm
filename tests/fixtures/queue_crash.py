@@ -42,9 +42,10 @@ with tempfile.TemporaryFile() as diagnostics:
         else:
             sys.stdin.readline()
     finally:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
         if process.poll() is None:
+            # Only the unreaped editor pins this private process group.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             process.wait(timeout=5)

@@ -1,7 +1,12 @@
 local Config = require("louiselm.agent.config")
 local Protocol = require("louiselm.acp.protocol")
 
+---@diagnostic disable-next-line: undefined-global -- Neovim runtime.
+local nvim = vim
+
 ---@class louiselm.acp.ProcessHandle
+---@field pid? integer
+---@field close? fun(self: louiselm.acp.ProcessHandle) Stop and escalate through the native process handle.
 ---@field write fun(self: louiselm.acp.ProcessHandle, data: string|nil)
 ---@field kill fun(self: louiselm.acp.ProcessHandle, signal: string)
 ---@field is_closing fun(self: louiselm.acp.ProcessHandle): boolean
@@ -14,19 +19,29 @@ local Protocol = require("louiselm.acp.protocol")
 ---@field on_stderr? fun(message: string) Called for agent stderr chunks.
 ---@field on_exit? fun(result: louiselm.agent.ProcessResult) Called once after process exit.
 
+---@class louiselm.acp.CloseTimer
+---@field close fun(self: louiselm.acp.CloseTimer)
+---@field is_closing fun(self: louiselm.acp.CloseTimer): boolean
+
 ---@class louiselm.acp.Transport
 ---@field handle louiselm.acp.ProcessHandle
 ---@field buffer string
 ---@field closed boolean
 ---@field exited boolean Whether the owned process has exited.
+---@field stop fun(): string? Bound to the handle returned at launch.
+---@field await_exit boolean Whether close is asynchronous.
+---@field close_error? string
+---@field close_timer? louiselm.acp.CloseTimer
+---@field waiters? fun(err?: string)[]
 ---@field options louiselm.acp.TransportOptions
 ---@field send fun(self: louiselm.acp.Transport, message: louiselm.acp.JsonRpcMessage): boolean, string?
----@field close fun(self: louiselm.acp.Transport): boolean, string?
+---@field close fun(self: louiselm.acp.Transport, callback?: fun(err?: string)): boolean, string?
 ---@field is_open fun(self: louiselm.acp.Transport): boolean
 
 local M = {}
 local Transport = {}
 Transport.__index = Transport
+local EXIT_TIMEOUT_MS = 3000 -- SystemObj:close escalates after two seconds.
 
 ---@param definition unknown
 ---@return louiselm.agent.Definition? normalized
@@ -109,10 +124,24 @@ local function on_stderr(self, err, data)
 end
 
 ---@param self louiselm.acp.Transport
+local function settle_close(self)
+  local waiters = self.waiters
+  self.waiters = nil
+  if self.close_timer and not self.close_timer:is_closing() then
+    self.close_timer:close()
+  end
+  self.close_timer = nil
+  for _, callback in ipairs(waiters or {}) do
+    callback(self.close_error)
+  end
+end
+
+---@param self louiselm.acp.Transport
 ---@param result louiselm.agent.ProcessResult
 local function on_exit(self, result)
   self.exited = true
   if self.closed then
+    settle_close(self)
     return
   end
   self.closed = true
@@ -126,6 +155,23 @@ local function on_exit(self, result)
   end
 end
 
+-- Only an unreaped leader pins its process group ID. Never retry by PID
+-- after exit, even if a descendant holds a pipe open.
+---@param handle louiselm.acp.ProcessHandle
+---@param pid integer
+---@return string? error_message
+local function stop_group(handle, pid)
+  if type(pid) ~= "number" or pid <= 1 or pid > 2147483647 or pid % 1 ~= 0 then
+    return "invalid ACP process group"
+  end
+  if not handle:is_closing() then
+    local sent, _, code = nvim.uv.kill(-pid, "sigterm")
+    if not sent and code ~= "ESRCH" then
+      return "could not stop ACP process group"
+    end
+  end
+end
+
 ---Neovim reports ENOENT for a missing command, working directory or script interpreter alike.
 ---Checked only after a failed launch: `executable()` cannot see a PATH set for the Agent alone.
 ---@param command string
@@ -133,8 +179,6 @@ end
 ---@param message string Launch error from `vim.system()`.
 ---@return string message
 local function launch_error(command, cwd, message)
-  ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
-  local nvim = vim
   if
     message:find("ENOENT", 1, true) == nil
     or nvim.fn.executable(command) == 1
@@ -167,7 +211,10 @@ function M.start(definition, options, system)
   for _, argument in ipairs(normalized.args) do
     command[#command + 1] = argument
   end
+  -- On Unix libuv creates a new session and process group before exec.
+  local grouped = system == nil and nvim.uv.os_uname().sysname ~= "Windows_NT"
   local process_options = {
+    detach = grouped,
     stdin = true,
     stdout = function(err, data)
       on_stdout(transport, err, data)
@@ -191,15 +238,40 @@ function M.start(definition, options, system)
     process_options.cwd = transport.options.cwd
   end
 
-  ---@diagnostic disable-next-line: undefined-global -- vim.system is Neovim's stable process API.
-  local call_ok, handle_or_error = pcall(system or vim.system, command, process_options, function(result)
+  local call_ok, handle_or_error = pcall(system or nvim.system, command, process_options, function(result)
     on_exit(transport, result)
   end)
   if not call_ok then
     return nil, launch_error(normalized.command, process_options.cwd, tostring(handle_or_error))
   end
   ---@cast handle_or_error louiselm.acp.ProcessHandle
-  transport.handle = handle_or_error
+  local handle, pid = handle_or_error, handle_or_error.pid
+  transport.handle = handle
+  transport.await_exit = handle.close ~= nil
+  transport.stop = function()
+    -- Signal before closing input can release the leader. Even on error,
+    -- finish cleanup with the original handle, never a replacement.
+    local failure
+    if transport.handle ~= handle or handle.pid ~= pid then
+      failure = "ACP process identity changed before shutdown"
+    elseif grouped and pid ~= nil then
+      failure = stop_group(handle, pid)
+    end
+    local wrote, write_error = pcall(handle.write, handle, nil)
+    if not wrote then
+      failure = failure or tostring(write_error)
+    end
+    local ok, err
+    if handle.close then
+      ok, err = pcall(handle.close, handle)
+    else
+      ok, err = pcall(handle.kill, handle, "sigterm")
+    end
+    if not ok then
+      return failure or tostring(err)
+    end
+    return failure
+  end
   return transport
 end
 
@@ -223,22 +295,33 @@ function Transport:send(message)
   return true
 end
 
----Close Agent input and send SIGTERM.
+---Stop the Agent once. Neovim closes pipes and escalates a stalled process.
 ---@param self louiselm.acp.Transport
----@return boolean closed
----@return string? error_message
-function Transport:close()
-  if self.closed then
-    return true
+---@param callback? fun(err?: string) On success, wait for exit or a bounded failure.
+---@return boolean started
+---@return string? error_message Immediate shutdown failure.
+function Transport:close(callback)
+  if not self.closed then
+    self.closed = true
+    self.close_error = self.stop()
   end
-  self.closed = true
-  local write_ok, write_error = pcall(self.handle.write, self.handle, nil)
-  if not write_ok then
-    return false, tostring(write_error)
+  if self.close_error then
+    return false, self.close_error
   end
-  local kill_ok, kill_error = pcall(self.handle.kill, self.handle, "sigterm")
-  if not kill_ok then
-    return false, tostring(kill_error)
+  if callback then
+    if self.exited or not self.await_exit then
+      callback()
+    elseif self.waiters then
+      table.insert(self.waiters, callback)
+    else
+      self.waiters = { callback }
+      self.close_timer = nvim.defer_fn(function()
+        if self.waiters then
+          self.close_error = "ACP process exit was not confirmed"
+          settle_close(self)
+        end
+      end, EXIT_TIMEOUT_MS)
+    end
   end
   return true
 end

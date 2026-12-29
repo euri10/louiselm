@@ -1797,12 +1797,9 @@ local function handle_initialized(self, result, rpc_error)
     return
   end
   local member = self.shared_member
-  if member then
-    local caps = client.agent_capabilities.sessionCapabilities
-    if type(caps) ~= "table" or type(caps.close) ~= "table" or nvim.islist(caps.close) then
-      fail_local(self, "Agent must advertise session/close for share_delegated_process")
-      return
-    end
+  if member and not client:supports_close() then
+    fail_local(self, "Agent must advertise session/close for share_delegated_process")
+    return
   end
   if self.state.temporary then
     local caps = client.agent_capabilities.sessionCapabilities
@@ -3971,17 +3968,11 @@ function Session:set_auto(enabled, callback)
   return true
 end
 
----Stop this Session and fence its saved queue before reporting completed Disposal.
----Shared workers await session/close while siblings remain. When supplied, the
----callback runs once on the main loop after completion or a shutdown error.
----A failed queue fence may offer an explicit local release that leaves saved
----queue disposition unconfirmed and never reports successful Disposal.
 ---@param self louiselm.session.Session
----@param reason? string Non-empty, single-line explanation retained in the terminal snapshot.
+---@param reason? string
 ---@param callback? louiselm.session.DisposalCallback
----@return boolean started_or_disposed
----@return string? error_message Invalid input or immediate process close error.
-function Session:dispose(reason, callback)
+---@param abandoning? boolean Editor exit cannot rely on another event loop iteration.
+local function dispose(self, reason, callback, abandoning)
   if self.state.status == "disposed" then
     local err = self.disposal_local_failure
     if callback ~= nil then
@@ -4021,13 +4012,18 @@ function Session:dispose(reason, callback)
   clear_session_failure(self)
   self.state.disposal_reason = reason
   local member = self.shared_member
+  local client = self.client
+  local dedicated = not member and not abandoning and client or nil
+  local close_id = dedicated and dedicated:is_open() and dedicated:supports_close() and self.acp_session_id
+  local stopping = dedicated and (close_id or dedicated.transport.await_exit)
+  local retire_now = stopping and not close_id and not needs_fence
   local cancel = member
     and (
       self.state.status == "prompting"
       or self.state.status == "waiting_permission"
       or self.state.status == "running"
     )
-  set_status(self, (needs_fence or member) and "disposing" or "disposed")
+  set_status(self, (needs_fence or member or stopping) and "disposing" or "disposed")
   if cancel and self.client then
     local sent, err = self.client:cancel({ sessionId = self.acp_session_id })
     if not sent then
@@ -4046,9 +4042,8 @@ function Session:dispose(reason, callback)
     self.name_read()
     self.name_read = nil
   end
-  local client = self.client
   local closed, close_error = true, nil
-  if client ~= nil and not member then
+  if client ~= nil and not member and not stopping then
     closed, close_error = client:close()
   end
   if not closed or interaction_error ~= nil or permission_error ~= nil then
@@ -4086,7 +4081,11 @@ function Session:dispose(reason, callback)
     end
     set_status(self, "disposed")
     self.emitter:clear()
-    self.owner:remove_session(self.state.id)
+    if retire_now then
+      self.owner.stopping[self.state.id] = nil
+    else
+      self.owner:remove_session(self.state.id)
+    end
     if needs_fence then
       notify_callbacks(self.disposal_local_failure == nil, self.disposal_local_failure)
     else
@@ -4097,7 +4096,7 @@ function Session:dispose(reason, callback)
   end
   -- Freeze the queue immediately, even while awaiting a remote close.
   local queue_error
-  local waiting = (needs_fence and 1 or 0) + (member and 1 or 0)
+  local waiting = (needs_fence and 1 or 0) + ((member or stopping) and 1 or 0)
   local function completed()
     waiting = waiting - 1
     if waiting == 0 then
@@ -4125,13 +4124,48 @@ function Session:dispose(reason, callback)
       self.disposal_local_failure = self.disposal_local_failure or err
       completed()
     end)
+  elseif stopping and dedicated then
+    local function stop(err)
+      local function stopped(exit_error)
+        self.disposal_local_failure = self.disposal_local_failure or exit_error or err
+        completed()
+      end
+      local started, failure = dedicated:close(stopped)
+      if not started then
+        stopped(failure)
+      end
+    end
+    if close_id then
+      dedicated:close_session(close_id, self.options.schedule, stop)
+    else
+      -- No queue fence or protocol reply can keep this Session live. Retire
+      -- it for history, Resume and editor exit while still awaiting the process.
+      if retire_now then
+        self.owner.stopping[self.state.id] = self
+        self.owner:remove_session(self.state.id)
+      end
+      stop()
+    end
   elseif not needs_fence then
     finish()
   end
-  if needs_fence then
+  if needs_fence or self.state.status == "disposing" then
     return true
   end
   return self.disposal_local_failure == nil, self.disposal_local_failure
+end
+
+---Stop this Session and fence its saved queue before reporting completed Disposal.
+---When supplied, the callback runs once on the main loop after completion or a shutdown error.
+---A failed queue fence may offer an explicit local release that leaves saved
+---queue disposition unconfirmed and never reports successful Disposal.
+---@param self louiselm.session.Session
+---@param reason? string Non-empty, single-line explanation retained in the terminal snapshot.
+---@param callback? louiselm.session.DisposalCallback
+---@return boolean started_or_disposed
+---@return string? error_message Invalid input or immediate process close error.
+function Session:dispose(reason, callback)
+  return dispose(self, reason, callback)
 end
 
 ---Close this editor's Session on exit while leaving its saved queue for review.
@@ -4140,13 +4174,16 @@ end
 ---@return string? error_message
 function Session:abandon()
   if self.state.status == "disposing" then
+    if self.client and not self.shared_member then
+      return self.client:close()
+    end
     return true
   end
   if self.queue ~= nil then
     self.queue:detach()
     self.queue = nil
   end
-  return self:dispose()
+  return dispose(self, nil, nil, true)
 end
 
 return M

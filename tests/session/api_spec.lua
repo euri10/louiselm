@@ -431,6 +431,139 @@ local function initialize_shared(process)
   )
 end
 
+-- sessionCapabilities.close, session/close and {} reply as observed in the
+-- Codex trace cited by tests/mock/shared_delegation.py. Timing is synthetic.
+for _, mode in ipairs({ "confirmed", "unsupported", "overlap", "silent", "shared" }) do
+  T["delegated processes"]["waits for the owned peer to exit on last close: " .. mode] = function()
+    local peer = mode == "overlap" and "unsupported" or mode
+    local ledger = nvim.fn.tempname()
+    MiniTest.finally(function()
+      nvim.fn.delete(ledger)
+    end)
+    local api = assert(new_api({
+      mock = {
+        provider = "test",
+        command = "python3",
+        args = { nvim.fn.getcwd() .. "/tests/acp/close_peer.py", peer, ledger },
+        share_delegated_process = mode == "shared",
+      },
+    }))
+    local function load_peer(id)
+      local session = assert(api:load_session("mock", id, { delegated = mode == "shared", cwd = nvim.fn.getcwd() }))
+      wait_ready(session)
+      return session
+    end
+    local session = load_peer("first")
+    local client = assert(session.client)
+    if mode == "shared" then
+      local sibling = load_peer("sibling")
+      assert(sibling.client == client)
+      assert(session:dispose())
+      assert(nvim.wait(3000, function()
+        return session:inspect().status == "disposed"
+      end))
+      MiniTest.expect.equality(nvim.fn.readfile(ledger)[4], "session/close first")
+      MiniTest.expect.equality(sibling:inspect().status, "ready")
+      assert(client:is_open())
+    end
+    local completed = {}
+    local function done(ok, err)
+      completed[#completed + 1] = { ok = ok, err = err, exited = client.transport.exited, fast = nvim.in_fast_event() }
+    end
+    if mode == "overlap" then
+      assert(session:dispose())
+      MiniTest.expect.equality(api:list_sessions(), {})
+    end
+    if mode == "silent" then
+      assert(session:dispose(nil, done))
+    else
+      assert(api:dispose(done))
+    end
+    local timer
+    if mode == "confirmed" or mode == "silent" then
+      timer = assert(client.pending[3].timer)
+    end
+    assert(
+      nvim.wait(5500, function()
+        return #completed > 0
+      end),
+      "shutdown did not settle"
+    )
+    if mode ~= "shared" then
+      local expected = { "initialize", "session/load first" }
+      if peer ~= "unsupported" then
+        expected[3] = "session/close first"
+      end
+      MiniTest.expect.equality(nvim.fn.readfile(ledger), expected)
+    end
+    local err = mode == "silent" and "timed out waiting for ACP session/close" or nil
+    MiniTest.expect.equality(completed, { { ok = err == nil, err = err, exited = true, fast = false } })
+    MiniTest.expect.equality(next(client.pending), nil)
+    assert(not timer or timer:is_closing())
+    MiniTest.expect.equality(client.transport.close_timer, nil)
+    MiniTest.expect.equality(next(session.owner.stopping), nil)
+  end
+end
+
+for _, outcome in ipairs({ "confirmed", "timeout", "refused", "write failed" }) do
+  T["delegated processes"]["dedicated close settles once and cannot affect a restart: " .. outcome] = function()
+    local processes = fake_processes()
+    local schedule, advance = fake_clock()
+    local api = shared_api()
+    local session = assert(api:create_session("agent", { schedule = schedule }))
+    local process = processes[1]
+    initialize_shared(process)
+    respond(process, 2, { sessionId = "first" })
+    wait_ready(session)
+    if outcome == "write failed" then
+      process.handle.write = function(_, data)
+        if data then
+          error("private write error")
+        end
+      end
+    end
+    local completed = {}
+    local function done(ok, err)
+      completed[#completed + 1] = { ok, err }
+    end
+    local started, failure = session:dispose(nil, done)
+    if outcome == "write failed" then
+      MiniTest.expect.equality({ started, failure }, { false, "could not send ACP session/close" })
+    else
+      assert(started, failure)
+      assert(session:dispose())
+      MiniTest.expect.equality(session:inspect().status, "disposing")
+      MiniTest.expect.equality(process.closed, false)
+      MiniTest.expect.equality(#process.writes, 3)
+      local request = assert(Protocol.decode(process.writes[3]:sub(1, -2)))
+      MiniTest.expect.equality({ request.method, request.params }, { "session/close", { sessionId = "first" } })
+    end
+    local next_session, replacement = start_ready_session(api, processes, "agent", "/tmp/project")
+    if outcome == "confirmed" then
+      respond(process, 3, nvim.empty_dict())
+    elseif outcome == "refused" then
+      respond_error(process, 3, { code = -32000, message = "private refusal" })
+    end
+    advance(2000)
+    assert(nvim.wait(1000, function()
+      return #completed == 1
+    end))
+    respond(process, 3, nvim.empty_dict())
+    advance(5000)
+    local errors = {
+      timeout = "timed out waiting for ACP session/close",
+      refused = "Agent did not confirm ACP session/close",
+      ["write failed"] = "could not send ACP session/close",
+    }
+    MiniTest.expect.equality(completed, { { outcome == "confirmed", errors[outcome] } })
+    MiniTest.expect.equality(next(assert(session.client).pending), nil)
+    MiniTest.expect.equality(
+      { process.closed, replacement.closed, next_session:inspect().status },
+      { true, false, "ready" }
+    )
+  end
+end
+
 T["delegated processes"]["require explicit delegation, same owner, Agent, workspace and launch policy"] = function()
   local processes = fake_processes()
   local api = shared_api()

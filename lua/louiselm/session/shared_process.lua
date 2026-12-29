@@ -4,7 +4,6 @@ local Acp = require("louiselm.acp")
 local nvim = vim
 
 local M = {}
-local CLOSE_TIMEOUT_MS = 5000
 
 ---@class louiselm.session.SharedProcess
 ---@field client louiselm.acp.Client
@@ -78,20 +77,22 @@ local function stop(process, message, result)
     return
   end
   process.stopped, process.retired = true, true
-  local closed, err = process.client:close()
-  if not closed then
-    err = err or "could not close shared ACP process"
-  end
-  for _, member in ipairs(nvim.list_slice(process.members)) do
-    if member.closing then
-      finish(member, err or message)
-    elseif not member.closed then
-      if result then
-        member.handlers.on_exit(result)
-      else
-        member.handlers.on_error(message)
+  local function stopped(err)
+    for _, member in ipairs(nvim.list_slice(process.members)) do
+      if member.closing then
+        finish(member, err or message)
+      elseif not member.closed then
+        if result then
+          member.handlers.on_exit(result)
+        else
+          member.handlers.on_error(message)
+        end
       end
     end
+  end
+  local started, err = process.client:close(stopped)
+  if not started then
+    stopped(err or "could not close shared ACP process")
   end
 end
 
@@ -208,22 +209,8 @@ local function close_session(member)
     finish(member, "cannot close an ACP Session without an identity")
     return
   end
-  client:forget_session(id)
-  local request = client:request("session/close", { sessionId = id }, function(result, err)
-    if err or type(result) ~= "table" or nvim.islist(result) then
-      finish(member, "Agent did not confirm ACP session/close")
-    else
-      finish(member)
-    end
-  end)
-  if not request then
-    finish(member, "could not send ACP session/close")
-    return
-  end
-  member.session.schedule(CLOSE_TIMEOUT_MS, function()
-    if not member.closed then
-      finish(member, "timed out waiting for ACP session/close")
-    end
+  client:close_session(id, member.session.options.schedule, function(err)
+    finish(member, err)
   end)
 end
 

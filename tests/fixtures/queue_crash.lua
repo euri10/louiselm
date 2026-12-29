@@ -23,6 +23,9 @@ local api = assert(require("louiselm.session").new({
       background
           and [[lua require('louiselm.dev.mock_agent').run({prompt_updates={{sessionUpdate="session_info_update",_meta={["io.github.euri10.louiselm.sessionActivity"]={version=1,state="running"}}}}})]]
         or "lua require('louiselm.dev.mock_agent').run()",
+      -- The mock owns a separate group. Exit on EOF if the test kills its editor.
+      "-c",
+      "qa!",
     },
     env = {
       LOUISELM_MOCK_MODE = replacement_phase == "drained" and "echo"

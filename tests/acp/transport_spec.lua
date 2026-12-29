@@ -179,4 +179,140 @@ T["start"]["records process exit after a close request"] = function()
   MiniTest.expect.equality(transport.exited, true)
 end
 
+-- with-scratch reaps adopted grandchildren when the test command exits.
+-- A zombie has already stopped. Never signal a PID read from this fixture.
+local function running(pid)
+  local file = io.open("/proc/" .. pid .. "/stat")
+  if not file then
+    return false
+  end
+  local stat = file:read("*l")
+  file:close()
+  return stat ~= nil and stat:match("%) (%a)") ~= "Z"
+end
+
+T["start"]["stops the waiting shell and its redirected child, leaving a replacement alive"] = function()
+  if nvim.uv.os_uname().sysname ~= "Linux" then
+    MiniTest.skip("checks the disposable child's state in /proc")
+  end
+  local child
+  local wrapper = assert(Transport.start({
+    provider = "test",
+    command = "/bin/sh",
+    args = {
+      "-c",
+      [[sleep 1.2 </dev/null >/dev/null 2>&1 & printf '{"jsonrpc":"2.0","method":"ready","params":{"pid":%s}}\n' "$!"; wait]],
+    },
+  }, {
+    on_message = function(message)
+      child = message.params.pid
+    end,
+  }))
+  MiniTest.finally(function()
+    wrapper:close()
+  end)
+  assert(nvim.wait(2000, function()
+    return child ~= nil
+  end, 5))
+  assert(running(child))
+  assert(wrapper:close())
+  local next_process = assert(Transport.start({ command = "sleep", args = { "3" }, provider = "test" }))
+  MiniTest.finally(function()
+    assert(next_process:close())
+    assert(nvim.wait(3000, function()
+      return next_process.exited
+    end))
+  end)
+  assert(
+    nvim.wait(600, function()
+      return wrapper.exited and not running(child)
+    end, 5),
+    "wrapper left a running child"
+  )
+  assert(wrapper:close())
+  assert(next_process:is_open())
+end
+
+T["start"]["a changed PID never redirects shutdown to a different process group"] = function()
+  local other = nvim.system({ "sleep", "3" }, { detach = true })
+  MiniTest.finally(function()
+    other:close()
+    other:wait(3000)
+  end)
+  for _, changed in ipairs({ other.pid, false, 0, -1, 1, 1.5, 2 ^ 32 }) do
+    local owned = assert(Transport.start({ command = "sleep", args = { "3" }, provider = "test" }))
+    MiniTest.finally(function()
+      owned:close()
+    end)
+    owned.handle.pid = changed or nil
+    local ok, err = owned:close()
+    assert(nvim.wait(1500, function()
+      return owned.exited
+    end))
+    MiniTest.expect.equality(other:is_closing(), false)
+    MiniTest.expect.equality({ ok, err }, { false, "ACP process identity changed before shutdown" })
+  end
+end
+
+for _, result in ipairs({ "confirmed", "unconfirmed" }) do
+  T["start"]["repeated closes share one deadline and settle once: " .. result] = function()
+    local exit
+    local closes, replies = 0, {}
+    local transport =
+      assert(Transport.start({ command = "agent", provider = "test", args = {} }, nil, function(_, _, on_exit)
+        exit = on_exit
+        return {
+          write = function() end,
+          kill = function()
+            closes = closes + 1
+          end,
+          close = function()
+            closes = closes + 1
+          end,
+          is_closing = function()
+            return false
+          end,
+        }
+      end))
+    local function done(err)
+      replies[#replies + 1] = err or "confirmed"
+    end
+    assert(transport:close(done))
+    assert(transport:close(done))
+    MiniTest.expect.equality({ closes, #replies }, { 1, 0 })
+    local timer = assert(transport.close_timer)
+    if result == "unconfirmed" then
+      assert(nvim.wait(4500, function()
+        return #replies > 0
+      end))
+      MiniTest.expect.equality(transport.exited, false)
+    end
+    exit({ code = 0, signal = 0 })
+    local expected = result == "confirmed" and result or "ACP process exit was not confirmed"
+    MiniTest.expect.equality({ closes, replies }, { 1, { expected, expected } })
+    assert(timer:is_closing())
+    MiniTest.expect.equality(transport.close_timer, nil)
+  end
+end
+
+T["start"]["failed input close still stops the owned handle once"] = function()
+  local killed = {}
+  local transport = assert(Transport.start({ command = "agent", provider = "test", args = {} }, nil, function()
+    return {
+      write = function()
+        error("input close failed", 0)
+      end,
+      kill = function(_, signal)
+        killed[#killed + 1] = signal
+      end,
+      is_closing = function()
+        return false
+      end,
+    }
+  end))
+  MiniTest.expect.equality({ transport:close() }, { false, "input close failed" })
+  transport:close()
+  MiniTest.expect.equality(killed, { "sigterm" })
+end
+
 return T

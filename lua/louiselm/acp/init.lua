@@ -20,7 +20,7 @@ local nvim = vim
 ---@class louiselm.acp.Client
 ---@field transport louiselm.acp.Transport
 ---@field next_id integer
----@field pending table<string|number, { callback?: fun(result: unknown, error?: louiselm.acp.JsonRpcError), session_id?: string }>
+---@field pending table<string|number, { callback?: fun(result: unknown, error?: louiselm.acp.JsonRpcError), session_id?: string, timer?: louiselm.acp.CloseTimer }>
 ---@field forget_session fun(self: louiselm.acp.Client, session_id: string)
 ---@field initialized boolean
 ---@field agent_capabilities table<string, unknown> Capabilities reported during initialization.
@@ -35,12 +35,15 @@ local nvim = vim
 ---@field set_config_option fun(self: louiselm.acp.Client, params: table, callback?: fun(result: unknown, error?: louiselm.acp.JsonRpcError)): string|number?, string?
 ---@field cancel fun(self: louiselm.acp.Client, params: table): boolean, string?
 ---@field respond fun(self: louiselm.acp.Client, id: louiselm.acp.JsonRpcId, result: unknown, rpc_error?: louiselm.acp.JsonRpcError): boolean, string?
----@field close fun(self: louiselm.acp.Client): boolean, string?
+---@field supports_close fun(self: louiselm.acp.Client): boolean
+---@field close_session fun(self: louiselm.acp.Client, id: string, schedule: fun(ms: integer, callback: fun())|nil, callback: fun(err?: string))
+---@field close fun(self: louiselm.acp.Client, callback?: fun(err?: string)): boolean, string?
 ---@field is_open fun(self: louiselm.acp.Client): boolean
 
 local M = { PROTOCOL_VERSION = 1 }
 local Client = {}
 Client.__index = Client
+local CLOSE_TIMEOUT_MS = 2000
 
 ---@param callback fun()
 local function dispatch(callback)
@@ -49,6 +52,17 @@ local function dispatch(callback)
   else
     callback()
   end
+end
+
+---@param client louiselm.acp.Client
+---@param id louiselm.acp.JsonRpcId
+local function retire_request(client, id)
+  local pending = client.pending[id]
+  client.pending[id] = nil
+  if pending and pending.timer and not pending.timer:is_closing() then
+    pending.timer:close()
+  end
+  return pending
 end
 
 ---@param client louiselm.acp.Client
@@ -80,11 +94,10 @@ local function receive_message(client, message)
     return
   end
 
-  local pending = client.pending[message.id]
+  local pending = retire_request(client, message.id)
   if pending == nil then
     return
   end
-  client.pending[message.id] = nil
   local callback = pending.callback
   if callback == nil then
     return
@@ -182,7 +195,7 @@ end
 function Client:forget_session(session_id)
   for id, pending in pairs(self.pending) do
     if pending.session_id == session_id then
-      self.pending[id] = nil
+      retire_request(self, id)
     end
   end
 end
@@ -367,12 +380,55 @@ function Client:respond(id, result, rpc_error)
   return self.transport:send(response)
 end
 
+---Only an advertised capability object enables session/close.
+---@param self louiselm.acp.Client
+---@return boolean supported
+function Client:supports_close()
+  local caps = self.agent_capabilities.sessionCapabilities
+  return type(caps) == "table" and type(caps.close) == "table" and not nvim.islist(caps.close)
+end
+
+---Retire this Session's outstanding requests and bound its close handshake.
+---@param self louiselm.acp.Client
+---@param id string ACP Session ID.
+---@param schedule (fun(ms: integer, callback: fun()))? Optional test clock.
+---@param callback fun(err?: string) Acknowledgement or a payload-free failure.
+function Client:close_session(id, schedule, callback)
+  self:forget_session(id)
+  local request = self:request("session/close", { sessionId = id }, function(result, err)
+    if err or type(result) ~= "table" or nvim.islist(result) then
+      callback("Agent did not confirm ACP session/close")
+    else
+      callback()
+    end
+  end)
+  if not request then
+    callback("could not send ACP session/close")
+    return
+  end
+  local pending = self.pending[request]
+  if pending then
+    local function timeout()
+      if self.pending[request] == pending then
+        self.pending[request] = nil
+        callback("timed out waiting for ACP session/close")
+      end
+    end
+    if schedule then
+      schedule(CLOSE_TIMEOUT_MS, timeout)
+    else
+      pending.timer = nvim.defer_fn(timeout, CLOSE_TIMEOUT_MS)
+    end
+  end
+end
+
 ---Close the ACP connection and terminate its agent process.
 ---@param self louiselm.acp.Client
----@return boolean closed
+---@param callback? fun(err?: string) On success, wait for exit or a bounded failure.
+---@return boolean started
 ---@return string? error_message Process close error.
-function Client:close()
-  return self.transport:close()
+function Client:close(callback)
+  return self.transport:close(callback)
 end
 
 ---Return whether the ACP process is available for writes.

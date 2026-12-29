@@ -45,6 +45,7 @@ local nvim = vim
 ---@field definitions louiselm.agent.Definitions Normalized named definitions.
 ---@field mcp louiselm.mcp.Config Owned MCP catalog and default selection.
 ---@field sessions table<string, louiselm.session.Session> Live sessions by local id.
+---@field stopping table<string, louiselm.session.Session> Retired Sessions still awaiting process exit.
 ---@field readers table<louiselm.routing.Reader, boolean> Owned reading jobs, including pending qualification reads.
 ---@field order string[] Session ids in creation order.
 ---@field next_id integer Next local session number.
@@ -307,6 +308,7 @@ function M.new(definitions, default_skills_policy, options)
     definitions = normalized,
     mcp = mcp,
     sessions = {},
+    stopping = {},
     readers = {},
     order = {},
     next_id = 1,
@@ -1583,6 +1585,7 @@ function Registry:dispose(callback)
     first_error = first_error or close_error
   end
   local ids = self:list_sessions()
+  nvim.list_extend(ids, nvim.tbl_keys(self.stopping))
   local remaining, scanning = 0, true
   local function finish()
     if scanning or remaining ~= 0 then
@@ -1607,7 +1610,7 @@ function Registry:dispose(callback)
     end)
   end
   for _, id in ipairs(ids) do
-    local session = self.sessions[id]
+    local session = self.sessions[id] or self.stopping[id]
     if session ~= nil then
       remaining = remaining + 1
       local settled = false

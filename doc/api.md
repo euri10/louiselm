@@ -739,6 +739,7 @@ fun(sessions: louiselm.session.DiscoveredSession[], errors: louiselm.session.Dis
 - `remove_session: fun(self: louiselm.session.Registry, id: string)`
 - `revoke_permission: fun(self: louiselm.session.Registry, id: string):boolean, string?`
 - `sessions: table<string, louiselm.session.Session>` -- Live sessions by local id.
+- `stopping: table<string, louiselm.session.Session>` -- Retired Sessions still awaiting process exit.
 
 ### louiselm.session.ExitVerdict
 
