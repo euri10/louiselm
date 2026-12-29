@@ -39,11 +39,27 @@ the merge policy can change too.
 - Before publishing, check [component releases](https://github.com/euri10/louiselm/blob/main/docs/releases.md)
   or [demo promotion](https://github.com/euri10/louiselm/blob/main/demo/promotion.md).
 
+## Report a bug
+
+Run `:LouiselmBugReport` in Neovim. Review the draft, then paste it once
+in the **Report** box on GitHub. If you cannot run the command, go to
+**Issues → New issue → Bug report** and write there. Give the steps, the
+result you expected and what happened. Use a small, invented example.
+
+The title and body will be public. Check both. Leave out secrets, paths,
+prompts, chats, raw logs, audio and private Forensics records. Do not attach
+files. LouiseLM can miss private details and cannot check direct entries
+or later edits on GitHub.
+
+Only if a maintainer asks later, prepare a redacted Evidence export of
+the requested items. Check each item's state and read the whole export
+locally before sharing. If an item is missing, say so. Keep the original
+record and the full transcript private.
+
 ## Helpful submissions
 
 - Describe the workflow goal and the human attention it should preserve.
-- Include minimal reproduction steps for bugs, with expected and actual
-  behavior. Never include prompts, credentials, audio, or private idea data.
+- Never include prompts, credentials, audio, or private idea data.
 - For code proposals, explain the invariant, add the smallest failing test, and
   show the documented quality gates passing.
 - Keep a proposal narrow. Compatibility layers and speculative extension

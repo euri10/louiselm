@@ -1,0 +1,23 @@
+name: Bug report
+description: Tell us what went wrong in LouiseLM.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue will be public. Check the title and body before you create it.**
+        Leave out secrets, paths, prompts, chats, raw logs and private Forensics records.
+        Do not attach files. GitHub uploads attachments immediately.
+
+        If you can, run `:LouiselmBugReport` in Neovim. Review the text and paste it once below.
+        LouiseLM cannot check what you type or change on GitHub.
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      placeholder: |
+        If LouiseLM won't start, write your report here.
+        What steps did you take?
+        What did you expect?
+        What happened instead?
+    validations:
+      required: true

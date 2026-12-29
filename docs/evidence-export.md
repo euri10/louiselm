@@ -1,8 +1,19 @@
 # Evidence export
 
+For a bug report, use `:LouiselmBugReport` or write in the GitHub bug
+form. Keep the Forensics record, raw logs and full transcript private.
+You do not need an export to report a bug.
+
+Only prepare an Evidence export for follow-up if a maintainer asks.
+Select just the requested items. Check each item's state and read the
+whole redacted file locally before sharing it. If evidence is missing
+or unusable, say so. Never send the raw source in its place.
+
+## Prepare a local export
+
 Open `:LouiselmForensicsView /path/to/record.json`. Choose observations or
-line ranges from one record. Write a new private JSON file, then inspect
-each item's state before sharing. You can do this without an open chat.
+line ranges from one record. Write a new private JSON file.
+You can do this without an open chat.
 Nothing uploads automatically. The record and sources stay unchanged.
 
 ```vim
