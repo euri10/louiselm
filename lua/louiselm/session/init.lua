@@ -2,7 +2,7 @@
 ---@field read_selected_content fun(self: louiselm.session.Api, job: louiselm.routing.ReaderJob, callback: fun(result?: louiselm.routing.ReaderResult, error?: louiselm.routing.ReaderError)): louiselm.routing.Reader?, louiselm.routing.ReaderError?
 ---@field create_session fun(self: louiselm.session.Api, agent_name: string, options?: louiselm.session.Options, ready_callback?: fun(session: louiselm.session.Session?, error?: string)): louiselm.session.Session?, string?
 ---@field load_session fun(self: louiselm.session.Api, agent_name: string, acp_session_id: string, options?: louiselm.session.Options, ready_callback?: fun(session: louiselm.session.Session?, error?: string)): louiselm.session.Session?, string?
----@field discover_sessions fun(self: louiselm.session.Api, options: louiselm.session.DiscoveryOptions?, callback: louiselm.session.DiscoveryCallback): boolean, string?
+---@field discover_sessions fun(self: louiselm.session.Api, options: louiselm.session.DiscoveryOptions?, callback: louiselm.session.DiscoveryCallback): boolean, string?, louiselm.session.CancelDiscovery?
 ---@field get_session fun(self: louiselm.session.Api, id: string): louiselm.session.Session?
 ---@field list_sessions fun(self: louiselm.session.Api): string[]
 ---@field inspect_agent_limits fun(self: louiselm.session.Api, agent_name: string): louiselm.session.LimitsState?, string?

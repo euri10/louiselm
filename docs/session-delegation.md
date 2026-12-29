@@ -758,7 +758,13 @@ In a stopped ordinary Session with an ACP identity, click
 staged context survive failed loads; successful loading replaces the view and
 keeps the latest unsent input. Recovery never submits the interrupted prompt or
 a queued follow-up automatically.
-`:LouiselmResume!` always opens the history picker across all workspaces.
+
+From an active Session, `:LouiselmResume` shows history for this workspace.
+`:LouiselmResume!` always shows history across all workspaces. Both pickers
+start with the newest conversations from each Agent. If there are more pages,
+choose **Search full history** on the second line to load them. With Snacks,
+press **Ctrl-L** to keep your search even when no recent conversation matches.
+Press **Esc** to cancel while history loads.
 
 The CLI passes request data to a fixed Lua call. A disposable client bounds
 the wait. On RPC loss or deadline expiry, the editor may still act. Inspect

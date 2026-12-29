@@ -169,7 +169,7 @@ local function fixture(layout, fail_load)
   assert(nvim.fn.setfperm(bin, "rwx------") == 1)
   nvim.env.PATH = root .. ":" .. path
   local options = fail_load == nil and "{}"
-    or "{ listed_session = 'demo', replay_user_message = 'resumed demo', fail_session_load = "
+    or "{ listed_sessions = { 'newer', 'demo' }, replay_user_message = 'resumed demo', fail_session_load = "
       .. tostring(fail_load)
       .. " }"
   Command.configure({
@@ -248,7 +248,7 @@ local function pick(action)
   key(action)
 end
 
-T["Ctrl-R recovers through discovery, Enter reads even when live, Ctrl-R reuses the live view"] = function()
+T["Ctrl-R recovers from a later page, Enter reads even when live, Ctrl-R reuses the live view"] = function()
   fixture(false, false)
   pick("<C-r>")
   assert(nvim.wait(5000, function()

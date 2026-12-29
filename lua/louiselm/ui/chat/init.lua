@@ -3,6 +3,7 @@ local Catalog = require("louiselm.ui.context.catalog")
 local Instructions = require("louiselm.instructions")
 local Attention = require("louiselm.ui.attention")
 local Decisions = require("louiselm.ui.chat.decisions")
+local DecisionPrompt = require("louiselm.ui.decision_prompt")
 local Inspector = require("louiselm.ui.chat.inspector")
 local Limits = require("louiselm.ui.limits")
 local Status = require("louiselm.ui.chat.status")
@@ -124,7 +125,7 @@ local nvim = vim
 ---@field unfocused? boolean Editor has lost foreground focus.
 ---@field winbar_hover_autocmd? integer Tooltip dismissal observer.
 ---@field current_id string? Currently displayed session id.
----@field resume_discovery? {session?: louiselm.session.Session} Pending discovery/load owned by this chat.
+---@field resume_discovery? {session?: louiselm.session.Session, cancel?: louiselm.session.CancelDiscovery, loading?: louiselm.ui.DecisionPrompt} Pending discovery/load owned by this chat.
 ---@field overview? louiselm.ui.OverviewState Current-Session sidebar owned by this chat.
 ---@field handoffs louiselm.ui.Handoffs Review buffers and takeover validation.
 ---@field disposed boolean Whether the chat UI has been disposed.
@@ -1959,6 +1960,22 @@ function M.new(api, options)
 end
 
 ---@param self louiselm.ui.Chat
+local function stop_resume_discovery(self)
+  local discovery = self.resume_discovery
+  if discovery and discovery.loading then
+    discovery.loading:dispose()
+    discovery.loading = nil
+  end
+  if discovery and discovery.cancel then
+    local _, err = discovery.cancel()
+    discovery.cancel = nil
+    if err then
+      nvim.notify("louiselm: could not stop session discovery: " .. err, nvim.log.levels.ERROR)
+    end
+  end
+end
+
+---@param self louiselm.ui.Chat
 ---@param view louiselm.ui.ChatView
 local function enter_view(self, view)
   local state = view.session:inspect()
@@ -1971,6 +1988,7 @@ local function enter_view(self, view)
       previous.resume_choice = nil
     end
     if self.resume_discovery ~= nil and self.resume_discovery.session == nil then
+      stop_resume_discovery(self)
       self.resume_discovery = nil
     end
   end
@@ -2726,6 +2744,7 @@ local function close_view(self, view, replacement, retain_session, preserve_atte
       self.resume_discovery.session == view.session or (self.current_id == id and self.resume_discovery.session == nil)
     )
   then
+    stop_resume_discovery(self)
     self.resume_discovery = nil
   end
   for _, source in pairs(self.views) do
@@ -3730,6 +3749,60 @@ function Chat:resume_current_session()
   return resume_current_session(self)
 end
 
+local FULL_HISTORY = "Search full history"
+
+---@param sessions louiselm.session.DiscoveredSession[]
+---@param all_workspaces boolean?
+---@param recent boolean
+---@param pattern string?
+---@param choose fun(selected?: louiselm.session.DiscoveredSession|string, query?: string)
+local function select_history(sessions, all_workspaces, recent, pattern, choose)
+  -- A second Snacks select would close the first without calling our callback.
+  local provider = package.loaded["snacks.picker"]
+  if type(provider) == "table" and provider.select == nvim.ui.select and provider.get({ source = "select" })[1] then
+    choose(nil)
+    nvim.notify("louiselm: finish the open picker and try Resume again", nvim.log.levels.WARN)
+    return
+  end
+  local title = all_workspaces and "louiselm session (all workspaces)" or "louiselm session"
+  local items = sessions ---@type (louiselm.session.DiscoveredSession|string)[]
+  local snacks = { pattern = pattern }
+  local shortcut, filter
+  if recent then
+    -- Keep Enter on the newest Session. The action stays in the first screen even on long lists.
+    items = nvim.list_slice(sessions)
+    table.insert(items, 2, FULL_HISTORY)
+    snacks.title = "Ctrl-L  " .. FULL_HISTORY .. " · " .. title
+    snacks.on_show = function(picker)
+      filter = picker.input.filter
+    end
+    -- The action row itself can be filtered out, including when there are no matches.
+    snacks.win = {
+      input = { keys = { ["<C-l>"] = { "full_history", mode = { "n", "i" } } } },
+      list = { keys = { ["<C-l>"] = "full_history" } },
+    }
+    snacks.actions = {
+      full_history = function(picker)
+        shortcut = picker.input:get()
+        picker:close()
+      end,
+    }
+  end
+  Picker.select(items, {
+    prompt = title .. ": ",
+    snacks = snacks,
+    format_item = function(item)
+      return type(item) == "string" and item or discovered_session_summary(item)
+    end,
+  }, function(item)
+    if shortcut or item == FULL_HISTORY then
+      choose(FULL_HISTORY, shortcut or (filter and filter.pattern))
+    else
+      choose(item)
+    end
+  end)
+end
+
 ---@param self louiselm.ui.Chat
 ---@param all_workspaces? boolean
 ---@param target? {id:string, agent?:string, fallback:fun(reason:string)}
@@ -3741,14 +3814,63 @@ local function discover_for_resume(self, all_workspaces, target)
 
   local discovery = {}
   self.resume_discovery = discovery
-  local discovered = false
-  local started, discovery_error = self.api:discover_sessions(options, function(sessions, errors)
+  local discovered, pattern = false, nil
+  local function cancel()
+    if self.resume_discovery == discovery then
+      stop_resume_discovery(self)
+      self.resume_discovery = nil
+    end
+  end
+
+  local function expand(more, query)
+    local loading = DecisionPrompt.new()
+    discovery.loading = loading
+    local shown, err = loading:inspect({ "Loading full history…  Esc to cancel" }, "Resume", cancel)
+    if not shown or not loading:contains_current() then
+      cancel()
+      nvim.notify("louiselm: " .. (err or "could not show loading status"), nvim.log.levels.ERROR)
+      return
+    end
+    -- Closing the window directly also cancels, even if an Agent never replies.
+    nvim.api.nvim_create_autocmd("BufWinLeave", {
+      buffer = loading.buffer,
+      once = true,
+      callback = nvim.schedule_wrap(function()
+        if discovery.loading == loading then
+          cancel()
+        end
+      end),
+    })
+    pattern = query
+    discovered = false
+    more()
+  end
+
+  ---@param sessions louiselm.session.DiscoveredSession[]
+  ---@param errors louiselm.session.DiscoveryError[]
+  ---@param more? fun()
+  local function show(sessions, errors, more)
     -- ACP process callbacks are fast events; all selection and buffer work stays on the main loop.
     nvim.schedule(function()
       if discovered or self.disposed or self.resume_discovery ~= discovery then
         return
       end
       discovered = true
+      if not more then
+        discovery.cancel = nil
+        if discovery.loading then
+          local visible = discovery.loading:contains_current()
+          stop_resume_discovery(self)
+          if not visible then
+            self.resume_discovery = nil
+            return
+          end
+        end
+      end
+      if not target and self.decisions:is_active() then
+        cancel()
+        return
+      end
       if not target and #errors > 0 then
         local level = #sessions == 0 and nvim.log.levels.ERROR or nvim.log.levels.WARN
         nvim.notify("louiselm: session discovery: " .. discovery_error_summary(errors), level)
@@ -3762,11 +3884,15 @@ local function discover_for_resume(self, all_workspaces, target)
       end
 
       local selected_once = false
-      local function load(selected)
+      local function load(selected, query)
         if selected_once or self.disposed or self.resume_discovery ~= discovery then
           return
         end
         selected_once = true
+        if more and selected == FULL_HISTORY and not self.decisions:is_active() then
+          return expand(more, query)
+        end
+        stop_resume_discovery(self)
         if selected == nil or not nvim.tbl_contains(sessions, selected) or self.decisions:is_active() then
           self.resume_discovery = nil
           if target then
@@ -3872,12 +3998,19 @@ local function discover_for_resume(self, all_workspaces, target)
         end
         return load(match)
       end
-      Picker.select(sessions, {
-        prompt = all_workspaces and "louiselm session (all workspaces): " or "louiselm session: ",
-        format_item = discovered_session_summary,
-      }, load)
+      local opened, picker_error = pcall(select_history, sessions, all_workspaces, more ~= nil, pattern, load)
+      if not opened then
+        cancel()
+        local reason = type(picker_error) == "string" and "Resume picker failed" or "Resume picker raised an error"
+        nvim.notify("louiselm: " .. reason, nvim.log.levels.ERROR)
+      end
     end)
-  end)
+  end
+  if not target then
+    options.on_recent = show
+  end
+  local started, discovery_error, cancel_read = self.api:discover_sessions(options, show)
+  discovery.cancel = cancel_read
   if not started and self.resume_discovery == discovery then
     self.resume_discovery = nil
   end
@@ -3965,6 +4098,7 @@ function Chat:dispose()
   self.disposed = true
   if self.resume_discovery ~= nil then
     local session = self.resume_discovery.session
+    stop_resume_discovery(self)
     self.resume_discovery = nil
     if session ~= nil then
       local _, dispose_error = session:dispose()

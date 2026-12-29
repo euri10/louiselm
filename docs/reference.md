@@ -248,6 +248,22 @@ before dispatch. The `session_rewound` event identifies the first removed
 entry and prompt. Completion reports `sent`, `rejected`, `uncertain`, or
 `rewound` when the cut succeeded but the replacement did not finish.
 
+## Resume a saved conversation
+
+Use `:LouiselmResume` for the current workspace or `:LouiselmResume!` for all
+workspaces. In a stopped chat, the first command tries to resume that chat
+directly. The picker shows each Agent’s first page of matching conversations.
+Choose **Search full history** on the second line to load any remaining pages.
+In Snacks, **Ctrl-L** keeps your search even when the list is empty.
+Press **Esc** to stop loading. Choosing a conversation already open in this
+editor takes you to its chat.
+
+Headless clients get the full list by default. If you pass `on_recent` to
+`api:discover_sessions`, it runs only when more pages are available. Call
+its third argument to continue, or call the cancel function returned by
+`discover_sessions` to release the waiting Agents. The final callback gets
+the whole list and any new errors.
+
 ## Close and rename Sessions
 
 Close several attached Sessions with `:LouiselmSessionClose session-3 session-4`.

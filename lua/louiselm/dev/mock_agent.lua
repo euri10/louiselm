@@ -3,7 +3,7 @@
 ---@field response? string Static response text.
 ---@field chunks? fun(): string? Iterator of text chunks to emit before the final response.
 ---@field crash_on? "initialize"|"session/new"|"session/load"|"session/prompt" Crash before handling a request.
----@field listed_session? string Advertise this saved Session during discovery.
+---@field listed_sessions? string[] Synthetic saved Sessions, one per discovery page in the supplied order.
 ---@field fail_session_load? boolean Respond to `session/load` with an ACP `RequestError.resourceNotFound`
 ---(-32002) instead of succeeding, while `initialize` still advertises `loadSession: true`. Models an Agent
 ---that advertises resume support but no longer has the requested session (evicted, expired, reinstalled).
@@ -246,6 +246,19 @@ local function handle_message(message, state, options, interaction)
       write_error(message.id, -32602, "Invalid params")
       return true
     end
+    if options.listed_sessions then
+      local index = params.cursor == nil and 1 or tonumber(params.cursor)
+      local id = index and options.listed_sessions[index]
+      if not id then
+        write_error(message.id, -32602, "Invalid cursor")
+        return true
+      end
+      write_response(message.id, {
+        sessions = { { sessionId = id, cwd = nvim.fn.getcwd() } },
+        nextCursor = options.listed_sessions[index + 1] and tostring(index + 1) or nil,
+      })
+      return true
+    end
     local sessions = {}
     local ids = {}
     for session_id in pairs(state.sessions) do
@@ -422,6 +435,7 @@ function M.run(options)
     response = response,
     chunks = options.chunks,
     crash_on = crash_on,
+    listed_sessions = options.listed_sessions,
     fail_session_load = fail_session_load,
     replay_user_message = replay_user_message,
     replay_reasoning = replay_reasoning,
@@ -434,10 +448,6 @@ function M.run(options)
     config_options = options.config_options,
   }
   local state = { initialized = false, next_session = 1, next_request = 1, sessions = {} }
-
-  if options.listed_session then
-    state.sessions[options.listed_session] = { cwd = nvim.fn.getcwd() }
-  end
 
   while true do
     local line = io.read("*l")

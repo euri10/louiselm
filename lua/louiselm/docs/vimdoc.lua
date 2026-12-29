@@ -449,7 +449,12 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Delegated Sessions have a separate operation deadline. Expiry shows Timed out after the configured duration. In a stopped ordinary Session with a saved conversation, click Resume this Session in the winbar or run :LouiselmResume. Loading replaces the stopped view only after success and retains its latest draft and staged context; failed loads leave them available for retry. No prompt or queued follow-up is sent automatically. From an active Session, :LouiselmResume opens the workspace history picker; :LouiselmResume! always opens history across all workspaces.",
+        "Delegated Sessions have a separate operation deadline. Expiry shows Timed out after the configured duration. In a stopped ordinary Session with a saved conversation, click Resume this Session in the winbar or run :LouiselmResume. Loading replaces the stopped view only after success and keeps its latest draft and staged context. If loading fails, you can retry. No prompt or queued follow-up is sent automatically.",
+        context
+      )
+      append_prose(
+        lines,
+        "From an active Session, :LouiselmResume opens history for this workspace. :LouiselmResume! always opens history for all workspaces. Both pickers show the newest conversations from each Agent first. If an Agent has more pages, choose Search full history on the second line to see older conversations. In Snacks, press Ctrl-L to keep your search even if nothing matches yet. Press Esc to cancel while history loads.",
         context
       )
       append_prose(

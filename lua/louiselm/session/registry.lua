@@ -20,6 +20,9 @@ local nvim = vim
 
 ---@class louiselm.session.DiscoveryOptions
 ---@field cwd? string Exact ACP workspace filter; omit to discover every workspace.
+---@field on_recent? fun(sessions: louiselm.session.DiscoveredSession[], errors: louiselm.session.DiscoveryError[], more: fun()) Pause after each Agent's first matching page if any cursor remains. Call more for the full list or cancel discovery to release the Agents.
+
+---@alias louiselm.session.CancelDiscovery fun(): (cancelled: boolean, error_message: string?)
 
 ---@class louiselm.session.DiscoveryError
 ---@field agent? string Configured agent definition name; absent for local store failures.
@@ -61,7 +64,7 @@ local nvim = vim
 ---@field disposal_callbacks? fun(disposed: boolean, error_message?: string)[] Waiting shutdown observers.
 ---@field create_session fun(self: louiselm.session.Registry, agent_name: string, options?: louiselm.session.Options, ready_callback?: fun(session: louiselm.session.Session?, error?: string)): louiselm.session.Session?, string?
 ---@field load_session fun(self: louiselm.session.Registry, agent_name: string, acp_session_id: string, options?: louiselm.session.Options, ready_callback?: fun(session: louiselm.session.Session?, error?: string)): louiselm.session.Session?, string?
----@field discover_sessions fun(self: louiselm.session.Registry, options: louiselm.session.DiscoveryOptions?, callback: louiselm.session.DiscoveryCallback): boolean, string?
+---@field discover_sessions fun(self: louiselm.session.Registry, options: louiselm.session.DiscoveryOptions?, callback: louiselm.session.DiscoveryCallback): boolean, string?, louiselm.session.CancelDiscovery?
 ---@field get_session fun(self: louiselm.session.Registry, id: string): louiselm.session.Session?
 ---@field list_sessions fun(self: louiselm.session.Registry): string[]
 ---@field inspect_agent_limits fun(self: louiselm.session.Registry, agent_name: string): louiselm.session.LimitsState?, string?
@@ -936,12 +939,31 @@ local function sort_discovered_sessions(sessions)
   end)
 end
 
----Discover sessions from all configured agents, following each opaque pagination cursor.
 ---@param self louiselm.session.Registry
----@param options louiselm.session.DiscoveryOptions? Optional exact workspace filter.
----@param callback louiselm.session.DiscoveryCallback Called once with validated sessions and per-agent failures.
+---@param discovery louiselm.session.DiscoveryState
+local function cancel_discovery(self, discovery)
+  discovery.done = true
+  self.discoveries[discovery.id] = nil
+  if discovery.cancel_names ~= nil then
+    discovery.cancel_names()
+    discovery.cancel_names = nil
+  end
+  local first_error
+  for name, client in pairs(discovery.clients) do
+    discovery.clients[name] = nil
+    local _, close_error = client:close()
+    first_error = first_error or close_error
+  end
+  return first_error == nil, first_error
+end
+
+---Discover sessions from all configured Agents, following each opaque cursor unless paused by on_recent.
+---@param self louiselm.session.Registry
+---@param options louiselm.session.DiscoveryOptions? Optional exact workspace filter and recent results callback.
+---@param callback louiselm.session.DiscoveryCallback Called once with the complete list and any failures not already reported.
 ---@return boolean started
 ---@return string? error_message Validation or immediate startup error.
+---@return louiselm.session.CancelDiscovery? cancel Stop pending reads and suppress delivery. Returns false and the first close error on failure.
 function Registry:discover_sessions(options, callback)
   if self.disposed then
     return false, "session registry is disposed"
@@ -951,12 +973,16 @@ function Registry:discover_sessions(options, callback)
   end
   options = options or {}
   for key in pairs(options) do
-    if key ~= "cwd" then
+    if key ~= "cwd" and key ~= "on_recent" then
       return false, "unknown discovery option '" .. tostring(key) .. "'"
     end
   end
   if options.cwd ~= nil and not Validation.discovery_cwd(options.cwd) then
     return false, "discovery cwd must be an absolute path"
+  end
+  local on_recent = options.on_recent
+  if on_recent ~= nil and type(on_recent) ~= "function" then
+    return false, "discovery on_recent must be a function"
   end
   if type(callback) ~= "function" then
     return false, "discovery callback must be a function"
@@ -981,11 +1007,51 @@ function Registry:discover_sessions(options, callback)
   self.next_discovery_id = self.next_discovery_id + 1
   self.discoveries[discovery.id] = discovery
 
-  local function deliver()
-    discovery.done = true
+  -- A paused Agent still owns its client and counts toward remaining until it finishes.
+  local paused = {} ---@type table<string, {sessions: louiselm.session.DiscoveredSession[], resume: fun()}>
+  local waiting = false
+  local complete
+
+  local function more()
+    if not waiting or discovery.done then
+      return
+    end
+    waiting = false
+    on_recent = nil
+    local pending = paused
+    paused = {}
+    for _, name in ipairs(names) do
+      if pending[name] then
+        pending[name].resume()
+      end
+    end
+    -- A paused Agent may have exited while the user was choosing.
+    complete()
+  end
+
+  local function deliver(saved, err)
+    if discovery.done then
+      return
+    end
     discovery.cancel_names = nil
-    self.discoveries[discovery.id] = nil
-    sort_discovered_sessions(discovery.sessions)
+    local sessions = discovery.sessions
+    if next(paused) then
+      -- Leave each Agent's partial list private until it finishes successfully.
+      sessions = nvim.deepcopy(sessions)
+      for _, page in pairs(paused) do
+        nvim.list_extend(sessions, nvim.deepcopy(page.sessions))
+      end
+    end
+    if saved == nil then
+      discovery.errors[#discovery.errors + 1] = {
+        message = "could not read saved Session names: " .. (err and err.message or "unknown error"),
+      }
+    else
+      for _, session in ipairs(sessions) do
+        session.name = saved[session.agent] and saved[session.agent][session.session_id]
+      end
+    end
+    sort_discovered_sessions(sessions)
     -- Agent failures sort by Agent; local failures without one follow them.
     table.sort(discovery.errors, function(left, right)
       if left.agent == nil or right.agent == nil then
@@ -993,33 +1059,28 @@ function Registry:discover_sessions(options, callback)
       end
       return left.agent < right.agent
     end)
-    discovery.callback(discovery.sessions, discovery.errors)
-  end
-
-  local function complete()
-    if discovery.done or discovery.remaining > 0 or discovery.cancel_names ~= nil then
+    if on_recent and next(paused) then
+      waiting = true
+      local errors = discovery.errors
+      discovery.errors = {}
+      on_recent(sessions, errors, more)
       return
     end
-    if #discovery.sessions == 0 then
-      deliver()
+    discovery.done = true
+    self.discoveries[discovery.id] = nil
+    discovery.callback(sessions, discovery.errors)
+  end
+
+  complete = function()
+    if discovery.done or waiting or discovery.remaining > nvim.tbl_count(paused) or discovery.cancel_names ~= nil then
+      return
+    end
+    if #discovery.sessions == 0 and not next(paused) then
+      deliver({})
       return
     end
     -- Custom names live only in the local store; Agents list their own titles.
-    discovery.cancel_names = self.recording:session_names(function(saved, err)
-      if discovery.done then
-        return
-      end
-      if saved == nil then
-        discovery.errors[#discovery.errors + 1] = {
-          message = "could not read saved Session names: " .. (err and err.message or "unknown error"),
-        }
-      else
-        for _, session in ipairs(discovery.sessions) do
-          session.name = saved[session.agent] and saved[session.agent][session.session_id]
-        end
-      end
-      deliver()
-    end)
+    discovery.cancel_names = self.recording:session_names(deliver)
   end
 
   for _, name in ipairs(names) do
@@ -1033,6 +1094,7 @@ function Registry:discover_sessions(options, callback)
         return
       end
       discovery.finished[name] = true
+      paused[name] = nil
       local active_client = discovery.clients[name]
       discovery.clients[name] = nil
       if active_client ~= nil then
@@ -1093,6 +1155,16 @@ function Registry:discover_sessions(options, callback)
           return
         end
         cursors[next_cursor] = true
+        if on_recent and #page > 0 then
+          paused[name] = {
+            sessions = listed,
+            resume = function()
+              request_page(next_cursor)
+            end,
+          }
+          complete()
+          return
+        end
         request_page(next_cursor)
       end)
       if request_id == nil then
@@ -1132,7 +1204,9 @@ function Registry:discover_sessions(options, callback)
     end
   end
   complete()
-  return true
+  return true, nil, function()
+    return cancel_discovery(self, discovery)
+  end
 end
 
 ---Look up a live session by its local id.
@@ -1504,20 +1578,9 @@ function Registry:dispose(callback)
       first_error = close_error
     end
   end
-  for id, discovery in pairs(self.discoveries) do
-    discovery.done = true
-    if discovery.cancel_names ~= nil then
-      discovery.cancel_names()
-      discovery.cancel_names = nil
-    end
-    for name, client in pairs(discovery.clients) do
-      discovery.clients[name] = nil
-      local _, close_error = client:close()
-      if first_error == nil and close_error ~= nil then
-        first_error = close_error
-      end
-    end
-    self.discoveries[id] = nil
+  for _, discovery in pairs(self.discoveries) do
+    local _, close_error = cancel_discovery(self, discovery)
+    first_error = first_error or close_error
   end
   local ids = self:list_sessions()
   local remaining, scanning = 0, true

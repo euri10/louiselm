@@ -692,7 +692,12 @@ T["demo API"]["discovers and asynchronously replays one seeded Session"] = funct
   local queued, schedule = scheduler()
   local api = assert(Demo.new({ project_root = root, schedule = schedule }))
   local discovered
-  assert(api:discover_sessions({ cwd = root }, function(sessions, errors)
+  assert(api:discover_sessions({
+    cwd = root,
+    on_recent = function()
+      error("the demo has no more pages")
+    end,
+  }, function(sessions, errors)
     discovered = { sessions = sessions, errors = errors }
   end))
   MiniTest.expect.equality(discovered, nil)

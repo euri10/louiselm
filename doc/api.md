@@ -165,7 +165,7 @@ louiselm.SessionControlPhase:
 
 - `collect_forensics: fun(self: louiselm.session.Api, agent_name: string, acp_session_id: string, options?: louiselm.session.ForensicsOptions, callback?: fun(path?: string, error_message?: string)):boolean, string?`
 - `create_session: fun(self: louiselm.session.Api, agent_name: string, options?: louiselm.session.Options, ready_callback?: fun(session?: louiselm.session.Session, error?: string)):(louiselm.session.Session)?, string?`
-- `discover_sessions: fun(self: louiselm.session.Api, options?: louiselm.session.DiscoveryOptions, callback: fun(sessions: louiselm.session.DiscoveredSession[], errors: louiselm.session.DiscoveryError[])):boolean, string?`
+- `discover_sessions: fun(self: louiselm.session.Api, options?: louiselm.session.DiscoveryOptions, callback: fun(sessions: louiselm.session.DiscoveredSession[], errors: louiselm.session.DiscoveryError[])):boolean, string?, fun():(cancelled: boolean, error_message: string?)?`
 - `dispose: fun(self: louiselm.session.Api, callback?: fun(disposed: boolean, error_message?: string)):boolean, string?`
 - `flush_recording: fun(self: louiselm.session.Api, callback: fun(error?: louiselm.session.RecordingError))` -- Retry/acknowledge queued facts, including final observations after Disposal.
 - `get_session: fun(self: louiselm.session.Api, id: string):(louiselm.session.Session)?`
@@ -668,6 +668,13 @@ louiselm.session.TranscriptEntryKind:
 ### louiselm.session.DiscoveryOptions
 
 - `cwd: string?` -- Exact ACP workspace filter; omit to discover every workspace.
+- `on_recent: fun(sessions: louiselm.session.DiscoveredSession[], errors: louiselm.session.DiscoveryError[], more: fun())?` -- Pause after each Agent's first matching page if any cursor remains. Call more for the full list or cancel discovery to release the Agents.
+
+### louiselm.session.CancelDiscovery
+
+```lua
+fun():(cancelled: boolean, error_message: string?)
+```
 
 ### louiselm.session.DiscoveryError
 
@@ -699,7 +706,7 @@ fun(sessions: louiselm.session.DiscoveredSession[], errors: louiselm.session.Dis
 - `collect_forensics: fun(self: louiselm.session.Registry, agent_name: string, acp_session_id: string, options?: louiselm.session.ForensicsOptions, callback?: fun(path?: string, error_message?: string)):boolean, string?`
 - `create_session: fun(self: louiselm.session.Registry, agent_name: string, options?: louiselm.session.Options, ready_callback?: fun(session?: louiselm.session.Session, error?: string)):(louiselm.session.Session)?, string?`
 - `definitions: table<string, louiselm.agent.Definition>` -- Normalized named definitions.
-- `discover_sessions: fun(self: louiselm.session.Registry, options?: louiselm.session.DiscoveryOptions, callback: fun(sessions: louiselm.session.DiscoveredSession[], errors: louiselm.session.DiscoveryError[])):boolean, string?`
+- `discover_sessions: fun(self: louiselm.session.Registry, options?: louiselm.session.DiscoveryOptions, callback: fun(sessions: louiselm.session.DiscoveredSession[], errors: louiselm.session.DiscoveryError[])):boolean, string?, fun():(cancelled: boolean, error_message: string?)?`
 - `discoveries: table<integer, louiselm.session.DiscoveryState>` -- Active adapter discovery operations.
 - `disposal_callbacks: fun(disposed: boolean, error_message?: string)[]?` -- Waiting shutdown observers.
 - `disposal_error: string?` -- Failed close or unresolved fence.

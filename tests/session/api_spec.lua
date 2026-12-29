@@ -3365,6 +3365,137 @@ T["new"]["discovers paginated sessions with adapter-scoped identities"] = functi
   restore_processes(original_system)
 end
 
+T["new"]["recent discovery pauses each Agent at its first matching page and follows only remaining cursors"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({
+    first = { provider = "test-service", command = "first", args = {} },
+    second = { provider = "test-service", command = "second", args = {} },
+    third = { provider = "test-service", command = "third", args = {} },
+  }))
+  local recent, failures, more, all, errors
+  local previews, completions = 0, 0
+  assert(api:discover_sessions({
+    cwd = "/tmp/project",
+    on_recent = function(sessions, issues, resume)
+      previews = previews + 1
+      recent, failures, more = sessions, issues, resume
+    end,
+  }, function(sessions, issues)
+    completions = completions + 1
+    all, errors = sessions, issues
+  end))
+  local first, second, slow = unpack(processes)
+  for _, process in ipairs(processes) do
+    respond(process, 1, { protocolVersion = 1, agentCapabilities = { sessionCapabilities = { list = {} } } })
+  end
+  respond(first, 2, { sessions = {}, nextCursor = "empty" })
+  respond(first, 3, { sessions = { { sessionId = "skip", cwd = "/tmp/other" } }, nextCursor = "match" })
+  respond(first, 4, {
+    sessions = { { sessionId = "shared", cwd = "/tmp/project", updatedAt = "2026-12-01" } },
+    nextCursor = "older",
+  })
+  respond(second, 2, { sessions = { { sessionId = "shared", cwd = "/tmp/project", updatedAt = "2026-12-02" } } })
+  MiniTest.expect.equality({ #first.writes, second.closed, previews, completions }, { 4, true, 0, 0 })
+  respond(slow, 2, { sessions = {}, nextCursor = "loop" })
+  respond(slow, 3, { sessions = {}, nextCursor = "loop" })
+  assert(nvim.wait(3000, function()
+    return previews == 1
+  end))
+  MiniTest.expect.equality({ #recent, recent[1].agent, recent[2].agent }, { 2, "second", "first" })
+  MiniTest.expect.equality(failures, { { agent = "third", message = "ACP session/list repeated a pagination cursor" } })
+  MiniTest.expect.equality({ #first.writes, first.closed, slow.closed, completions }, { 4, false, true, 0 })
+  more()
+  more()
+  for page = 5, 84 do
+    local cursor = page == 5 and "older" or tostring(page)
+    MiniTest.expect.equality(assert(Protocol.decode(first.writes[page]:sub(1, -2))).params, {
+      cwd = "/tmp/project",
+      cursor = cursor,
+    })
+    respond(first, page, {
+      sessions = { { sessionId = "older-" .. page, cwd = "/tmp/project" } },
+      nextCursor = page < 84 and tostring(page + 1) or nil,
+    })
+  end
+  assert(nvim.wait(3000, function()
+    return completions == 1
+  end))
+  MiniTest.expect.equality(
+    { #all, #recent, previews, #processes, #first.writes, #second.writes },
+    { 82, 2, 1, 3, 84, 2 }
+  )
+  MiniTest.expect.equality({ first.closed, all[1].agent, all[2].agent }, { true, "second", "first" })
+  MiniTest.expect.equality(errors, {})
+end
+
+T["new"]["full history reports an Agent that exited while paused and keeps the other Agent's pages"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({
+    first = { provider = "test-service", command = "first", args = {} },
+    second = { provider = "test-service", command = "second", args = {} },
+  }))
+  local more, all, errors
+  assert(api:discover_sessions({
+    on_recent = function(sessions, _, resume)
+      MiniTest.expect.equality(#sessions, 2)
+      more = resume
+    end,
+  }, function(sessions, issues)
+    all, errors = sessions, issues
+  end))
+  for _, process in ipairs(processes) do
+    respond(process, 1, { protocolVersion = 1, agentCapabilities = { sessionCapabilities = { list = {} } } })
+    respond(process, 2, { sessions = { { sessionId = "shared", cwd = "/tmp" } }, nextCursor = "next" })
+  end
+  assert(nvim.wait(3000, function()
+    return more ~= nil
+  end))
+  processes[1].on_exit({ code = 23, signal = 0 })
+  MiniTest.expect.equality(all, nil)
+  more()
+  MiniTest.expect.equality(#processes[1].writes, 2)
+  MiniTest.expect.equality(assert(Protocol.decode(processes[2].writes[3]:sub(1, -2))).params, { cursor = "next" })
+  respond(processes[2], 3, { sessions = { { sessionId = "late", cwd = "/tmp" } } })
+  assert(nvim.wait(3000, function()
+    return all ~= nil
+  end))
+  MiniTest.expect.equality({ #all, all[1].agent, all[2].agent }, { 2, "second", "second" })
+  MiniTest.expect.equality(errors, { { agent = "first", message = "ACP agent exited with code 23" } })
+end
+
+T["new"]["discovery cancellation releases paused or active clients and suppresses late replies"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
+  for _, expand in ipairs({ false, true }) do
+    local more, completed
+    local started, err, cancel = api:discover_sessions({
+      on_recent = function(_, _, resume)
+        more = resume
+      end,
+    }, function()
+      completed = true
+    end)
+    assert(started, err)
+    assert(cancel)
+    local process = processes[#processes]
+    respond(process, 1, { protocolVersion = 1, agentCapabilities = { sessionCapabilities = { list = {} } } })
+    respond(process, 2, { sessions = { { sessionId = "recent", cwd = "/tmp" } }, nextCursor = "next" })
+    assert(nvim.wait(3000, function()
+      return more ~= nil
+    end))
+    if expand then
+      more()
+    end
+    assert(cancel())
+    assert(cancel())
+    more()
+    if expand then
+      respond(process, 3, { sessions = {} })
+    end
+    MiniTest.expect.equality({ process.closed, #process.writes, completed }, { true, expand and 3 or 2, nil })
+  end
+end
+
 T["new"]["discovery carries saved Session names and settles once on the main loop"] = function()
   local processes, original_system = fake_processes()
   local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
@@ -3481,7 +3612,12 @@ T["new"]["filters discovery to one workspace and reports unsupported adapters"] 
   local discovered
   local discovery_errors
 
-  assert(api:discover_sessions({ cwd = "/tmp/project" }, function(sessions, errors)
+  assert(api:discover_sessions({
+    cwd = "/tmp/project",
+    on_recent = function()
+      error("nothing to expand")
+    end,
+  }, function(sessions, errors)
     discovered = sessions
     discovery_errors = errors
   end))
@@ -3527,6 +3663,11 @@ T["new"]["rejects malformed discovery and ignores late results after disposal"] 
 
   local started, start_error = api:discover_sessions({ cwd = "relative/project" }, function() end)
   MiniTest.expect.equality({ started, start_error }, { false, "discovery cwd must be an absolute path" })
+  local invalid = { on_recent = true }
+  MiniTest.expect.equality(
+    { api:discover_sessions(invalid, function() end) },
+    { false, "discovery on_recent must be a function" }
+  )
 
   assert(api:discover_sessions(nil, function(sessions, errors)
     callbacks = callbacks + 1

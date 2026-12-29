@@ -785,6 +785,7 @@ end
 ---@param callback louiselm.session.DiscoveryCallback
 ---@return boolean started
 ---@return string? error_message
+---@return louiselm.session.CancelDiscovery? cancel Suppress the scheduled result.
 function Api:discover_sessions(options, callback)
   if self.disposed then
     return false, "demo API is disposed"
@@ -794,15 +795,19 @@ function Api:discover_sessions(options, callback)
     return false, "discovery options must be a table"
   end
   for key in pairs(options) do
-    if key ~= "cwd" then
+    if key ~= "cwd" and key ~= "on_recent" then
       return false, "unknown discovery option '" .. tostring(key) .. "'"
     end
+  end
+  if options.on_recent ~= nil and type(options.on_recent) ~= "function" then
+    return false, "discovery on_recent must be a function"
   end
   if type(callback) ~= "function" then
     return false, "discovery callback must be a function"
   end
+  local cancelled = false
   self.schedule(80, function()
-    if self.disposed then
+    if self.disposed or cancelled then
       return
     end
     local sessions = {}
@@ -817,7 +822,10 @@ function Api:discover_sessions(options, callback)
     end
     callback(sessions, {})
   end)
-  return true
+  return true, nil, function()
+    cancelled = true
+    return true
+  end
 end
 
 ---Load and replay the seeded recoverable Session.

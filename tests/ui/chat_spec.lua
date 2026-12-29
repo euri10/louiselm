@@ -4819,9 +4819,12 @@ local function finish_recovery(load, failure)
   end, 1))
 end
 
-local function resume_permission_picker()
+local function resume_permission_picker(fail)
   local pickers = {}
   nvim.ui.select = function(items, options, callback)
+    if fail then
+      error("selector failed")
+    end
     pickers[#pickers + 1] = { items = items, options = options, callback = callback }
   end
   return pickers
@@ -5218,6 +5221,95 @@ T["chat"]["recovery finishing in the background preserves the newly focused Sess
   MiniTest.expect.equality(loads[1].session.prompts, {})
 end
 
+T["chat"]["a broken Resume picker releases paused Agents and allows a retry"] = function()
+  local chat, source, loads, api = recovery_fixture()
+  source.state.status = "ready"
+  local cancelled = 0
+  function api:discover_sessions(options)
+    options.on_recent({ { agent = "other", session_id = "recent", cwd = "/tmp" } }, {}, function()
+      error("unexpected expansion")
+    end)
+    return true, nil, function()
+      cancelled = cancelled + 1
+      return true
+    end
+  end
+  resume_permission_picker(true)
+  assert(chat:resume_session())
+  assert(nvim.wait(1000, function()
+    return cancelled > 0
+  end))
+  local pickers = resume_permission_picker()
+  assert(chat:resume_session())
+  assert(nvim.wait(1000, function()
+    return #pickers > 0
+  end))
+  pickers[1].callback(pickers[1].items[1])
+  MiniTest.expect.equality({ cancelled, #loads }, { 2, 1 })
+end
+
+T["chat"]["full history can be cancelled while loading and ignores stale choices and late results"] = function()
+  for _, action in ipairs({ "cancel", "dispose", "close", "window" }) do
+    local chat, source, loads, api = recovery_fixture()
+    source.state.status = "ready"
+    local pickers = resume_permission_picker()
+    local recent = { { agent = "other", session_id = "recent", cwd = "/tmp" } }
+    local requests, cancelled = 0, 0
+    local completed
+    function api:discover_sessions(options, callback)
+      completed = callback
+      options.on_recent(recent, {}, function()
+        requests = requests + 1
+      end)
+      return true, nil, function()
+        cancelled = cancelled + 1
+        return true
+      end
+    end
+    assert(chat:resume_session())
+    assert(nvim.wait(1000, function()
+      return #pickers == 1
+    end))
+    local picker = pickers[1]
+    MiniTest.expect.equality(picker.options.format_item(picker.items[2]), "Search full history")
+    picker.callback(picker.items[2])
+    picker.callback(picker.items[1])
+    local loading = nvim.api.nvim_get_current_buf()
+    assert(nvim.api.nvim_get_current_line():find("Loading full history", 1, true))
+    MiniTest.expect.equality({ requests, #loads }, { 1, 0 })
+    if action ~= "window" then
+      completed(recent, {})
+    end
+    if action == "cancel" then
+      nvim.api.nvim_feedkeys(nvim.keycode("<Esc>"), "mx", false)
+    elseif action == "close" then
+      assert(chat:close_session())
+    elseif action == "window" then
+      nvim.cmd.close()
+    else
+      chat:dispose()
+    end
+    local drained
+    nvim.schedule(function()
+      drained = true
+    end)
+    assert(nvim.wait(1000, function()
+      return drained
+    end))
+    MiniTest.expect.equality(nvim.api.nvim_buf_is_valid(loading), false)
+    MiniTest.expect.equality({ cancelled, #pickers, #loads }, { 1, 1, 0 })
+    if action == "cancel" then
+      assert(chat:resume_session())
+      assert(nvim.wait(1000, function()
+        return #pickers == 2
+      end))
+      pickers[2].callback(nil)
+      MiniTest.expect.equality({ requests, cancelled }, { 1, 2 })
+    end
+    chat:dispose()
+  end
+end
+
 T["chat"]["both Resume pickers switch to a live conversation even when it opens during selection"] = function()
   for _, all_workspaces in ipairs({ false, true }) do
     local chat, source, loads, api = recovery_fixture()
@@ -5237,12 +5329,20 @@ T["chat"]["both Resume pickers switch to a live conversation even when it opens 
     function api:get_session(id)
       return id == "source" and source or live
     end
-    function api:discover_sessions(_, callback)
+    function api:discover_sessions(options, callback)
       local timer = assert(nvim.uv.new_timer())
       timer:start(0, 0, function()
         timer:close()
         assert(nvim.in_fast_event())
-        callback({ { agent = "other", session_id = "retained-acp", cwd = "/tmp/project" } }, {})
+        local item = { agent = "other", session_id = "retained-acp", cwd = "/tmp/project" }
+        if opened and not live.disposed then
+          local recent = { agent = "other", session_id = "recent", cwd = "/tmp/project" }
+          options.on_recent({ recent }, {}, function()
+            callback({ recent, item }, {})
+          end)
+        else
+          callback({ item }, {})
+        end
       end)
       return true
     end
@@ -5268,12 +5368,24 @@ T["chat"]["both Resume pickers switch to a live conversation even when it opens 
     MiniTest.expect.equality(live:inspect().status, "prompting")
     MiniTest.expect.equality(live:queue_inspect(), queue)
     MiniTest.expect.equality(live.prompts, {})
-    assert(live:dispose())
-    assert(chat:resume_session(true))
+    assert(chat:switch("source"))
+    assert(chat:resume_session(all_workspaces))
     assert(nvim.wait(1000, function()
       return #pickers == 2
     end, 1))
-    pickers[2].callback(pickers[2].items[1])
+    pickers[2].callback(pickers[2].items[2])
+    assert(nvim.wait(1000, function()
+      return #pickers == 3
+    end, 1))
+    pickers[3].callback(pickers[3].items[2])
+    MiniTest.expect.equality({ chat:buffer(), #loads, renderer:prompt_text() }, { buffer, 0, "unfinished draft" })
+    MiniTest.expect.equality(live:queue_inspect(), queue)
+    assert(live:dispose())
+    assert(chat:resume_session(true))
+    assert(nvim.wait(1000, function()
+      return #pickers == 4
+    end, 1))
+    pickers[4].callback(pickers[4].items[1])
     MiniTest.expect.equality(#loads, 1)
     finish_recovery(loads[1])
     chat:dispose()
@@ -5394,7 +5506,8 @@ T["chat"]["discovers and resumes into a separate scheduled chat view"] = functio
   end
 
   assert(chat:resume_session())
-  MiniTest.expect.equality(discovery_options, { cwd = nvim.fn.getcwd() })
+  MiniTest.expect.equality(discovery_options.cwd, nvim.fn.getcwd())
+  MiniTest.expect.equality(type(discovery_options.on_recent), "function")
   discovery_callback({
     {
       agent = "codex",
@@ -5558,7 +5671,8 @@ T["chat"]["ignores scheduled discovery after disposal and supports all workspace
   end
 
   assert(chat:resume_session(true))
-  MiniTest.expect.equality(discovery_options, {})
+  MiniTest.expect.equality(discovery_options.cwd, nil)
+  MiniTest.expect.equality(type(discovery_options.on_recent), "function")
   discovery_callback({ { agent = "codex", session_id = "prior", cwd = "/tmp/project" } }, {})
   chat:dispose()
   scheduled[1]()
