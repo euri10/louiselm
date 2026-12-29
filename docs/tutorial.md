@@ -90,7 +90,9 @@ replacement. Select again to retry. For `:LouiselmSendSelection` or
 Run `:LouiselmSessionOverview` (`<leader>lsO`) from the chat. The left
 sidebar lists successful edits the Agent reported for this Session, including
 restored history. The totals use the edit details the Agent supplied.
-Check the file on disk to confirm its current contents.
+Replacing one line shows `+1 -1`, with or without a final newline.
+A file can still appear when the Agent gives no line details. Check
+the file on disk to confirm its current contents.
 
 After a live edit, Chat asks Neovim to check the affected open file.
 With `autoread` enabled, a clean buffer picks up the new text. If you have

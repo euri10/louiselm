@@ -175,7 +175,52 @@ T["diff_parser"]["retains creation deletion and no-newline hunk text"] = functio
   MiniTest.expect.equality(hunks[2].new_count, 0)
 end
 
+T["diff_parser"]["counts header-like changes only inside the declared hunk ranges"] = function()
+  local diff = table.concat({
+    "--- a/one",
+    "+++ b/one",
+    "@@ -1,2 +1,2 @@",
+    " context",
+    "---old",
+    "+++new",
+    "--- a/two",
+    "+++ b/two",
+    "@@ -1 +1 @@",
+    "--- a/literal",
+    "\\ No newline at end of file",
+    "+++ b/literal",
+    "\\ No newline at end of file",
+  }, "\n")
+  local hunks, added, deleted = SessionOverview.parse_diff_hunks(diff)
+  MiniTest.expect.equality({ #hunks, added, deleted }, { 2, 2, 2 })
+  for _, hunk in ipairs(hunks) do
+    MiniTest.expect.equality({ hunk.added, hunk.deleted }, { 1, 1 })
+  end
+end
+
 T["extract_file_edit"] = MiniTest.new_set()
+
+T["extract_file_edit"]["replacement lines"] = MiniTest.new_set({
+  parametrize = {
+    { "old\n", "new\n", 1, 1 },
+    { "", "\n", 1, 0 },
+    { "\n", "", 0, 1 },
+    { "old", "new\n", 1, 1 },
+    { "old\n", "new\nlast", 2, 1 },
+    { "old\r\n", "new\r\n\r\n", 2, 1 },
+  },
+})
+
+T["extract_file_edit"]["replacement lines"]["count only real lines on each side"] = function(old, new, added, deleted)
+  local edit = assert(SessionOverview.extract_file_edit({
+    status = "completed",
+    rawInput = { path = "sample", oldText = old, newText = new, start_line = 7 },
+  }))
+  local hunk = edit.hunks[1]
+  MiniTest.expect.equality({ edit.total_added, edit.total_deleted }, { added, deleted })
+  MiniTest.expect.equality({ hunk.new_count, hunk.old_count }, { added, deleted })
+  MiniTest.expect.equality({ hunk.start_line, hunk.end_line }, { 7, math.max(7, 6 + added) })
+end
 
 T["extract_file_edit"]["extracts from diff payload"] = function()
   local raw = {
@@ -225,8 +270,8 @@ T["extract_file_edit"]["extracts from new file content"] = function()
   assert(edit ~= nil)
   MiniTest.expect.equality(edit.is_new, true)
   MiniTest.expect.equality(edit.hunks[1].start_line, 1)
-  MiniTest.expect.equality(edit.hunks[1].end_line, 8)
-  MiniTest.expect.equality(edit.total_added, 8)
+  MiniTest.expect.equality(edit.hunks[1].end_line, 7)
+  MiniTest.expect.equality(edit.total_added, 7)
 end
 
 T["conflicts"] = MiniTest.new_set()
@@ -475,6 +520,40 @@ T["sidebar"]["untyped patches need a changed line inside a hunk"] = function()
     rawInput = { path = "context", diff = "--- a/path\n+++ b/path\n@@ -1 +1 @@\n same\n" },
   })
   MiniTest.expect.equality(reported_paths(session), { "/workspace/changed" })
+  local summary = SessionOverview.collect_session_summary(session)
+  MiniTest.expect.equality({ summary.total_added, summary.total_deleted }, { 1, 1 })
+end
+
+T["sidebar"]["counts each reported edit while listing each file once"] = function()
+  local session = fake_session("lines", "mock", "/workspace")
+  tool(session, "raw", {
+    status = "completed",
+    rawInput = { path = "plain", oldText = "old\n", newText = "new\n" },
+  })
+  tool(session, "typed", {
+    kind = "edit",
+    status = "completed",
+    content = {
+      { type = "diff", path = "prefix", oldText = "--old\n", newText = "++new\n" },
+      { type = "diff", path = "prefix", oldText = "--two", newText = "++two" },
+    },
+  })
+  tool(session, "path", { kind = "edit", status = "completed", locations = { { path = "unknown" } } })
+  local summary = SessionOverview.collect_session_summary(session)
+  MiniTest.expect.equality(reported_paths(session), { "/workspace/plain", "/workspace/prefix", "/workspace/unknown" })
+  local lines = SessionOverview.render_session_buffer(summary)
+  MiniTest.expect.equality(lines[3], "FILES:   3 reported by Agent (+3 -3)")
+  MiniTest.expect.equality(nvim.list_slice(lines, 6, 14), {
+    "▾ plain (+1 -1)",
+    "    • L1 (+1 -1)",
+    "",
+    "▾ prefix (+2 -2)",
+    "    • L1 (+1 -1)",
+    "    • L1 (+1 -1)",
+    "",
+    "▾ unknown (+0 -0)",
+    "    • (no line details)",
+  })
 end
 
 local function loaded_file()

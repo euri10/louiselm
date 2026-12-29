@@ -71,6 +71,7 @@ function M.parse_diff_hunks(diff_text)
   end
 
   local current_hunk = nil
+  local old_left, new_left = 0, 0
   local hunk_start = 1
   local offset = 1
   for line in diff_text:gmatch("[^\r\n]*[\r\n]?") do
@@ -84,6 +85,7 @@ function M.parse_diff_hunks(diff_text)
       local nc = (new_count ~= "" and tonumber(new_count)) or 1
       local os = tonumber(old_start) or 1
       local oc = (old_count ~= "" and tonumber(old_count)) or 1
+      old_left, new_left = oc, nc
       local end_l = nc > 0 and (ns + nc - 1) or ns
       current_hunk = {
         start_line = ns,
@@ -96,11 +98,16 @@ function M.parse_diff_hunks(diff_text)
       }
       hunks[#hunks + 1] = current_hunk
     elseif current_hunk ~= nil then
+      -- Within the declared ranges, even --- and +++ are changed text.
       local prefix = line:sub(1, 1)
-      if prefix == "+" and line:sub(1, 3) ~= "+++" then
+      if prefix == " " then
+        old_left, new_left = old_left - 1, new_left - 1
+      elseif prefix == "+" and new_left > 0 then
+        new_left = new_left - 1
         current_hunk.added = current_hunk.added + 1
         total_added = total_added + 1
-      elseif prefix == "-" and line:sub(1, 3) ~= "---" then
+      elseif prefix == "-" and old_left > 0 then
+        old_left = old_left - 1
         current_hunk.deleted = current_hunk.deleted + 1
         total_deleted = total_deleted + 1
       end
@@ -121,7 +128,7 @@ local function count_lines(text)
   if type(text) ~= "string" or text == "" then
     return 0
   end
-  local count = 1
+  local count = text:sub(-1) == "\n" and 0 or 1
   for _ in text:gmatch("\n") do
     count = count + 1
   end
