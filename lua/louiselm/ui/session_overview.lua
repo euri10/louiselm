@@ -386,9 +386,10 @@ local function valid_path(path)
 end
 
 local function has_patch_changes(diff)
-  -- Inside a hunk even +++ and --- can be changed lines, unlike file headers.
+  -- The recorded text can include the next file's headers. Only changes
+  -- inside the declared hunk ranges count.
   for _, hunk in ipairs(M.parse_diff_hunks(diff)) do
-    if hunk.diff and hunk.diff:find("\n[+-]") then
+    if hunk.added > 0 or hunk.deleted > 0 then
       return true
     end
   end

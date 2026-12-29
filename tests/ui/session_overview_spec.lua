@@ -524,6 +524,35 @@ T["sidebar"]["untyped patches need a changed line inside a hunk"] = function()
   MiniTest.expect.equality({ summary.total_added, summary.total_deleted }, { 1, 1 })
 end
 
+local function two_file_patch(first, second)
+  local same = "@@ -1 +1 @@\n same\n"
+  return "--- a/one\n+++ b/one\n" .. (first or same) .. "--- a/two\n+++ b/two\n" .. (second or same)
+end
+
+T["sidebar"]["multi-file patch headers alone do not report an edit"] = function()
+  local session = fake_session("patch", "mock", "/workspace")
+  tool(session, "context", { status = "completed", rawInput = { path = "one", patch = two_file_patch() } })
+  local lines = SessionOverview.render_session_buffer(SessionOverview.collect_session_summary(session))
+  MiniTest.expect.equality(lines[3], "FILES:   0 reported by Agent (+0 -0)")
+  MiniTest.expect.equality(lines[6], "  (no edits reported yet)")
+end
+
+T["sidebar"]["only real header-like edits in either section trigger a file report"] = function()
+  local session = fake_session("patch", "mock", "/workspace")
+  tool(session, "context", { status = "completed", rawInput = { path = "unchanged", diff = two_file_patch() } })
+  tool(session, "add", {
+    status = "completed",
+    rawInput = { path = "one", diff = two_file_patch("@@ -0,0 +1 @@\n+++ b/literal\n") },
+  })
+  tool(session, "delete", {
+    status = "completed",
+    rawInput = { path = "two", patch = two_file_patch(nil, "@@ -1 +0,0 @@\n--- a/literal\n") },
+  })
+  MiniTest.expect.equality(reported_paths(session), { "/workspace/one", "/workspace/two" })
+  local summary = SessionOverview.collect_session_summary(session)
+  MiniTest.expect.equality({ summary.total_added, summary.total_deleted }, { 1, 1 })
+end
+
 T["sidebar"]["counts each reported edit while listing each file once"] = function()
   local session = fake_session("lines", "mock", "/workspace")
   tool(session, "raw", {
@@ -603,6 +632,28 @@ T["sidebar"]["checks only the clean live target after a fast event even with the
   MiniTest.expect.equality(lines(unrelated), { "before" })
   MiniTest.expect.equality(nvim.api.nvim_get_current_buf(), current)
   MiniTest.expect.equality(reported_paths(session), { path })
+end
+
+T["sidebar"]["multi-file headers alone do not warn about unsaved changes"] = function()
+  local path, buffer = loaded_file()
+  local chat, session = new_chat(), fake_session("patch", "mock")
+  assert(chat:attach(session))
+  nvim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "mine" })
+  tool(session, "context", { status = "completed", rawInput = { path = path, patch = two_file_patch() } })
+  tool(session, "real", {
+    status = "completed",
+    rawInput = { path = path, diff = two_file_patch(nil, "@@ -1 +1 @@\n---old\n+++new\n") },
+  })
+  local drained = false
+  nvim.schedule(function()
+    drained = true
+  end)
+  assert(nvim.wait(1000, function()
+    return drained
+  end))
+  local _, warnings = table.concat(lines(chat:buffer()), "\n"):gsub("unsaved changes", "")
+  MiniTest.expect.equality(warnings, 1)
+  MiniTest.expect.equality(lines(buffer), { "mine" })
 end
 
 T["sidebar"]["preserves unsaved changes and warns once per live call"] = function()

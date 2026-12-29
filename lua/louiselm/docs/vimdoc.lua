@@ -601,7 +601,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Use :LouiselmSessionOverview to see successful edits reported by the Agent for this Session. The list includes restored history. Replacing one line shows +1 -1, with or without a final newline. Files without line details still appear. Check the file on disk to confirm its current contents. After a live edit, Chat checks the affected open file. With 'autoread' enabled, Neovim refreshes a clean buffer. Chat warns you about unsaved changes and leaves them alone. Restoring history skips these checks.",
+        "Use :LouiselmSessionOverview to see successful edits reported by the Agent for this Session. The list includes restored history. Replacing one line shows +1 -1, with or without a final newline. Patch headers and unchanged lines alone do not add a file to the list. Files without line details still appear. Check the file on disk to confirm its current contents. After a live edit, Chat checks the affected open file. With 'autoread' enabled, Neovim refreshes a clean buffer. Chat warns you about unsaved changes and leaves them alone. Restoring history skips these checks.",
         context
       )
       append_prose(
