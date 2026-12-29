@@ -556,12 +556,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Submitted messages keep their > prefix and appear in full when you send them or reopen Chat. As a trial, press za anywhere on a submitted message that takes more than one screen row to fold it. This also works for a single wrapped line. Press za again to see the full text. Folding leaves the draft, copied text and Markdown export unchanged.",
-        context
-      )
-      append_prose(
-        lines,
-        "The Agent name appears above replies when space permits. With an empty 'foldtext', closed thinking blocks and runs of 2 to 100 completed tools show compact summaries. Selection and highlighted searches reveal the native folds.",
+        "Submitted messages keep their > prefix. The Agent name appears above replies when space permits. With an empty 'foldtext', closed thinking blocks and runs of 2 to 100 completed tools show compact summaries. Selection and highlighted searches reveal the native folds.",
         context
       )
       append_prose(
