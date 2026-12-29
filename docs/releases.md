@@ -89,7 +89,8 @@ The pinned tool’s `exclude-paths` matches directories only. Keep the individua
 in `scripts/check-release-commits.py` separate from release-driving changes.
 CI checks all commits after `AUDIT_BASELINE`
 (`c905fdafa60370d1a07e6853bba741cce9da9870`, exclusive). This boundary
-does not limit release notes or shipped files. Review both lists when
+does not limit release notes or shipped files. `ACCEPTED` lists single
+reviewed exceptions by full commit ID. Review both lists when
 adding tooling or components. Fix commit messages before merging. Squash
 with the reviewed Conventional Commit title. Never squash tooling alone
 under a release-driving title.

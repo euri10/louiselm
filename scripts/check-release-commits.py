@@ -25,6 +25,10 @@ NON_PLUGIN_FILES = {
 # This convention applies prospectively, independently of release-note history.
 AUDIT_BASELINE = "c905fdafa60370d1a07e6853bba741cce9da9870"
 
+# Reviewed exceptions, by full commit ID. 7834ac52 changed only the browser demo
+# but was committed as feat. Renaming it would have changed 20 later commits.
+ACCEPTED = {"7834ac5264a1b902a66e92b19a37184c98caf4b2"}
+
 
 def validate(message, files, excluded):
     def excluded_directory(path):
@@ -43,6 +47,8 @@ def main(baseline=AUDIT_BASELINE):
     excluded = config["packages"]["."]["exclude-paths"]
     commits = subprocess.check_output(["git", "rev-list", f"{baseline}..HEAD"], text=True).splitlines()
     for sha in commits:
+        if sha in ACCEPTED:
+            continue
         message = subprocess.check_output(["git", "show", "-s", "--format=%B", sha], text=True)
         files = subprocess.check_output(["git", "diff-tree", "--no-commit-id", "--name-only", "--first-parent", "-m", "-r", sha], text=True).splitlines()
         try:
