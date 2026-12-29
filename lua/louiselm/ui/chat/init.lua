@@ -1438,15 +1438,24 @@ local function handle_event(self, view, event, completed_state)
     end
     render_winbars(self)
   end
-  if event.type == "state_changed" and event.data.status == "ready" then
+  local ready = event.type == "state_changed" and event.data.status == "ready"
+  if ready then
     -- Load replay can end with a reasoning paragraph and no trailing answer, so
     -- the turn boundary only shows up here.
     view.renderer:close_reasoning()
     if view.replay_active then
       restore_turn_usage(self, view, view.replay_turn)
-      view.replay_active = false
-      view.replay_user_open = false
     end
+  end
+  -- Historical tool updates still say "starting" even if the Session is already ready.
+  if view.replay_active and event.type == "state_changed" and event.data.status ~= "starting" then
+    view.replay_active = false
+    view.replay_user_open = false
+    if self.markdown_highlighting then
+      nvim.treesitter.start(view.renderer.buffer, "markdown")
+    end
+  end
+  if ready then
     open_session_options(self, view, true)
     refresh_limits(self, view.session:inspect().agent)
   end
@@ -2011,7 +2020,7 @@ local function attach_session(self, session, background)
     return self:switch(state.id)
   end
 
-  local replay_active = state.source == "loaded" and state.status ~= "ready"
+  local replay_active = state.source == "loaded" and state.status == "starting"
   local view = {
     session = session,
     source_buffer = context_source(self.current_id and self.views[self.current_id]),
@@ -2052,6 +2061,7 @@ local function attach_session(self, session, background)
   view.renderer = ChatBuffer.new(state, {
     decorations = self.decorations,
     markdown_highlighting = self.markdown_highlighting,
+    replay_active = replay_active,
     on_prompt_edit = function()
       if not view.suppress_input_revision then
         view.input_revision = view.input_revision + 1

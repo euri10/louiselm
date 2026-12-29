@@ -6,6 +6,7 @@ local nvim = vim
 ---@class louiselm.ui.ChatBufferOptions
 ---@field decorations? louiselm.ui.ChatDecorations Optional window decorations.
 ---@field markdown_highlighting boolean Enable Markdown highlighting explicitly.
+---@field replay_active? boolean Defer the parser during history writes, keeping Markdown layout and reveal marks.
 ---@field on_prompt_edit fun() Observe changes to the private editable prompt.
 ---@field prompt_prefix fun(): string Current caller-owned visible context prefix.
 ---@field on_enter fun() Mark the owning view as seen.
@@ -1336,7 +1337,7 @@ function M.new(state, options)
   -- actually wants.
   nvim.api.nvim_set_option_value("filetype", "louiselm-session", { buf = buffer })
   nvim.treesitter.language.register("markdown", "louiselm-session")
-  if options.markdown_highlighting then
+  if options.markdown_highlighting and not options.replay_active then
     nvim.treesitter.start(buffer, "markdown")
   end
   local header = Status.session_header(state)

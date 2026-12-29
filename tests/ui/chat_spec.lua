@@ -4614,7 +4614,7 @@ T["chat"]["restores client-owned usage beside its replayed Session turn"] = func
   nvim.fn.delete(usage.path)
 end
 
-T["chat"]["waits for usage history and suppresses ambiguous or unmeasured legacy fallback"] = function()
+T["chat"]["waits for usage history before highlighting and skips ambiguous or unmeasured fallback"] = function()
   local session = fake_session("history", "mock")
   session.state.source, session.state.status, session.state.acp_session_id = "loaded", "starting", "prior-acp"
   local finish_history
@@ -4623,6 +4623,11 @@ T["chat"]["waits for usage history and suppresses ambiguous or unmeasured legacy
   end
   local chat = assert(Chat.new(fake_api()))
   local usage = assert(Usage.new(nvim.fn.tempname()))
+  MiniTest.finally(function()
+    chat:dispose()
+    session:dispose()
+    nvim.fn.delete(usage.path)
+  end)
   assert(nvim.fn.writefile({
     nvim.json.encode({
       version = 1,
@@ -4666,6 +4671,16 @@ T["chat"]["waits for usage history and suppresses ambiguous or unmeasured legacy
     return replayed
   end, 1))
   MiniTest.expect.equality({ submit(chat, "too early") }, { nil, "Session history is still loading" })
+  -- The Session is already ready, but all the history writes are still queued.
+  local buffer = assert(chat:buffer())
+  local highlighted_writes = 0
+  assert(nvim.api.nvim_buf_attach(buffer, false, {
+    on_lines = function()
+      if nvim.treesitter.highlighter.active[buffer] then
+        highlighted_writes = highlighted_writes + 1
+      end
+    end,
+  }))
   finish_history({
     { id = "one", turn = 1, usage = { total_tokens = 30 } },
     { id = "conflict", turn = 1, usage = { total_tokens = 40 } },
@@ -4677,9 +4692,9 @@ T["chat"]["waits for usage history and suppresses ambiguous or unmeasured legacy
   MiniTest.expect.equality(text:find("999", 1, true), nil)
   MiniTest.expect.equality(text:find("888", 1, true), nil)
   MiniTest.expect.equality(text:find("[usage] total_tokens=77", 1, true) ~= nil, true)
+  MiniTest.expect.equality(highlighted_writes, 0)
+  MiniTest.expect.equality(nvim.treesitter.highlighter.active[buffer] ~= nil, true)
   assert(submit(chat, "next"))
-  chat:dispose()
-  nvim.fn.delete(usage.path)
 end
 
 T["chat"]["reports history read errors and ignores late history after Disposal"] = function()
@@ -4691,6 +4706,10 @@ T["chat"]["reports history read errors and ignores late history after Disposal"]
       finish_history = callback
     end
     local chat = assert(Chat.new(fake_api()))
+    MiniTest.finally(function()
+      chat:dispose()
+      session:dispose()
+    end)
     assert(chat:attach(session))
     local buffer = assert(chat:buffer())
     session:emit({
@@ -4698,6 +4717,8 @@ T["chat"]["reports history read errors and ignores late history after Disposal"]
       session_id = "history",
       data = { content = { type = "text", text = "history survives" } },
     })
+    session.state.status = "ready"
+    session:emit({ type = "state_changed", session_id = "history", data = { status = "ready" } })
     if dispose then
       chat:dispose()
     end
@@ -4716,11 +4737,12 @@ T["chat"]["reports history read errors and ignores late history after Disposal"]
     end, 1))
     if dispose then
       MiniTest.expect.equality(nvim.api.nvim_buf_is_valid(buffer), false)
+      MiniTest.expect.equality(nvim.treesitter.highlighter.active[buffer], nil)
     else
+      MiniTest.expect.equality(nvim.treesitter.highlighter.active[buffer] ~= nil, true)
       local lines = buffer_lines(buffer)
       MiniTest.expect.equality(nvim.tbl_contains(lines, "Recording error: database locked"), true)
       MiniTest.expect.equality(nvim.tbl_contains(lines, "history survives"), true)
-      chat:dispose()
     end
   end
 end
@@ -9409,6 +9431,49 @@ T["chat"]["keeps markdown treesitter highlighting despite the distinct filetype"
   MiniTest.expect.equality(nvim.treesitter.highlighter.active[buffer] ~= nil, true)
 
   chat:dispose()
+end
+
+T["chat"]["Markdown during Resume"] = MiniTest.new_set({
+  parametrize = { { "ready" }, { "error" }, { "cancelling" }, { "disposing" }, { "disposed" }, { "ready", false } },
+})
+T["chat"]["Markdown during Resume"]["starts once when a hidden load ends"] = function(status, highlighting)
+  local session = fake_session("history", "mock")
+  session.state.source, session.state.status = "loaded", "starting"
+  local chat = assert(Chat.new(fake_api(), { markdown_highlighting = highlighting }))
+  MiniTest.finally(function()
+    chat:dispose()
+    session:dispose()
+  end)
+  assert(chat:attach(session, { background = true }))
+  local buffer = assert(chat:buffer("history"))
+  MiniTest.expect.equality(nvim.treesitter.highlighter.active[buffer] ~= nil, false)
+
+  session.state.status = status
+  session:emit({ type = "state_changed", session_id = "history", data = { status = status } })
+  settle_decision_focus()
+  MiniTest.expect.equality(nvim.treesitter.highlighter.active[buffer] ~= nil, highlighting ~= false)
+
+  -- A later status notification must not undo an explicit stop.
+  nvim.treesitter.stop(buffer)
+  session:emit({ type = "state_changed", session_id = "history", data = { status = status } })
+  settle_decision_focus()
+  MiniTest.expect.equality(nvim.treesitter.highlighter.active[buffer], nil)
+end
+
+T["chat"]["starts Markdown immediately outside loaded history"] = function()
+  local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  for _, status in ipairs({ "starting", "ready", "prompting", "error" }) do
+    local session = fake_session(status, "mock")
+    MiniTest.finally(function()
+      session:dispose()
+    end)
+    session.state.source, session.state.status = status == "starting" and "new" or "loaded", status
+    assert(chat:attach(session))
+    MiniTest.expect.equality(nvim.treesitter.highlighter.active[chat:buffer()] ~= nil, true)
+  end
 end
 
 ---One-based number of the first line whose text is exactly `text`.
