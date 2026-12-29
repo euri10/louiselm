@@ -2767,9 +2767,11 @@ T["two desktop views keep private drafts when replacements compete"] = function(
   end)
   local first_view, second_view = first.views[session:inspect().id], second.views[session:inspect().id]
   assert(first:queue_context({ label = "first", text = "first private context" }))
+  assert(first:queue_context({ label = "erased", text = "do not send" }))
   assert(second:queue_context({ label = "second", text = "second private context" }))
-  first_view.renderer:replace_prompt("reviewed first draft")
-  second_view.renderer:replace_prompt("private second draft")
+  first_view.renderer:replace_prompt("[context: first] reviewed first draft")
+  local private = "[context: second] private second draft"
+  second_view.renderer:replace_prompt(private)
   local client = assert(session.client)
   local original_cancel, held = client.cancel, nil
   client.cancel = function(_, params)
@@ -2782,7 +2784,7 @@ T["two desktop views keep private drafts when replacements compete"] = function(
   end)
   local accepted = second:stop_and_send()
   MiniTest.expect.equality(accepted, nil)
-  MiniTest.expect.equality(second_view.renderer:prompt_text(), "private second draft")
+  MiniTest.expect.equality(second_view.renderer:prompt_text(), private)
   MiniTest.expect.equality(second_view.draft.contexts[1].text, "second private context")
   first_view.renderer:replace_prompt("new first draft")
   client.cancel = original_cancel
@@ -2795,11 +2797,11 @@ T["two desktop views keep private drafts when replacements compete"] = function(
     { type = "text", text = "reviewed first draft" },
   })
   MiniTest.expect.equality(first_view.renderer:prompt_text(), "new first draft")
-  MiniTest.expect.equality(second_view.renderer:prompt_text(), "private second draft")
+  MiniTest.expect.equality(second_view.renderer:prompt_text(), private)
   first:dispose()
   MiniTest.expect.equality(nvim.api.nvim_buf_is_valid(second_view.renderer.buffer), true)
   MiniTest.expect.equality(session:inspect().status, "prompting")
-  MiniTest.expect.equality(second_view.renderer:prompt_text(), "private second draft")
+  MiniTest.expect.equality(second_view.renderer:prompt_text(), private)
 end
 
 T["disposing one desktop view does not answer another view's permission"] = function()

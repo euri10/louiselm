@@ -153,9 +153,44 @@ T["skill reconciliation requires an intact leading chip and preserves literal ed
       path = "/not-read/SKILL.md",
       content = "body",
     }, true)
-    MiniTest.expect.equality(draft:reconcile_skills(case.visible), case.task)
+    MiniTest.expect.equality(draft:reconcile(case.visible), case.task)
     MiniTest.expect.equality(draft:staged_context().pending_skill, case.pending)
   end
+end
+
+T["only intact leading labels attach context, including paths with brackets"] = function()
+  local keep = "[context: selection: [No Name]:2-2]"
+  for _, edit in ipairs({ "", "[context: changed] ", "[context: partial" }) do
+    local draft = Draft.new()
+    draft:add_context({ label = "selection: one", text = "removed" })
+    draft:add_context({ label = "selection: [No Name]:2-2", text = "kept" })
+    draft:add_context({ label = "AGENTS.md", uri = "file:///repo/AGENTS.md" })
+    local task = edit .. 'explain "[context: selection: one]"'
+    local text = assert(draft:reconcile(keep .. " " .. task))
+    MiniTest.expect.equality(draft:content(text), {
+      { type = "text", text = "kept" },
+      { type = "text", text = task },
+    })
+    MiniTest.expect.equality(draft.context_prefix, keep .. " ")
+  end
+end
+
+T["removing a later duplicate keeps the displayed and submitted order together"] = function()
+  local draft = Draft.new()
+  draft:add_context({ label = "selection", text = "first" })
+  draft:add_context({ label = "file", text = "middle" })
+  draft:add_context({ label = "selection", text = "last" })
+  local prefix = "[context: selection] [context: file] "
+  local visible = prefix .. "task"
+  local text, err = draft:reconcile(visible)
+  MiniTest.expect.equality({ text, err }, { nil, "Repeated context labels. Choose which attachment to remove." })
+  text = assert(draft:reconcile(visible, 3))
+  MiniTest.expect.equality(draft.context_prefix, prefix)
+  MiniTest.expect.equality(draft:content(text), {
+    { type = "text", text = "first" },
+    { type = "text", text = "middle" },
+    { type = "text", text = "task" },
+  })
 end
 
 T["prepends staged context to typed Handoff blocks without mutating or consuming inputs"] = function()

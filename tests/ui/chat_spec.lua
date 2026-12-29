@@ -3433,6 +3433,59 @@ T["chat"]["staging new context after erasing an injected skill keeps the catalog
   })
 end
 
+T["chat"]["erasing a new attachment leaves the hidden catalog and accepted queue entry intact"] = function()
+  local session = fake_session("context", "mock")
+  session.state.skills_policy = "inject"
+  session.state.status = "prompting"
+  local api = fake_api()
+  api.create_session = function()
+    return session
+  end
+  local chat = assert(Chat.new(api, { skill_catalog = "hidden catalog" }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:new_session("mock"))
+  assert(chat:queue_context({ label = "notes", text = "erased" }))
+  local renderer = chat.views.context.renderer
+  renderer:replace_prompt("question")
+  assert(chat:queue_context({ label = "notes", text = "keep" }))
+  assert(submit(chat))
+  assert(chat:queue_context({ label = "notes", text = "also erased" }))
+  renderer:replace_prompt("draft")
+  assert(submit(chat, "explicit"))
+  local entries = session:queue_inspect().entries
+  MiniTest.expect.equality(entries[1].prompt, {
+    { type = "text", text = "hidden catalog" },
+    { type = "text", text = "keep" },
+    { type = "text", text = "question" },
+  })
+  MiniTest.expect.equality(entries[2].prompt, "explicit")
+  MiniTest.expect.equality(entries[2].contexts, {})
+end
+
+T["chat"]["late admission preserves an ambiguous draft for review"] = function()
+  local session = fake_session("context", "mock")
+  session.state.status = "prompting"
+  local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(session))
+  assert(chat:submit("earlier"))
+  assert(chat:queue_context({ label = "notes", text = "first" }))
+  assert(chat:queue_context({ label = "notes", text = "second" }))
+  local renderer = chat.views.context.renderer
+  local edited = "[context: notes] next question"
+  renderer:replace_prompt(edited)
+  assert(nvim.wait(1000, function()
+    return #session:queue_inspect().entries == 1
+  end, 5))
+  MiniTest.expect.equality(session:queue_inspect().entries[1].prompt, "earlier")
+  MiniTest.expect.equality(renderer:prompt_text(), edited)
+  MiniTest.expect.equality(chat:staged_context()[session].contexts, 2)
+end
+
 T["chat"]["strips staged chips only once when the task itself starts with the same text"] = function()
   local first = fake_session("session-1", "claude")
   local chat = assert(Chat.new(fake_api()))

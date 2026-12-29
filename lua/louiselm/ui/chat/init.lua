@@ -705,6 +705,57 @@ local function restore_winbars(self)
   self.winbar_targets = {}
 end
 
+---A partial set of identical labels cannot identify the surviving snapshots.
+---Only an explicit removal changes that set. Never retry a send from the picker.
+---@param self louiselm.ui.Chat
+---@param view louiselm.ui.ChatView
+---@return string? text
+---@return string? error_message
+local function reconcile_draft(self, view)
+  local visible = view.renderer:prompt_text()
+  local text, err = view.draft:reconcile(visible)
+  if text ~= nil then
+    return text
+  end
+  if self.decisions:is_active() then
+    self.notify_error(DECISION_OPEN_ERROR)
+    return nil, DECISION_OPEN_ERROR
+  end
+  local choices = {}
+  for index, item in ipairs(view.draft.contexts) do
+    choices[index] = { index = index, label = item.label }
+  end
+  if view.draft.pending_skill then
+    choices[#choices + 1] = { index = #choices + 1, label = "skill: " .. view.draft.pending_skill.name }
+  end
+  local revision = view.input_revision
+  Picker.select(choices, {
+    prompt = "Nothing sent. Remove an attachment (in staging order)",
+    format_item = function(choice)
+      return "Remove " .. choice.index .. ". " .. single_line(choice.label)
+    end,
+  }, function(choice)
+    if
+      choice == nil
+      or self.disposed
+      or self.views[view.session:inspect().id] ~= view
+      or not nvim.api.nvim_buf_is_loaded(view.renderer.buffer)
+      or view.input_revision ~= revision
+      or view.renderer:prompt_text() ~= visible
+    then
+      return
+    end
+    local remaining, conflict = view.draft:reconcile(visible, choice.index)
+    if remaining == nil then
+      view.input_revision = view.input_revision + 1
+      nvim.notify("louiselm: " .. conflict, nvim.log.levels.WARN)
+      return
+    end
+    view.renderer:set_prefix(view.draft.context_prefix, remaining)
+  end)
+  return nil, err
+end
+
 ---@param self louiselm.ui.Chat
 ---@param view louiselm.ui.ChatView
 ---@param item louiselm.ui.ContextItem
@@ -720,7 +771,10 @@ local function queue_context(self, view, item)
   if not nvim.api.nvim_buf_is_loaded(view.renderer.buffer) then
     return false, "context target Chat buffer is no longer loaded"
   end
-  local text = view.draft:reconcile_skills(view.renderer:prompt_text())
+  local text, err = reconcile_draft(self, view)
+  if text == nil then
+    return false, err
+  end
   view.draft:add_context(item)
   view.renderer:set_prefix(view.draft.context_prefix, text)
   return true
@@ -737,7 +791,10 @@ local function queue_skill(self, view, skill, native)
   if self.disposed or self.views[view.session:inspect().id] ~= view then
     return false, "chat UI is disposed"
   end
-  local text = view.draft:reconcile_skills(view.renderer:prompt_text())
+  local text, err = reconcile_draft(self, view)
+  if text == nil then
+    return false, err
+  end
   local stage_error = view.draft:select_skill(skill, native)
   view.renderer:set_prefix(view.draft.context_prefix, text)
   view.workflow_phase = skill.phase
@@ -850,8 +907,27 @@ end
 ---@param text string
 local function set_prompt_line(view, text)
   view.suppress_input_revision = true
-  view.renderer:replace_prompt(view.draft.context_prefix .. text)
+  view.renderer:replace_prompt(text)
   view.suppress_input_revision = false
+end
+
+---Leave ambiguous edits verbatim for review on the next explicit action.
+---@param view louiselm.ui.ChatView
+---@param submitted louiselm.ui.ChatDraft
+---@param text string
+---@param edited boolean
+---@return string
+local function next_prompt(view, submitted, text, edited)
+  local visible = edited and view.renderer:prompt_text() or ""
+  ---@type string?
+  local body = ""
+  if edited then
+    body = view.draft:reconcile(visible)
+  end
+  if text:sub(1, 1) ~= "/" then
+    view.draft:consume(submitted)
+  end
+  return body and view.draft.context_prefix .. body or visible
 end
 
 ---@param self louiselm.ui.Chat
@@ -859,18 +935,15 @@ end
 ---@param pending louiselm.ui.PendingPrompt
 local function accept_prompt(self, view, pending)
   local edited = view.input_revision ~= pending.revision
-  local next_text = edited and view.draft:reconcile_skills(view.renderer:prompt_text()) or ""
+  local next_text = next_prompt(view, pending.draft, pending.text, edited)
   if self.attention ~= nil and pending.acp_session_id ~= nil then
     self.attention:prompt_started(pending.acp_session_id)
   end
   if pending.source_session_id ~= nil and pending.turn_id ~= nil then
     view.transcript:mark_handoff(pending.turn_id, pending.source_session_id)
   end
-  if pending.text:sub(1, 1) ~= "/" then
-    view.draft:consume(pending.draft)
-    if pending.phase ~= nil then
-      view.workflow_phase = pending.phase
-    end
+  if pending.text:sub(1, 1) ~= "/" and pending.phase ~= nil then
+    view.workflow_phase = pending.phase
   end
   view.renderer:accept_prompt(pending.text, pending.contexts, view.draft.context_prefix, not edited)
   if edited then
@@ -959,12 +1032,7 @@ local function queue_prompt(self, view, text, target_turn_id)
       self.notify_error(queue_error or "queue admission failed")
       return
     end
-    local edited = view.input_revision ~= revision
-    local next_text = edited and view.draft:reconcile_skills(view.renderer:prompt_text()) or ""
-    if text:sub(1, 1) ~= "/" then
-      view.draft:consume(draft)
-    end
-    set_prompt_line(view, next_text)
+    set_prompt_line(view, next_prompt(view, draft, text, view.input_revision ~= revision))
   end
   local started, err
   if target_turn_id ~= nil then
@@ -3006,7 +3074,10 @@ function Chat:stop_and_send()
   if state.turn_id == nil then
     return nil, "session has no active turn"
   end
-  local visible = view.draft:reconcile_skills(view.renderer:prompt_text())
+  local visible, conflict = reconcile_draft(self, view)
+  if visible == nil then
+    return nil, conflict
+  end
   local text, err = view.draft:prompt_text(visible, true)
   if text == nil then
     return nil, err
@@ -3269,7 +3340,10 @@ function Chat:submit(text)
   if text ~= nil and type(text) ~= "string" then
     return nil, "prompt must be a non-empty string"
   end
-  local visible_text = view.draft:reconcile_skills(view.renderer:prompt_text())
+  local visible_text, conflict = reconcile_draft(self, view)
+  if visible_text == nil then
+    return nil, conflict
+  end
   local from_buffer = text == nil
   if from_buffer then
     text = visible_text
@@ -3282,7 +3356,7 @@ function Chat:submit(text)
   local status = view.session:inspect().status
   if not from_buffer then
     view.input_revision = view.input_revision + 1
-    set_prompt_line(view, text)
+    set_prompt_line(view, view.draft.context_prefix .. text)
   end
   if status ~= "ready" and not ACTIVE_TURN_STATUS[status] then
     self.notify_error("session is not ready")

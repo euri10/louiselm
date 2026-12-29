@@ -659,7 +659,12 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "To remove a staged skill, erase its [context: skill: NAME] chip from the prompt. Before submitting or staging another item, LouiseLM keeps only skills with intact leading chips. Edited chip fragments remain ordinary text; other queued context and the hidden skill catalog are retained.",
+        "Erase a [context: ...] label to remove a selection, file, buffer, diagnostics or skill from the next prompt. Before sending or adding another item, LouiseLM keeps only intact labels at the start. Edited fragments and labels quoted in your text stay ordinary text.",
+        context
+      )
+      append_prose(
+        lines,
+        "If you erase one of two identical labels, LouiseLM sends nothing and lists the attachments. Choose which item to remove, check the prompt and send again. Editing the draft leaves the hidden skill catalog and already queued prompts intact.",
         context
       )
       append_prose(

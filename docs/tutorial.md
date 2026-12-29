@@ -69,6 +69,12 @@ a passage and ask how it supports the Agent's explanation.
 In Chat, `:LouiselmMentionBuffer` and `:LouiselmDiagnostics` use the file
 you opened Chat from.
 
+Erase an item's `[context: …]` label to leave it out of your next prompt.
+You can undo the edit before sending. If two selections have the same label
+and you erase one, LouiseLM stops and lists the attachments in the order
+you added them. Choose which one to remove, check the prompt and send again.
+Editing the draft leaves prompts already in the queue alone.
+
 To edit in place, select characters or whole lines and press `<leader>le`.
 Type an instruction and press Enter, or Escape to cancel. Inline tracks
 lines added or removed above the selection. If you edit the selection or

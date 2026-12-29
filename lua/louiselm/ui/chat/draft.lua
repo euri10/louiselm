@@ -10,7 +10,7 @@
 ---@field cache_native_content fun(self: louiselm.ui.ChatDraft, content: string)
 ---@field cache_context_content fun(self: louiselm.ui.ChatDraft, index: integer, content: string)
 ---@field prompt_text fun(self: louiselm.ui.ChatDraft, text: unknown, reconciled?: boolean): string?, string?
----@field reconcile_skills fun(self: louiselm.ui.ChatDraft, text: string): string
+---@field reconcile fun(self: louiselm.ui.ChatDraft, text: string, remove?: integer): string?, string?
 ---@field context_content fun(self: louiselm.ui.ChatDraft, embedded_context?: boolean): table[], louiselm.ui.ContextItem[]
 ---@field with_context fun(self: louiselm.ui.ChatDraft, content: string|table[], embedded_context?: boolean): string|table[], louiselm.ui.ContextItem[]
 ---@field content fun(self: louiselm.ui.ChatDraft, text: string, command_name?: string, embedded_context?: boolean): string|table[], louiselm.ui.ContextItem[]
@@ -128,23 +128,25 @@ function Draft:cache_context_content(index, content)
   self.contexts[index].text = content
 end
 
----Reconcile skill selections with the visible draft before submission or staging.
----Only intact leading chips retain a selected skill. Other contexts and the hidden
----catalog remain staged. Unknown/edited chips remain literal user text; markers
----quoted later in prose cannot retain a selection. Performs no buffer writes.
+---Keep only intact leading chips. Edited chips and quoted labels are user text.
+---Removing a specific item can resolve a partial set of identical labels.
 ---@param self louiselm.ui.ChatDraft
 ---@param text string Current visible prompt without chevrons, never an explicit submit override.
----@return string text User text with recognized leading context chips removed.
-function Draft:reconcile_skills(text)
+---@param remove? integer Attachment chosen for removal, counting the native skill last.
+---@return string? text User text without the recognized prefix, or nil until the selection is clear.
+---@return string? error_message A label cannot identify which items to keep.
+function Draft:reconcile(text, remove)
   if self.context_prefix ~= "" and text:sub(1, #self.context_prefix) == self.context_prefix then
     return text:sub(#self.context_prefix + 1)
   end
   local known, present, literal = {}, {}, {}
   for _, item in ipairs(self.contexts) do
-    known[chip(item.label)] = true
+    local marker = chip(item.label)
+    known[marker] = (known[marker] or 0) + 1
   end
   if self.pending_skill ~= nil then
-    known[chip("skill: " .. self.pending_skill.name)] = true
+    local marker = chip("skill: " .. self.pending_skill.name)
+    known[marker] = (known[marker] or 0) + 1
   end
   while text:sub(1, 10) == "[context: " do
     local marker
@@ -160,21 +162,38 @@ function Draft:reconcile_skills(text)
     text = text:sub(#marker + 1)
     local space = text:match("^ *")
     text = text:sub(#space + 1)
-    if known[marker] then
-      present[marker] = true
+    if (present[marker] or 0) < (known[marker] or 0) then
+      present[marker] = (present[marker] or 0) + 1
     else
       literal[#literal + 1] = marker .. space
     end
   end
-  if self.pending_skill ~= nil and not present[chip("skill: " .. self.pending_skill.name)] then
-    remove_chip(self, "skill: " .. self.pending_skill.name)
+  -- Rebuild in send order. Removing the first matching substring would move
+  -- an intervening item when the user chose the later of two equal labels.
+  self.context_prefix = ""
+  local function keep(index, label)
+    local marker = chip(label)
+    if index == remove then
+      known[marker] = known[marker] - 1
+    elseif present[marker] then
+      add_chip(self, label)
+      return true
+    end
+    return false
+  end
+  local contexts = {}
+  for index, item in ipairs(self.contexts) do
+    if keep(index, item.label) then
+      contexts[#contexts + 1] = item
+    end
+  end
+  if self.pending_skill ~= nil and not keep(#self.contexts + 1, "skill: " .. self.pending_skill.name) then
     self.pending_skill = nil
   end
-  for index = #self.contexts, 1, -1 do
-    local item = self.contexts[index]
-    if item.skill_path ~= nil and not present[chip(item.label)] then
-      remove_chip(self, item.label)
-      table.remove(self.contexts, index)
+  self.contexts = contexts
+  for marker, count in pairs(present) do
+    if count < known[marker] then
+      return nil, "Repeated context labels. Choose which attachment to remove."
     end
   end
   return table.concat(literal) .. text
