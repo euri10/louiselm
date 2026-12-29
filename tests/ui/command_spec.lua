@@ -2636,9 +2636,33 @@ T["command"]["inline process permission flow"]["uses native controls with the mo
   nvim.api.nvim_cmd({ cmd = "lcd", args = { root } }, {})
   assert(Command.configure({ agents = { mock = definition } }))
   Command.register()
-  nvim.api.nvim_feedkeys("ggV" .. nvim.keycode("<Esc>"), "nx!", false)
-  nvim.api.nvim_feedkeys(":LouiselmInline\rrewrite\r", "xt", false)
-  local session = Session.exit_verdict()[1].session
+  local function submit(previous)
+    nvim.api.nvim_feedkeys("ggV" .. nvim.keycode("<Esc>"), "nx!", false)
+    nvim.api.nvim_feedkeys(":LouiselmInline\rrewrite\r", "xt", false)
+    local session
+    for _, row in ipairs(Session.exit_verdict()) do
+      if row.session ~= previous then
+        session = row.session
+        break
+      end
+    end
+    assert(session, "inline command did not start a new Session")
+    -- Startup and the 5s SQLite admission happen before the mock can reply.
+    local dispatched = false
+    local unsubscribe = session:on(function(event)
+      if event.type == "prompt_dispatched" then
+        dispatched = true
+      end
+    end)
+    local sent = nvim.wait(6000, function()
+      return dispatched
+    end, 5)
+    unsubscribe()
+    assert(sent, "inline prompt did not dispatch, Session status " .. session:inspect().status)
+    return session
+  end
+
+  local session = submit()
   if action ~= "no_request" then
     assert(
       nvim.wait(2000, function()
@@ -2667,18 +2691,10 @@ T["command"]["inline process permission flow"]["uses native controls with the mo
     local second = nvim.fs.joinpath(root, "second")
     assert(nvim.fn.mkdir(second) == 1)
     nvim.api.nvim_cmd({ cmd = "lcd", args = { second } }, {})
-    nvim.api.nvim_feedkeys("ggV" .. nvim.keycode("<Esc>"), "nx!", false)
-    nvim.api.nvim_feedkeys(":LouiselmInline\rrewrite\r", "xt", false)
-    local next_session
+    local next_session = submit(session)
     assert(nvim.wait(3000, function()
-      for _, row in ipairs(Session.exit_verdict()) do
-        if row.session ~= session then
-          next_session = row.session
-          local state = next_session:inspect()
-          return state.current_turn == 1 and state.status == "ready"
-        end
-      end
-      return false
+      local state = next_session:inspect()
+      return state.current_turn == 1 and state.status == "ready"
     end, 5))
     MiniTest.expect.equality(next_session:inspect().working_dir, second)
   end
