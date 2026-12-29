@@ -12,7 +12,7 @@ end
 
 local function new_buffer(options)
   local state = { id = "buffer-test", agent = "claude", status = "ready", config_options = {} }
-  local owner = Buffer.new(
+  local owner, buffer_error = Buffer.new(
     state,
     nvim.tbl_extend("keep", options or {}, {
       markdown_highlighting = false,
@@ -24,6 +24,7 @@ local function new_buffer(options)
       submit = function() end,
     })
   )
+  assert(owner, buffer_error)
   MiniTest.finally(function()
     owner:dispose()
   end)
@@ -637,7 +638,7 @@ T["prompt focus preserves the prefix while typing"]["with an attached UI"] = fun
   child.lua(
     [[
     local prefix, draft = ...
-    local owner = require("louiselm.ui.chat.buffer").new({
+    local owner, buffer_error = require("louiselm.ui.chat.buffer").new({
       id = "prompt-focus-test", agent = "test", status = "ready", config_options = {},
     }, {
       markdown_highlighting = false,
@@ -646,6 +647,7 @@ T["prompt focus preserves the prefix while typing"]["with an attached UI"] = fun
       on_enter = function() end,
       submit = function() error("typing must not submit") end,
     })
+    assert(owner, buffer_error)
     _G.qa_prompt_owner = owner
     owner:replace_prompt(prefix .. draft)
     owner:append({ "previous reply", "" })

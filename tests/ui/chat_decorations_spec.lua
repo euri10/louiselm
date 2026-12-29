@@ -7,7 +7,7 @@ local api = nvim.api
 local Decorations = require("louiselm.ui.chat.decorations")
 
 local function buffer(decorations, agent)
-  local view = require("louiselm.ui.chat.buffer").new({
+  local view, buffer_error = require("louiselm.ui.chat.buffer").new({
     id = "session-1",
     name = "Offline maps",
     agent = agent or "Atlas",
@@ -33,6 +33,7 @@ local function buffer(decorations, agent)
     on_enter = function() end,
     submit = function() end,
   })
+  assert(view, buffer_error)
   MiniTest.finally(function()
     view:dispose()
   end)

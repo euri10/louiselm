@@ -51,7 +51,7 @@ end
 local function run(cycle)
   local out = { mode = mode, cycle = cycle, turns = turns, empty = sample() }
   local state = { id = "test", agent = "mock", status = "ready", config_options = {} }
-  local owner = Buffer.new(state, {
+  local owner, buffer_error = Buffer.new(state, {
     markdown_highlighting = full,
     on_prompt_edit = function() end,
     prompt_prefix = function()
@@ -60,6 +60,7 @@ local function run(cycle)
     on_enter = function() end,
     submit = function() end,
   })
+  assert(owner, buffer_error)
   local main = api.nvim_get_current_win()
   owner:show(main, false)
   local buf = owner.buffer

@@ -1421,19 +1421,22 @@ local function complete_command(view, options)
   nvim.fn.complete(#prefix + 1, matches)
 end
 
----Create the scratch buffer, coordinates, buffer-local handlers and navigation keys.
+---@param buffer integer
 ---@param state louiselm.session.State Initial Session snapshot.
 ---@param options louiselm.ui.ChatBufferOptions Host callbacks and display settings.
 ---@return louiselm.ui.ChatBuffer buffer
-function M.new(state, options)
+local function configure(buffer, state, options)
   local window = nvim.api.nvim_get_current_win()
-  local buffer = nvim.api.nvim_create_buf(false, true)
-  local name = "louiselm://" .. state.id
+  -- Setting a name that belongs to an unloaded buffer can wipe that buffer.
+  local occupied = {}
   for _, existing in ipairs(nvim.api.nvim_list_bufs()) do
-    if nvim.api.nvim_buf_get_name(existing) == name then
-      name = name .. "/view-" .. buffer
-      break
-    end
+    occupied[nvim.api.nvim_buf_get_name(existing)] = true
+  end
+  local base = "louiselm://" .. state.id
+  local name, suffix = base, buffer
+  while occupied[name] do
+    name = base .. "/view-" .. suffix
+    suffix = suffix + 1
   end
   nvim.api.nvim_buf_set_name(buffer, name)
   nvim.api.nvim_set_option_value("buftype", "nofile", { buf = buffer })
@@ -1599,6 +1602,29 @@ function M.new(state, options)
   })
   nvim.keymap.set("i", "<CR>", options.submit, { buffer = buffer, silent = true, desc = "Submit louiselm prompt" })
   return view
+end
+
+---Create the scratch buffer, coordinates, buffer-local handlers and navigation keys.
+---@param state louiselm.session.State Initial Session snapshot.
+---@param options louiselm.ui.ChatBufferOptions Host callbacks and display settings.
+---@return louiselm.ui.ChatBuffer? buffer
+---@return string? error_message Buffer creation failure.
+function M.new(state, options)
+  local buffer
+  local ok, result = pcall(function()
+    buffer = nvim.api.nvim_create_buf(false, true)
+    return configure(buffer, state, options)
+  end)
+  if ok then
+    return result
+  end
+  if buffer and nvim.api.nvim_buf_is_valid(buffer) then
+    nvim.api.nvim_buf_delete(buffer, { force = true })
+  end
+  -- Autocommand exceptions can contain private text.
+  local code = type(result) == "string" and result:match("Vim[^:]*:(E%d+):")
+  return nil,
+    "could not create the Chat buffer" .. (code and " (" .. code .. ")" or "") .. ". Check your buffer autocommands."
 end
 
 return M

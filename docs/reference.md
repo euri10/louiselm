@@ -17,6 +17,9 @@ use the [install guide](onboarding.md). For every command and setting, run
   Agents supporting experimental ACP compaction updates also provide timeline
   status and optional retained summaries; inspect a compaction row with
   `:LouiselmInspectTool`. Support depends on protocol events, not Agent names.
+  If another buffer already uses the Chat name, the new view gets a free
+  `/view-N` suffix. Existing buffers keep their names and contents. If Chat
+  cannot open, LouiseLM stops only the Session it just created.
 - **Use several Agents and Sessions.** Create, switch, rename, and close
   independent Sessions. Resume history when the Agent supports ACP Session
   discovery and loading. With at least two Agents configured, a reviewed

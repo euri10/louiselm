@@ -2104,11 +2104,17 @@ end
 
 ---@param self louiselm.ui.Chat
 ---@param view louiselm.ui.ChatView
-local function enter_view(self, view)
-  local state = view.session:inspect()
-  if self.overview ~= nil and self.overview.session_id ~= state.id then
+local function close_other_overview(self, view)
+  if self.overview ~= nil and self.overview.session_id ~= view.session:inspect().id then
     require("louiselm.ui.session_overview").close(self)
   end
+end
+
+---@param self louiselm.ui.Chat
+---@param view louiselm.ui.ChatView
+local function enter_view(self, view)
+  close_other_overview(self, view)
+  local state = view.session:inspect()
   if self.current_id ~= state.id then
     local previous = self.current_id and self.views[self.current_id]
     if previous ~= nil then
@@ -2132,6 +2138,59 @@ local function context_source(view)
     return view.source_buffer
   end
   return buffer
+end
+
+---Keep decisions hidden until the selected view has been attached and displayed.
+---@param self louiselm.ui.Chat
+---@param view louiselm.ui.ChatView
+local function show_view(self, view)
+  self.session_picker_suspension = nil
+  local suspension = self.decisions:suspend()
+  -- Closing the sidebar returns focus to the window that should host Chat.
+  close_other_overview(self, view)
+  local window = nvim.api.nvim_get_current_win()
+  if nvim.api.nvim_win_get_config(window).relative ~= "" then
+    -- A provider-owned picker can restore its buffer during BufWinEnter.
+    -- Prefer the Chat's last normal window, never replace the picker buffer.
+    for _, candidate in ipairs(nvim.api.nvim_tabpage_list_wins(0)) do
+      if nvim.api.nvim_win_get_config(candidate).relative == "" then
+        window = candidate
+        if candidate == view.renderer.window then
+          break
+        end
+      end
+    end
+  end
+  restore_winbars(self)
+  local prior = nvim.api.nvim_win_get_buf(window)
+  local shown, show_error = pcall(view.renderer.show, view.renderer, window, self.start_insert_on_switch)
+  if not shown then
+    local message = "could not show the Chat buffer"
+    -- BufEnter can fail after Neovim has already replaced the window's buffer.
+    if
+      nvim.api.nvim_win_is_valid(window)
+      and nvim.api.nvim_win_get_buf(window) == view.renderer.buffer
+      and nvim.api.nvim_buf_is_valid(prior)
+    then
+      local restored, restore_error = pcall(nvim.api.nvim_win_set_buf, window, prior)
+      if not restored then
+        message = message .. " or restore the previous view"
+        show_error = restore_error
+      end
+    end
+    render_winbars(self)
+    self.decisions:present_next(suspension)
+    local code = type(show_error) == "string" and show_error:match("Vim[^:]*:(E%d+):")
+    return nil, message .. (code and " (" .. code .. ")" or "") .. ". Check your buffer autocommands."
+  end
+  return suspension
+end
+
+local function finish_switch(self, view, suspension)
+  enter_view(self, view)
+  acknowledge_display(self, view)
+  render_winbars(self)
+  self.decisions:present_next(suspension)
 end
 
 ---Attach a session to a scratch markdown buffer and optionally adopt its
@@ -2204,7 +2263,7 @@ local function attach_session(self, session, background)
       view.restored_usage[record.turn] = record.usage
     end
   end
-  view.renderer = ChatBuffer.new(state, {
+  local renderer, buffer_error = ChatBuffer.new(state, {
     decorations = self.decorations,
     markdown_highlighting = self.markdown_highlighting,
     replay_active = replay_active,
@@ -2229,6 +2288,11 @@ local function attach_session(self, session, background)
       self:submit()
     end,
   })
+  if not renderer then
+    view.unsubscribe()
+    return false, buffer_error
+  end
+  view.renderer = renderer
   -- A late attachment missed the live chunks. Show the owned answer before
   -- allowing focus to acknowledge it, including a stream joined mid-answer.
   if answer_text then
@@ -2243,6 +2307,16 @@ local function attach_session(self, session, background)
     view.renderer:queue_indicator(#queue.entries, queue.paused or queue.uncertain)
   end
   local buffer = view.renderer.buffer
+  local suspension
+  if not background then
+    local show_error
+    suspension, show_error = show_view(self, view)
+    if not suspension then
+      view.unsubscribe()
+      view.renderer:dispose()
+      return false, show_error
+    end
+  end
   self.views[state.id] = view
   Edit.refresh(self, view)
   session.chat_views = session.chat_views or {}
@@ -2263,8 +2337,8 @@ local function attach_session(self, session, background)
       observe_view_event(self, view, interaction.event)
     end
   end
-  if not background then
-    self:switch(state.id)
+  if suspension then
+    finish_switch(self, view, suspension)
   end
   if state.status == "ready" and not replay_active then
     refresh_limits(self, state.agent)
@@ -2479,27 +2553,11 @@ function Chat:switch(session_id)
   if not nvim.api.nvim_buf_is_valid(view.renderer.buffer) then
     return false, "session buffer is invalid"
   end
-  self.session_picker_suspension = nil
-  local suspension = self.decisions:suspend()
-  enter_view(self, view)
-  local window = nvim.api.nvim_get_current_win()
-  if nvim.api.nvim_win_get_config(window).relative ~= "" then
-    -- A provider-owned picker can restore its buffer during BufWinEnter.
-    -- Prefer the Chat's last normal window, never replace the picker buffer.
-    for _, candidate in ipairs(nvim.api.nvim_tabpage_list_wins(0)) do
-      if nvim.api.nvim_win_get_config(candidate).relative == "" then
-        window = candidate
-        if candidate == view.renderer.window then
-          break
-        end
-      end
-    end
+  local suspension, show_error = show_view(self, view)
+  if not suspension then
+    return false, show_error
   end
-  restore_winbars(self)
-  view.renderer:show(window, self.start_insert_on_switch)
-  acknowledge_display(self, view)
-  render_winbars(self)
-  self.decisions:present_next(suspension)
+  finish_switch(self, view, suspension)
   return true
 end
 
@@ -3694,7 +3752,8 @@ function Chat:new_session(agent_name, options)
   end
   local attached, attach_error = self:attach(session)
   if not attached then
-    return nil, attach_error
+    local _, dispose_error = session:dispose()
+    return nil, dispose_error or attach_error
   end
   local state = session:inspect()
   local view = self.views[state.id]

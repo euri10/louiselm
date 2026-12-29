@@ -382,6 +382,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "If the Chat buffer name is taken, the new view gets a free /view-N suffix. Other buffers keep their names and contents. If Chat cannot open, LouiseLM stops only the Session it just created. You can try attaching an existing Session again.",
+        context
+      )
+      append_prose(
+        lines,
         "For a one-off question use :LouiselmSessionNew temporary and select a Codex Agent. Follow-ups share context until Close. Codex saves no transcript. Resume, fork, rewind and persistent titles are unavailable. Close warns before losing the conversation and Staged context. Choose Keep to continue. An unsupported Agent stops without starting a saved Session. Omit temporary for ordinary history.",
         context
       )

@@ -110,7 +110,7 @@ local function fixture()
 end
 
 T["streaming another Session does not postpone an unseen ready turn"] = function()
-  local owner = Buffer.new({
+  local owner, buffer_error = Buffer.new({
     mcp = { servers = {}, status = "disabled" },
     id = "streaming",
     name = "streaming",
@@ -135,6 +135,7 @@ T["streaming another Session does not postpone an unseen ready turn"] = function
     on_enter = function() end,
     submit = function() end,
   })
+  assert(owner, buffer_error)
   MiniTest.finally(function()
     owner:dispose()
   end)
