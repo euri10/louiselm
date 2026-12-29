@@ -587,15 +587,12 @@ pub(super) fn refresh(
         }
     }
     let mut sources = sources::discover(all, &inputs)?;
-    for s in known {
+    for s in &known {
         if !s.path.try_exists()?
             && s.state != "missing"
             && !sources.iter().any(|other| other.id == s.id)
         {
-            run.source(&Source {
-                state: "missing".into(),
-                ..s
-            })?;
+            run.unavailable(s, &previous(db, s)?, "missing")?;
         }
     }
     sources.sort_by_key(|s| !proxy::connection_log(s));
@@ -612,7 +609,8 @@ pub(super) fn refresh(
             }
             continue;
         }
-        if s.state != "missing" || !all || requested || version {
+        let absent_default = all && !requested && !version && s.state == "missing";
+        if !absent_default || known.iter().any(|k| k.id == s.id) {
             run.source(s)?;
         }
     }

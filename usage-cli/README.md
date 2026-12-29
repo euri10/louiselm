@@ -323,7 +323,8 @@ An incremental refresh verifies the SHA-256 of each indexed JSONL prefix
 and resumes at the next complete line. Look in `changes` for counts by
 reason, including `appended`, `prefix_mismatch` and `truncated`. The latter
 two cause full replacement. An unchanged refresh preserves generation and
-cursors. Pruned logs stay searchable and appear as `retained` in `sources`.
+cursors. Pruned logs and removed OpenCode databases stay searchable and
+appear as `retained` in `sources` after refresh.
 A redaction version change forces a refresh of known sources and reapplies
 the rules to retained text.
 

@@ -44,6 +44,29 @@ fn opencode(f: &Fixture) -> Connection {
 }
 
 #[test]
+fn opencode_default_is_retained_only_after_indexing() {
+    let f = Fixture::new();
+    let index = ["index", "--all"];
+    assert_eq!(f.recall(&index, 4)["coverage"]["sources"], 0);
+    drop(opencode(&f));
+    f.recall(&index, 0);
+    let db = f.0.join(".local/share/opencode/opencode.db");
+    let saved = f.0.join("saved.db");
+    fs::rename(&db, &saved).unwrap();
+    let removed = f.recall(&index, 0);
+    assert_eq!(removed["coverage"]["retained"], 1);
+    assert_eq!(f.recall(&["sources"], 0)["rows"][0]["state"], "retained");
+    assert_eq!(
+        f.recall(&["search", "gardenpeas"], 0)["rows"][0]["event_id"],
+        "opencode:s:1"
+    );
+    assert_eq!(f.recall(&index, 0)["generation"], removed["generation"]);
+    fs::rename(saved, db).unwrap();
+    assert_eq!(f.recall(&index, 0)["coverage"]["retained"], 0);
+    assert_eq!(f.recall(&["sources"], 0)["rows"][0]["state"], "indexed");
+}
+
+#[test]
 fn opencode_refresh_tracks_silent_parts_in_citations_and_newest() {
     let f = Fixture::new();
     let db = opencode(&f);
