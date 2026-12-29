@@ -27,6 +27,7 @@
 ---| "state_changed"
 ---| "answer_seen"
 ---| "turn_done"
+---| "listener_failed"
 ---| "error"
 
 ---@class louiselm.session.EventBase
@@ -184,7 +185,7 @@
 ---@class louiselm.session.PermissionEvent: louiselm.session.EventBase
 ---@field type "permission_requested"
 ---@field data louiselm.session.PermissionData
----@field respond fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string? Select one offered ID or cancel. An invalid selection cancels the request and returns false with a reason.
+---@field respond fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string? Select one offered ID or cancel. An invalid selection cancels the request and returns false with a reason. For a later decision, take this function during delivery. If a listener throws, only handlers that took it and returned normally can still answer.
 
 ---@class louiselm.session.PermissionInvalidEvent: louiselm.session.EventBase
 ---@field type "permission_invalid"
@@ -277,6 +278,10 @@
 ---"user_chunk" only arrives while replaying a resumed session's history via session/load, never
 ---for a live turn, while "thought_chunk" carries the agent's reasoning text (live or replayed).
 
+---@class louiselm.session.ListenerFailedEvent: louiselm.session.EventBase
+---@field type "listener_failed"
+---@field data { event_type: louiselm.session.EventType, message: string } One diagnostic per failed delivery. Contains no exception text or event payload. The turn continues.
+
 ---@class louiselm.session.ErrorEvent: louiselm.session.EventBase
 ---@field type "error"
 ---@field data { message: string, resets_at?: number, recovery?: louiselm.session.RoutingRecovery, can_continue?: boolean }
@@ -287,7 +292,7 @@
 ---`can_continue: boolean`: true permits separately authorized queued work to continue;
 ---false requires operator recovery of the Agent/Session. No failed prompt is replayed.
 
----@alias louiselm.session.Event louiselm.session.RewoundEvent|louiselm.session.AnswerSeenEvent|louiselm.session.StateChangedEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.ReaderChangedEvent|louiselm.session.ConfigOptionsChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.UsageUpdatedEvent|louiselm.session.CompactionUpdatedEvent|louiselm.session.RecordingChangedEvent|louiselm.session.PromptRejectedEvent|louiselm.session.PromptDispatchedEvent|louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.QueueChangedEvent|louiselm.session.PermissionEvent|louiselm.session.PermissionInvalidEvent|louiselm.session.PermissionCancelledEvent|louiselm.session.PermissionResolvedEvent|louiselm.session.InteractionRequestedEvent|louiselm.session.InteractionCancelledEvent|louiselm.session.InteractionRetiredEvent|louiselm.session.ErrorEvent|louiselm.session.GenericEvent
+---@alias louiselm.session.Event louiselm.session.RewoundEvent|louiselm.session.AnswerSeenEvent|louiselm.session.StateChangedEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.ReaderChangedEvent|louiselm.session.ConfigOptionsChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.UsageUpdatedEvent|louiselm.session.CompactionUpdatedEvent|louiselm.session.RecordingChangedEvent|louiselm.session.PromptRejectedEvent|louiselm.session.PromptDispatchedEvent|louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.QueueChangedEvent|louiselm.session.PermissionEvent|louiselm.session.PermissionInvalidEvent|louiselm.session.PermissionCancelledEvent|louiselm.session.PermissionResolvedEvent|louiselm.session.InteractionRequestedEvent|louiselm.session.InteractionCancelledEvent|louiselm.session.InteractionRetiredEvent|louiselm.session.ListenerFailedEvent|louiselm.session.ErrorEvent|louiselm.session.GenericEvent
 
 ---@alias louiselm.session.EventCallback fun(event: louiselm.session.Event)
 
@@ -296,7 +301,7 @@
 ---@field order integer[] Listener registration order.
 ---@field next_id integer Next listener identifier.
 ---@field on fun(self: louiselm.session.EventEmitter, callback: louiselm.session.EventCallback): fun() Remove the listener.
----@field emit fun(self: louiselm.session.EventEmitter, event: louiselm.session.Event)
+---@field emit fun(self: louiselm.session.EventEmitter, event: louiselm.session.Event): boolean, boolean Returns whether delivery failed and whether a healthy handler took the permission responder.
 ---@field clear fun(self: louiselm.session.EventEmitter)
 
 local M = {}
@@ -330,16 +335,67 @@ function Emitter:on(callback)
   end
 end
 
----Emit one event to all currently subscribed listeners.
+-- An exception can contain arbitrary private data. Do not even stringify it.
+local function listener_error()
+  return "A Session event listener failed."
+end
+
+-- Chat and Inline take the responder during delivery and present it later.
+-- Observers that only inspect the request must not keep a failed handler's
+-- request alive. Give each listener a responder we can revoke independently.
+---@param callback louiselm.session.EventCallback
+---@param event louiselm.session.PermissionEvent
+local function deliver_permission(callback, event)
+  local taken, failed = false, false
+  local function respond(result, err)
+    if failed then
+      return false, "permission listener failed"
+    end
+    return event.respond(result, err)
+  end
+  local delivery = setmetatable({ type = event.type, session_id = event.session_id, data = event.data }, {
+    __index = function(_, key)
+      if key == "respond" then
+        taken = true
+        return respond
+      end
+    end,
+  })
+  local ok, err = xpcall(callback, listener_error, delivery)
+  failed = not ok
+  return ok, err, ok and taken
+end
+
+---Emit in subscription order. A faulty diagnostic listener cannot trigger another report.
 ---@param self louiselm.session.EventEmitter
 ---@param event louiselm.session.Event Event to deliver.
+---@return boolean failed
+---@return boolean taken
 function Emitter:emit(event)
+  local failure, taken = nil, false
   for _, id in ipairs(self.order) do
     local callback = self.listeners[id]
     if callback ~= nil then
-      callback(event)
+      local ok, err, claimed
+      if event.type == "permission_requested" then
+        ok, err, claimed = deliver_permission(callback, event)
+        taken = taken or claimed
+      else
+        ok, err = xpcall(callback, listener_error, event)
+      end
+      if not ok then
+        failure = err
+      end
     end
   end
+  if failure and event.type ~= "listener_failed" then
+    self:emit({
+      type = "listener_failed",
+      session_id = event.session_id,
+      data = { event_type = event.type, message = failure },
+    })
+  end
+  return failure ~= nil, taken
 end
 
 ---Remove all event listeners.

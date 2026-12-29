@@ -1333,7 +1333,15 @@ pump_permissions = function(self)
           end,
         }
         self.permission_event = event
-        self.emitter:emit(event)
+        local failed, taken = self.emitter:emit(event)
+        -- A synchronous answer may already have published a different request.
+        if failed and not taken and self.permission_active == entry then
+          local sent, err = send_permission(self, entry, { outcome = { outcome = "cancelled" } })
+          if not sent then
+            entry.answered = true -- Shared Session cleanup must not retry this write.
+            fail(self, err or "could not cancel ACP permission request")
+          end
+        end
       end
     end
   end

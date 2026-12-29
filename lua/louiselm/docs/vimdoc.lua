@@ -286,6 +286,11 @@ local function emit_api(lines, context)
   )
   append_prose(
     lines,
+    "On permission_requested, call event.respond or save that function during the callback for a later decision. If a listener fails, the others still run. The Session reports listener_failed without the error text or request contents. If nobody answered or saved the function successfully, the Session cancels that request once. A failed listener cannot approve it later.",
+    context
+  )
+  append_prose(
+    lines,
     "session:read_history({ before = 0, limit = 50, revision = 0 }, callback) reads a bounded conversation page. Continue with its subject, revision and next_before as before; changes or Disposal return stale_subject and require a fresh first page. The page reports replay and archive availability, redaction, missing content and truncation. The returned function cancels the callback. Remote delivery requires independent authorization for the exact Session.",
     context
   )

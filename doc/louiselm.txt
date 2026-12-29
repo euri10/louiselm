@@ -1771,6 +1771,12 @@ Session API                                                     *louiselm-api*
   events on the Session. doc/api.md in the repository is the complete typed
   surface, generated from the same annotations.
 
+  On permission_requested, call event.respond or save that function during the
+  callback for a later decision. If a listener fails, the others still run.
+  The Session reports listener_failed without the error text or request
+  contents. If nobody answered or saved the function successfully, the Session
+  cancels that request once. A failed listener cannot approve it later.
+
   session:read_history({ before = 0, limit = 50, revision = 0 }, callback)
   reads a bounded conversation page. Continue with its subject, revision and
   next_before as before; changes or Disposal return stale_subject and require

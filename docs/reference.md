@@ -50,6 +50,12 @@ use the [install guide](onboarding.md). For every command and setting, run
   an automatic denial cancels the request and an automatic approval asks you
   to choose. The Agent's own auto-approval settings still apply.
 
+  If a Session listener fails during review, the other listeners still get
+  the request. A Lua handler that needs time to answer should save
+  `event.respond` during `permission_requested`. If no handler answers or
+  keeps the reply function after a failure, LouiseLM cancels that request
+  once. The `listener_failed` event omits the error text and request contents.
+
   Review a patch, a whole file or an exact text replacement in a diff.
   The diff compares the Agent's proposal with the file on disk. It warns
   about unsaved changes in an open buffer or a proposal that mixes LF and

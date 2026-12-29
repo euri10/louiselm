@@ -5572,6 +5572,139 @@ local function permission_session(policy)
   return session, process, api, permissions
 end
 
+T["new"]["a later handler can answer the mock Agent after on_event throws"] = function()
+  local api = assert(new_api({
+    mock = {
+      provider = "test",
+      command = nvim.v.progpath,
+      args = {
+        "--headless",
+        "--noplugin",
+        "-i",
+        "NONE",
+        "-u",
+        "tests/mock/init.lua",
+        "-c",
+        [[lua require("louiselm.dev.mock_agent").run({ mode = "permission" })]],
+      },
+    },
+  }))
+  local first, second, completed = 0, 0, 0
+  local late, answer, diagnostic
+  local session = assert(api:create_session("mock", {
+    cwd = nvim.fn.getcwd(),
+    on_event = function(event)
+      if event.type == "permission_requested" then
+        first = first + 1
+        late = event.respond
+        error("private handler failure")
+      end
+    end,
+  }))
+  session:on(function(event)
+    if event.type == "permission_requested" then
+      second = second + 1
+      answer = event.respond
+    elseif event.type == "listener_failed" then
+      diagnostic = event.data
+    end
+  end)
+  wait_ready(session)
+  assert(session:prompt("invented", function()
+    completed = completed + 1
+  end))
+  assert(nvim.wait(6000, function()
+    return first > 0
+  end))
+  MiniTest.expect.equality({ first, second, completed, session:inspect().status }, { 1, 1, 0, "waiting_permission" })
+  MiniTest.expect.equality(diagnostic, {
+    event_type = "permission_requested",
+    message = "A Session event listener failed.",
+  })
+  MiniTest.expect.equality(late({ outcome = { outcome = "selected", optionId = "allow-once" } }), false)
+  assert(answer({ outcome = { outcome = "cancelled" } }))
+  wait_ready(session)
+  MiniTest.expect.equality(completed, 1)
+  MiniTest.expect.equality(session:queue_inspect().paused, false)
+end
+
+-- Synthetic queue. Answering 8 publishes 9, whose reply can publish 10
+-- before the listener for 9 returns.
+for _, timing in ipairs({ "before", "after" }) do
+  T["new"]["a throw " .. timing .. " a reply leaves the next permission intact"] = function()
+    local session, process, api, permissions = permission_session()
+    local late
+    session:on(function(event)
+      if event.type == "permission_requested" and event.data.request_id == 9 then
+        late = event.respond
+        if timing == "after" then
+          late({ outcome = { outcome = "selected", optionId = "deny" } })
+        end
+        error("private tool input")
+      end
+    end)
+    for id = 8, 10 do
+      permission_request(process, "agent-acp", id, { "allow", "deny" })
+    end
+    MiniTest.expect.equality(#permissions, 1)
+    assert(permissions[1].respond({ outcome = { outcome = "cancelled" } }))
+    MiniTest.expect.equality(#permissions, 3)
+    MiniTest.expect.equality(permissions[3].data.request_id, 10)
+    MiniTest.expect.equality(session:inspect().status, "waiting_permission")
+    MiniTest.expect.equality(late({ outcome = { outcome = "selected", optionId = "allow" } }), false)
+    MiniTest.expect.equality(permission_outcomes(process), {
+      { id = 8, outcome = "cancelled" },
+      { id = 9, outcome = timing == "before" and "cancelled" or "selected" },
+    })
+    assert(permissions[3].respond({ outcome = { outcome = "cancelled" } }))
+    MiniTest.expect.equality(#permission_outcomes(process), 3)
+    MiniTest.expect.equality(assert(api:list_permissions()), {})
+    MiniTest.expect.equality(session:inspect().status, "prompting")
+  end
+end
+
+T["new"]["failure reporting malformed permissions cannot change automatic approval"] = function()
+  local evaluations = 0
+  local session, process, _, permissions = permission_session({
+    name = "automatic",
+    evaluate = function()
+      evaluations = evaluations + 1
+      return "allow"
+    end,
+  })
+  session:on(function(event)
+    if event.type == "permission_invalid" then
+      error("private invalid offer")
+    end
+  end)
+  local once = { optionId = "yes", kind = "allow_once" }
+  permission_request(process, "agent-acp", 9, { once, once })
+  permission_request(process, "agent-acp", 10, { once })
+  MiniTest.expect.equality({ evaluations, #permissions }, { 1, 0 })
+  MiniTest.expect.equality(permission_outcomes(process), {
+    { id = 9, outcome = "cancelled" },
+    { id = 10, outcome = "selected" },
+  })
+end
+
+T["new"]["a failed listener cancellation write retires the request and reports the failure once"] = function()
+  local session, process, _, permissions = permission_session()
+  local attempts, errors = fail_permission_write(process, 9), {}
+  session:on(function(event)
+    if event.type == "permission_requested" then
+      error("private failure")
+    elseif event.type == "error" then
+      errors[#errors + 1] = event.data.message
+    end
+  end)
+  permission_request(process, "agent-acp", 9, { "allow", "deny" })
+  MiniTest.expect.equality(session:inspect().status, "error")
+  MiniTest.expect.equality(errors, { "permission write failed" })
+  MiniTest.expect.equality(permissions[1].respond({ outcome = { outcome = "selected", optionId = "allow" } }), false)
+  MiniTest.expect.equality(#attempts, 1)
+  MiniTest.expect.equality(attempts[1].result, { outcome = { outcome = "cancelled" } })
+end
+
 -- Synthetic malformed offers (louiselm-uyhlv). Exercise the actual ACP replies
 -- and store even if an interactive client would choose the ambiguous ID.
 T["new"]["cancels duplicate permission IDs before a client can remember either decision"] = function()
