@@ -43,7 +43,9 @@ The maintained crate is `~/code/louiselm/usage-cli`; its README documents setup.
   `show` also supports `session`, `turn`, and `request` IDs.
 - For historical comparisons, first run `schema stats turns` and
   `schema options turns --limit 5`, then use `stats turns --cohort fixed` and
-  `--group-by provider,model,option:OPTION_ID`. Apply typed option filters:
+  `--group-by provider,model,option:OPTION_ID`. To sort by the selected option,
+  add `--sort option:OPTION_ID:asc` or `--sort option:OPTION_ID:desc`.
+  Apply typed option filters.
   `--option 'OPTION_ID="high"'` (string) differs from `--option 'OPTION_ID=true'`.
 - Option discovery reports observed/missing counts and subject coverage under
   default selection. Narrower filters may have less coverage. Call-native keys

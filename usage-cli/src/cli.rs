@@ -157,6 +157,7 @@ pub(crate) struct Query {
     pub cohort: String,
     #[arg(long, default_value = "leaf", value_parser = ["all", "leaf", "orchestrator"])]
     pub level: String,
+    /// Sort by FIELD[:asc|desc]. Stats accept a metric or a selected group, including option:ID.
     #[arg(long)]
     pub sort: Option<String>,
     #[arg(long)]

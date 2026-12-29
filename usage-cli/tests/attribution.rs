@@ -85,6 +85,47 @@ fn fixed_cohorts_preserve_reported_usage_missing_values_and_mixed_exclusions() {
 }
 
 #[test]
+fn selected_option_sorts_fixed_turns_by_the_requested_direction() {
+    let f = Fixture::new();
+    let source = turns(&f);
+    let db = Connection::open(f.0.join("turns.sqlite3")).unwrap();
+    db.execute_batch(r#"INSERT INTO turns SELECT 'low',agent,provider,acp_session_id,prepared_at,
+        '{"effort":"low"}',model,cost_baseline FROM turns WHERE id='durable-a';
+        INSERT INTO turn_events VALUES('low',1,'2026-09-17T09:00:00Z','dispatch','{"request_id":10}');"#).unwrap();
+    f.ok(&["index", "--source", &source]);
+    let args = [
+        "stats",
+        "turns",
+        "--cohort",
+        "fixed",
+        "--group-by",
+        "provider,model,option:effort",
+        "--sort",
+    ];
+    for (sort, first, second) in [
+        ("option:effort:asc", "high", "low"),
+        ("option:effort:desc", "low", "high"),
+        ("option:effort", "low", "high"),
+    ] {
+        let result = f.ok(&[&args[..], &[sort]].concat());
+        assert_eq!(result["rows"][0]["option:effort"]["value"], first);
+        assert_eq!(result["rows"][1]["option:effort"]["value"], second);
+    }
+    for (sort, reason) in [
+        (
+            "option:effort:sideways",
+            "Sort direction must be asc or desc",
+        ),
+        ("option:other:asc", "Unknown sort field"),
+    ] {
+        let output = f.run(&[&args[..], &[sort]].concat());
+        assert_eq!(output.status.code(), Some(2));
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(error["error"]["message"].as_str().unwrap().contains(reason));
+    }
+}
+
+#[test]
 fn discovered_options_lead_to_a_non_null_durable_cohort_without_guessing() {
     let fixture = Fixture::new();
     let source = turns(&fixture);

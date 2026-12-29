@@ -82,7 +82,9 @@ signature/wrapper, status, minimum output/duration and RFC3339 time bounds.
 Same-field repeated values are OR; different fields are AND. `--since` is
 inclusive and `--until` exclusive. `day`/`month` grouping uses UTC.
 
-Group by up to eight dimensions. Sort by a selected group or metric. `--fields`
+Group by up to eight dimensions. Sort by a selected group or metric. For
+example, if `effort` was recorded, use `--group-by option:effort` with
+`--sort option:effort:asc`. Omit the direction for descending order. `--fields`
 projects results before output; unknown fields fail even on empty selections.
 Default 20 rows, maximum 1,000 requested rows and 32 KiB returned JSON. Follow
 `next_cursor` with the same query/projection. A changed index generation invalidates

@@ -141,7 +141,12 @@ fn sort(
 ) -> Result<String> {
     let default = format!("{}:desc", metrics[0].0);
     let requested = query.sort.as_deref().unwrap_or(&default);
-    let (key, direction) = requested.split_once(':').unwrap_or((requested, "desc"));
+    // An option dimension already contains a colon, even without a direction.
+    let (key, direction) = if groups.contains(&requested) {
+        (requested, "desc")
+    } else {
+        requested.rsplit_once(':').unwrap_or((requested, "desc"))
+    };
     if !["asc", "desc"].contains(&direction) {
         return Err(Failure::query("Sort direction must be asc or desc"));
     }
