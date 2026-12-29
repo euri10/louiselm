@@ -37,6 +37,8 @@ Agent is untested. Native Windows is unsupported. WSL2 is untested.
 **Android is optional and takes more setup.** You need the app, a reachable
 Capture service on Linux and permission to act from the phone.
 
+To try a free Model without an account, see [OpenCode v2 with Muse Ember](docs/onboarding.md#try-meta-without-an-account).
+
 ### Try Codex in a separate Neovim profile
 
 You need Neovim 0.13 or newer, Git, `sqlite3` 3.38 or newer with JSON support,
@@ -82,10 +84,13 @@ In Neovim, check the setup and open a chat.
 :LouiselmChat
 ```
 
-At `>`, type “Where does this project start?” and press Enter to send.
-In Normal mode, press Enter first to reach the prompt.
-While Codex works, run `:LouiselmSessionNew` to ask a second question.
-Use `<leader>lsw` to switch between Sessions.
+Wait for **Ready**. If the Session options menu opens, press Esc to keep the defaults.
+In Normal mode, press Enter to start typing at `>`. In Insert mode, type
+“Where does this project start?” and press Enter to send.
+
+Press Esc before typing `:LouiselmSessionNew` to start a second Session.
+Keep or change its settings. Press Esc to leave Insert mode, then type
+`\lsw` and choose the first Session. In this trial, `<leader>` is `\`.
 
 The example uses `main`. See the [install guide](docs/onboarding.md) to
 [use your own Neovim setup](docs/onboarding.md#use-it-in-your-own-neovim)
@@ -94,7 +99,7 @@ or [pin a release](https://github.com/euri10/louiselm/blob/main/docs/releases.md
 (agents-and-adapters)=
 ## Agents and adapters
 
-Install and sign in to at least one Agent. LouiseLM uses the
+Install an Agent and sign in if it requires an account. LouiseLM uses the
 [Agent Client Protocol](https://agentclientprotocol.com) (ACP).
 Features depend on the Agent.
 
@@ -103,7 +108,7 @@ Features depend on the Agent.
 | Codex | [Quick start](docs/onboarding.md#quick-start-codex) |
 | Claude, Kimi Code CLI | [Setup examples](docs/onboarding.md#choosing-another-agent) |
 | Google Antigravity CLI | [Try Gemini for free with a personal Google account](docs/onboarding.md#google-antigravity) |
-| OpenCode | [OpenCode ACP guide](https://opencode.ai/docs/acp) |
+| OpenCode v2 | [Try Meta without an account](docs/onboarding.md#try-meta-without-an-account) |
 | GitHub Copilot CLI | [Copilot ACP guide](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) |
 | DeepSeek, GLM, Groq | [`acp-llm-adapter`](docs/onboarding.md#deepseek-through-acp-llm-adapter) |
 

@@ -147,13 +147,48 @@ local function set_line(view, line, value)
   mark_prompt(view, view.prompt_line)
 end
 
+-- Local mappings shadow global ones, including when a user has assigned
+-- another action to a default key. Fall back to the command in that case.
+---@param buffer integer
+---@return string
+local function first_prompt_keys(buffer)
+  local seen, keys = {}, {}
+  local mappings = nvim.api.nvim_buf_get_keymap(buffer, "n")
+  for _, mapping in ipairs(nvim.list_extend(mappings, nvim.api.nvim_get_keymap("n"))) do
+    if not seen[mapping.lhs] then
+      seen[mapping.lhs] = true
+      local rhs = (mapping.rhs or ""):lower()
+      local command = rhs:match("^<cmd>(louiselm%a+)<cr>$") or rhs:match("^:(louiselm%a+)<cr>$")
+      if command then
+        keys[command] = mapping.lhs:gsub(" ", "<Space>")
+      end
+    end
+  end
+  return ("Esc for Normal · Stop %s · Switch %s"):format(
+    keys.louiselmcancel or ":LouiselmCancel",
+    keys.louiselmsessionswitch or ":LouiselmSessionSwitch"
+  )
+end
+
 ---Update diagnostic header values from a Session snapshot.
 ---@param self louiselm.ui.ChatBuffer
 ---@param state louiselm.session.State
 function Buffer:header(state)
   local lines, highlights = Status.session_header(state)
   nvim.api.nvim_buf_set_lines(self.buffer, 0, HEADER_LINE_COUNT, false, lines)
-  nvim.api.nvim_buf_clear_namespace(self.buffer, self.header_namespace, 0, HEADER_LINE_COUNT)
+  nvim.api.nvim_buf_clear_namespace(self.buffer, self.header_namespace, 0, -1)
+  if
+    state.source ~= "loaded"
+    and state.current_turn == 0
+    and self.transcript_tail == nil
+    and (state.status == "starting" or state.status == "ready")
+  then
+    local hint = state.status == "starting" and "Starting · Draft kept. Wait for ready before sending."
+      or "Ready · Normal Enter moves to > · Insert Enter sends"
+    nvim.api.nvim_buf_set_extmark(self.buffer, self.header_namespace, HEADER_LINE_COUNT - 1, 0, {
+      virt_lines = { { { hint, "DiagnosticInfo" } }, { { first_prompt_keys(self.buffer), "Comment" } } },
+    })
+  end
   for _, highlight in ipairs(highlights) do
     nvim.api.nvim_buf_add_highlight(
       self.buffer,

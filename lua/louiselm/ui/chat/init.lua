@@ -78,6 +78,7 @@ local nvim = vim
 ---@field replay_events? { event: louiselm.session.Event, state: louiselm.session.State?, cancelled?: boolean }[] UI events waiting for asynchronous usage history.
 ---@field transcript louiselm.session.Transcript Full, untruncated record of this session's turns.
 ---@field input_revision integer Revision of the editable input, including staged-context changes.
+---@field queuing_revision? integer Draft already submitted but still visible until the queue acknowledges it.
 ---@field suppress_input_revision? boolean A Chat-owned buffer update is not a new operator edit.
 ---@field closing? boolean Waiting for the Session's durable Disposal fence.
 ---@field last_queue_error? string Last queue diagnostic rendered in this view.
@@ -92,6 +93,7 @@ local nvim = vim
 ---@field api louiselm.session.Api Session API used to create sessions.
 ---@field notify_error fun(message: string) Error notification scoped to this Chat.
 ---@field agents string[] Agent names for the picker.
+---@field agent_commands table<string, string> Commands the Agent picker can check on Neovim's PATH.
 ---@field skills louiselm.skills.Skill[] Skills for the invocation picker.
 ---@field skill_paths string[] Skill roots resolved for each new inject Session and when its picker opens.
 ---@field skill_warning_signature string? Last reported discovery diagnostics, for notification deduplication.
@@ -1013,6 +1015,14 @@ end
 ---@return boolean? started
 ---@return string? error_message
 local function queue_prompt(self, view, text, target_turn_id)
+  -- The draft stays visible during the save. An unresolved queue must
+  -- still report its own refusal, including a pending owner check.
+  if view.queuing_revision == view.input_revision and not view.session:queue_inspect().uncertain then
+    if target_turn_id ~= nil then
+      return nil, "This draft is already being queued."
+    end
+    return true
+  end
   local content, resolve_error, contexts = build_content(view, text)
   if content == nil then
     return nil, resolve_error or "prompt could not be resolved"
@@ -1020,6 +1030,9 @@ local function queue_prompt(self, view, text, target_turn_id)
   local draft, revision = view.draft:snapshot(), view.input_revision
   local metadata = text:sub(1, 1) ~= "/" and view.draft:submission_metadata() or nil
   local function admitted(id, queue_error)
+    if view.queuing_revision == revision then
+      view.queuing_revision = nil
+    end
     if
       self.disposed
       or self.views[view.session:inspect().id] ~= view
@@ -1045,6 +1058,7 @@ local function queue_prompt(self, view, text, target_turn_id)
     end
     return nil, err or "queue admission failed"
   end
+  view.queuing_revision = revision
   return true
 end
 
@@ -1108,6 +1122,12 @@ open_session_options = function(self, view, initial)
       return
     end
     view.setup_shown = true
+    if
+      nvim.api.nvim_get_current_buf() ~= view.renderer.buffer
+      or view.renderer:prompt_text() ~= view.draft.context_prefix
+    then
+      return
+    end
   end
   view.options_revision = (view.options_revision or 0) + 1
   local revision = view.options_revision
@@ -1169,6 +1189,7 @@ open_session_options = function(self, view, initial)
   Picker.select(items, {
     prompt = can_disable and "louiselm session options (busy, Reader off only): "
       or busy and "louiselm session options (read-only while busy): "
+      or initial and "louiselm session options (Esc keeps defaults, then Enter to type at >): "
       or "louiselm session options: ",
     format_item = function(option)
       if details[option] then
@@ -1586,6 +1607,14 @@ local function handle_event(self, view, event, completed_state, cancelled)
     local can_continue = event.data.can_continue == true and state.status ~= "error" and state.status ~= "disposed"
     local message = field(event.data, "message") or "unknown session error"
     view.renderer:error(event.data.resets_at and Status.failure_text(message, event.data.resets_at) or message)
+    if
+      state.status == "error"
+      and state.source == "new"
+      and state.current_turn == 0
+      and message:lower():find("authentication required", 1, true)
+    then
+      view.renderer:append({ "Sign in with the Agent in a terminal, then run :LouiselmSessionNew." })
+    end
     if event.data.recovery ~= nil then
       view.renderer:append({
         "Economical turn failed; history and workspace changes are retained. The next authorized Auto submission uses baseline; a manual pin remains authoritative.",
@@ -1908,6 +1937,7 @@ function M.new(api, options)
     api = api,
     notify_error = BugReport.error_notifier(),
     agents = agents,
+    agent_commands = {},
     skills = skills,
     skill_paths = skill_paths,
     skill_warning_signature = nil,
@@ -3364,6 +3394,11 @@ function Chat:submit(text)
     view.input_revision = view.input_revision + 1
     set_prompt_line(view, view.draft.context_prefix .. text)
   end
+  if status == "starting" then
+    local message = "Still starting. Draft kept. Press Enter in Insert mode when ready."
+    nvim.notify("louiselm: " .. message, nvim.log.levels.WARN)
+    return nil, message
+  end
   if status ~= "ready" and not ACTIVE_TURN_STATUS[status] then
     self.notify_error("session is not ready")
     return nil, "session is not ready"
@@ -3566,7 +3601,13 @@ function Chat:new_session(agent_name, options)
       if self.decisions:is_active() then
         return nil, DECISION_OPEN_ERROR
       end
-      Picker.select(self.agents, { prompt = "louiselm agent: " }, function(choice)
+      Picker.select(self.agents, {
+        prompt = "louiselm agent: ",
+        format_item = function(name)
+          local command = self.agent_commands[name]
+          return command and nvim.fn.executable(command) == 0 and name .. " (command not found)" or name
+        end,
+      }, function(choice)
         if choice ~= nil then
           local _, err = self:new_session(choice, options)
           if err then

@@ -100,6 +100,7 @@ T["startup"] = MiniTest.new_set({
     { "old", "LouiselmSessionNew temporary", unsupported, { "initialize" } },
     { "reject", "LouiselmSessionNew temporary", rejected, { "initialize", "session/new" } },
     { "reject", "LouiselmSessionNew", rejected, { "initialize", "session/new" } },
+    { "auth", "LouiselmChat", "ACP session/new failed: Authentication required", { "initialize", "session/new" } },
   },
 })
 
@@ -144,6 +145,11 @@ T["startup"]["shows a refusal during buffer creation once without input or retry
   )
   local text = lines(child)
   assert(text:find("status=error", 1, true), text)
+  if mode == "auth" then
+    assert(text:find("Sign in", 1, true) and text:find(":LouiselmSessionNew", 1, true), text)
+  else
+    equal(text:find("Sign in", 1, true), nil)
+  end
   equal(
     nvim.tbl_filter(function(line)
       return nvim.startswith(line, "Error: ")

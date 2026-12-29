@@ -3518,6 +3518,42 @@ T["chat"]["erasing a new attachment leaves the hidden catalog and accepted queue
   MiniTest.expect.equality(entries[2].contexts, {})
 end
 
+T["chat"]["repeat Enter shares only pending admission of the same draft"] = function()
+  local session = fake_session("draft", "mock")
+  local calls, callbacks, errors = {}, {}, {}
+  function session:enqueue(prompt, callback)
+    calls[#calls + 1] = prompt
+    callbacks[#calls] = callback
+    if #calls == 3 then
+      return nil, "queue full"
+    end
+    return true
+  end
+  local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  chat.notify_error = function(message)
+    errors[#errors + 1] = message
+  end
+  assert(chat:attach(session))
+  assert(chat:submit("first"))
+  assert(chat:submit())
+  MiniTest.expect.equality(calls, { "first" })
+  chat.views.draft.renderer:replace_prompt("edited")
+  assert(chat:submit())
+  callbacks[1]("accepted")
+  assert(chat:submit())
+  MiniTest.expect.equality(calls, { "first", "edited" })
+  callbacks[2](nil, "write failed")
+  MiniTest.expect.equality({ chat:submit() }, { nil, "queue full" })
+  assert(chat:submit())
+  MiniTest.expect.equality(calls, { "first", "edited", "edited", "edited" })
+  MiniTest.expect.equality(errors, { "write failed", "queue full" })
+  callbacks[4]("accepted")
+  MiniTest.expect.equality(chat.views.draft.renderer:prompt_text(), "")
+end
+
 T["chat"]["late admission preserves an ambiguous draft for review"] = function()
   local session = fake_session("context", "mock")
   session.state.status = "prompting"
@@ -4236,7 +4272,10 @@ T["chat"]["retains failed admission outside transcript history"] = function()
     chat:dispose()
   end)
   assert(chat:attach(session))
-  MiniTest.expect.equality({ submit(chat, "draft") }, { nil, "session is not ready" })
+  MiniTest.expect.equality(
+    { submit(chat, "draft") },
+    { nil, "Still starting. Draft kept. Press Enter in Insert mode when ready." }
+  )
   session.state.status = "ready"
   session.prompt_error = "write failed"
   MiniTest.expect.equality({ submit(chat) }, { true })
@@ -8783,7 +8822,10 @@ T["chat"]["opens the setup overview and applies a selected option"] = function()
   nvim.ui.select = original_select
   nvim.cmd.stopinsert = original_stopinsert
 
-  MiniTest.expect.equality(calls[1].options.prompt, "louiselm session options: ")
+  MiniTest.expect.equality(
+    calls[1].options.prompt,
+    "louiselm session options (Esc keeps defaults, then Enter to type at >): "
+  )
   MiniTest.expect.equality(calls[1].options.format_item(calls[1].items[1]), "Model: Small")
   MiniTest.expect.equality(calls[2].options.format_item(calls[2].items[1]), "Small (No matching history)")
   MiniTest.expect.equality(calls[2].options.format_item(calls[2].items[2]), "Large (No matching history)")
@@ -9036,7 +9078,7 @@ T["chat"]["picker distinguishes total turns metric coverage and query failures"]
   local labels = {}
   nvim.ui.select = function(items, options, callback)
     assert(not nvim.in_fast_event())
-    if options.prompt == "louiselm session options: " then
+    if nvim.startswith(options.prompt, "louiselm session options") then
       callback(items[1])
     else
       labels = { options.format_item(items[1]), options.format_item(items[2]) }

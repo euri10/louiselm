@@ -148,7 +148,7 @@ local function require_configured_agents()
     return definitions
   end
   nvim.notify(
-    "louiselm: no Agent configured; add one to require('louiselm').setup({ agents = ... })",
+    "louiselm: no Agent configured. See :help louiselm.setup() and :checkhealth louiselm",
     nvim.log.levels.WARN
   )
   return nil
@@ -553,6 +553,12 @@ function M.register(open_form)
         report_error(dispose_error)
       end
       return nil
+    end
+    for name, definition in pairs(definitions) do
+      -- Neovim's executable() cannot see an Agent's private PATH.
+      if not (definition.env and definition.env.PATH) then
+        new_chat.agent_commands[name] = definition.command
+      end
     end
     chat = new_chat
     -- The command registration owns the one interactive UI and its global option.

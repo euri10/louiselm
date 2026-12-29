@@ -1,6 +1,7 @@
 # LouiseLM onboarding
 
 Use the Codex quickstart below to open a chat in a separate Neovim profile.
+For a free Model without an account, [try Meta with OpenCode v2](#try-meta-without-an-account).
 To explore without installing anything, [try LouiseLM in your browser](https://louiselm.com/demo/).
 The demo uses scripted replies and connects to no Provider.
 
@@ -12,9 +13,8 @@ On macOS the Lua tests pass, but chat with a real Agent is untested.
 Phone actions need Linux.
 
 You need Neovim 0.13 or newer, Git, network access for the first download
-and one ACP Agent. You install and authenticate the Agent separately.
-The Codex quickstart also needs curl and Node.js 22 or newer with npm.
-Check with `node --version`.
+and one ACP Agent. Install the Agent and sign in if required.
+The trial download uses curl.
 
 Check that `sqlite3` is on your `PATH` in the terminal where you will start
 Neovim. Its version must be at least 3.38 and the JSON check must return `1`.
@@ -26,6 +26,7 @@ sqlite3 :memory: "SELECT sqlite_version(), json_valid('{}');"
 
 ## Quick start: Codex
 
+Codex needs Node.js 22 or newer with npm. Check with `node --version`.
 Install [`codex-acp`](https://github.com/agentclientprotocol/codex-acp#installation)
 if you need it. It includes Codex.
 
@@ -61,8 +62,10 @@ Keep the key out of your Neovim configuration.
 printenv OPENAI_API_KEY | codex-acp cli login --with-api-key
 ```
 
-**Download the example** from a terminal in your project. These commands
-create a fresh folder in your home directory, even if your project already
+### Download the example
+
+Run these commands from a terminal in your project. They create a fresh
+folder in your home directory, even if your project already
 has a `quickstart.lua`. Save the path they print for [cleanup](#remove-it).
 
 ```sh
@@ -103,8 +106,13 @@ you a first task.
 :LouiselmChat
 ```
 
-Type a short question at the `>` prompt and press Enter to send it.
-If you're in Normal mode, press Enter first to move to the prompt.
+Wait for **Ready**. If the Session options menu opens, press Esc to keep
+the defaults. You can reopen it with `:LouiselmSessionOptions`.
+In Normal mode, press Enter to start typing at `>`. In Insert mode, type
+“Where does this project start?” and press Enter to send. If you send
+too early, your draft stays at `>`. Press Enter again when ready.
+Press Esc to leave Insert mode before [starting another Session](#after-your-first-chat).
+
 If Codex asks you to sign in, close the trial, check `codex-acp cli login status`
 in the same terminal and finish signing in before starting Neovim again.
 You can read the Tutor without an Agent.
@@ -150,7 +158,7 @@ run `npm uninstall --global @agentclientprotocol/codex-acp`.
 
 If the trial folder was created and you can fetch the plugin, save this
 as `quickstart.lua` in that new folder. Use the same
-[launch command](#quick-start-codex) above.
+[launch command](#download-the-example) above.
 
 ```lua
 vim.pack.add({
@@ -171,13 +179,48 @@ and omit `vim.pack.add`.
 
 ## Choosing another Agent
 
-Install the Agent and set up its login before starting Neovim. To switch
+Install the Agent and sign in if required before starting Neovim. To switch
 Agents, replace the **whole `agents = { ... },` field** inside `setup` with
 one example below. To keep Codex too, add only the named entry inside
 your existing `agents` table. If it is already there as a comment, remove
 the `--` from its code lines.
 Keep secrets out of the file. Restart Neovim, run
 `:checkhealth louiselm`, then choose the Agent with `:LouiselmSessionNew`.
+
+### Try Meta without an account
+
+Checked on Linux on 29 December 2026 with [OpenCode 2.7.0](https://github.com/anomalyco/opencode/releases/tag/v2.7.0).
+We used **Muse Ember 1.1 Free** in LouiseLM without a login, API key or
+payment card. You need [OpenCode v2](https://opencode.ai/docs/cli/acp/).
+OpenCode v1 no longer offers the free models.
+
+Skip the Codex steps. In an empty folder, [download the example](#download-the-example).
+Before starting Neovim, replace the whole `agents` field in `quickstart.lua`.
+
+```lua
+agents = {
+  opencode = {
+    command = "opencode",
+    args = { "acp" },
+    version = { command = "opencode", args = { "--version" } },
+    provider = {
+      { provider = "OpenCode Zen", options = { model = "opencode/muse-ember-1.1-free" } },
+    },
+  },
+},
+```
+
+Use the trial launch command in the same terminal. Run `:LouiselmChat`.
+In the first menu choose **Model**, then **Muse Ember 1.1 Free**.
+Use `:LouiselmSessionOptions` to reopen the menu. If the free choice is
+missing, stop. Press Esc to close the menu, then Enter to type at `>`.
+Send `Reply only with OK. Do not use tools.` with Enter.
+
+This [free offer](https://opencode.ai/docs/console/models/#free-models)
+is temporary and depends on your region. It has a [daily limit](https://opencode.ai/console/go).
+The provider keeps data for 30 days and does not use it for training.
+Use invented examples. Check [OpenCode permissions](https://opencode.ai/docs/permissions/)
+before asking for edits.
 
 ### Claude Agent ACP: API key path
 
@@ -336,9 +379,13 @@ type `Reply only with OK. Do not use tools.` and press Enter.
 
 ## After your first chat
 
-Start a second Session with `:LouiselmSessionNew`. The first can keep working.
+Press Esc to leave Insert mode, then run `:LouiselmSessionNew`.
+The first Session can keep working. If the options menu opens, press Esc
+to keep the defaults. In Normal mode, use `:LouiselmSessionSwitch`
+(`<leader>lsw`) to return to the first Session. In the trial, `<leader>`
+is `\`, so type `\lsw` and choose the first Session.
 In the chat bar, `!` means another Session needs permission.
-Press `<leader>lsw` to choose a Session. The examples below use invented shop data.
+The examples below use invented shop data.
 
 ### Review an edit
 

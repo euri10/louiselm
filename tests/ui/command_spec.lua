@@ -1648,15 +1648,15 @@ T["command"]["warns and stops when no Agent is configured"] = function()
   MiniTest.expect.equality(input_calls, 0)
   MiniTest.expect.equality(notifications, {
     {
-      message = "louiselm: no Agent configured; add one to require('louiselm').setup({ agents = ... })",
+      message = "louiselm: no Agent configured. See :help louiselm.setup() and :checkhealth louiselm",
       level = nvim.log.levels.WARN,
     },
     {
-      message = "louiselm: no Agent configured; add one to require('louiselm').setup({ agents = ... })",
+      message = "louiselm: no Agent configured. See :help louiselm.setup() and :checkhealth louiselm",
       level = nvim.log.levels.WARN,
     },
     {
-      message = "louiselm: no Agent configured; add one to require('louiselm').setup({ agents = ... })",
+      message = "louiselm: no Agent configured. See :help louiselm.setup() and :checkhealth louiselm",
       level = nvim.log.levels.WARN,
     },
   })

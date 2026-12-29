@@ -26,6 +26,8 @@ with open(ledger, "a", encoding="utf-8", buffering=1) as log:
         elif method == "session/new":
             if mode == "reject":
                 reply["error"] = {"code": -32600, "message": "temporary start rejected"}
+            elif mode == "auth":
+                reply["error"] = {"code": -32000, "message": "Authentication required"}
             else:
                 temporary = mode != "old" and meta.get("codex", {}).get("ephemeral") is True
                 session = "one-off" if temporary else "saved"

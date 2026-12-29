@@ -172,7 +172,12 @@ local function emit_overview(lines, context)
   append_code(lines, code)
   append_prose(
     lines,
-    "Then use :LouiselmChat to start a Session, or |louiselm-api| to drive an Agent without the chat UI. Use |:checkhealth| louiselm to discover optional capabilities and validate the prerequisites of explicitly enabled integrations. Ordinary chat requires an authenticated Agent and sqlite3 >= 3.38 with JSON support.",
+    "Chat needs sqlite3 >= 3.38 with JSON support. Sign in with the Agent first if it requires an account. Use |:checkhealth| louiselm to check prerequisites and optional capabilities. See |louiselm-api| for headless use.",
+    context
+  )
+  append_prose(
+    lines,
+    "Run :LouiselmChat and wait for Ready. In Session options, press Esc to keep the defaults. Use :LouiselmSessionOptions to reopen the menu. In Normal mode, Enter moves to >. In Insert mode, Enter sends. An early send keeps the draft until you send again. Press Esc before :LouiselmSessionNew or :LouiselmSessionSwitch.",
     context
   )
   append_prose(

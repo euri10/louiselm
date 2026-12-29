@@ -26,16 +26,19 @@ See `:help louiselm-optional-capabilities`.
 Check your Agent's settings and LouiseLM permission policy before you send.
 An automatic approval can let a command run or a file change without a picker.
 
-Run `:LouiselmChat` (default shortcut `<leader>lc`). In Normal mode, Enter
-moves you to the prompt after the `>` marker and any context chips.
-It keeps your draft. Type this in Insert mode and press Enter to send.
+Run `:LouiselmChat` (default shortcut `<leader>lc`). Wait for **Ready**.
+If the Session options menu opens, press Esc to keep the defaults.
+In Normal mode, press Enter to start typing after `>` and any context chips.
+In Insert mode, type this and press Enter to send. If you pressed Enter
+too early, your draft stays at `>`. Press Enter again when ready.
 
 ```text
 Explain what this project does in three sentences. Do not change any files.
 ```
 
 The reply appears as it arrives. Check the explanation against a project
-file. To stop the current turn, use `:LouiselmCancel` (`<leader>lC`).
+file. Press Esc to leave Insert mode before using commands or shortcuts.
+To stop the current turn, use `:LouiselmCancel` (`<leader>lC`).
 The Session stays with the Agent that started it.
 
 ## Permissions
@@ -111,8 +114,9 @@ text with the file on disk before saving. Restoring history skips these checks.
 
 ## Switch or close Sessions
 
-Use `:LouiselmSessionNew` (`<leader>lsn`) to start another Session and
+In Normal mode, use `:LouiselmSessionNew` (`<leader>lsn`) to start another Session and
 `:LouiselmSessionSwitch` (`<leader>lsw`) to switch between attached Sessions.
+In the trial, `<leader>` is `\`. Type `\lsw` and choose the first Session.
 
 **Closing discards the chat buffer and drafts.** Run `:LouiselmSessionClose`
 (`<leader>lsx`) when finished. An idle Session without queued work can
