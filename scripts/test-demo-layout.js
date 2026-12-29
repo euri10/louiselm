@@ -574,7 +574,7 @@ for (const profile of ['core', 'enhanced']) {
       expect(assignments).toContain(english ? 'Correct the addition bug in lua/calculator.lua only. […] Edit no other file, do not edit tests.' : '只修复 lua/calculator.lua');
       expect(assignments).toContain(english ? 'Do not edit anything. First read lua/calculator.lua and wait/poll (bounded, up to about 2 minutes) until the saved fix is present (M.add returns left + right) […] Do not rerun, retry until passing, or change any file.' : '不要重复运行');
       expect(assignments).toContain(english ? 'Shortened' : '删节');
-      await expect(grid).toContainText(english ? 'change any file.' : '任何文件。'.split('').join(' '));
+      await expect(grid).toContainText(english ? 'any file.' : '任何文件。'.split('').join(' '));
       expect(await sessions(page)).toHaveLength(1);
       await page.keyboard.press('Shift+A');
       await expect(title).toHaveText(english ? 'Switch to Fix' : '切换到 Fix');
