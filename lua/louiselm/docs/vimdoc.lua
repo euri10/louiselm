@@ -454,7 +454,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "From an active Session, :LouiselmResume opens history for this workspace. :LouiselmResume! always opens history for all workspaces. Both pickers show the newest conversations from each Agent first. If an Agent has more pages, choose Search full history on the second line to see older conversations. In Snacks, press Ctrl-L to keep your search even if nothing matches yet. Press Esc to cancel while history loads.",
+        "Before opening a Chat or from an active Session, :LouiselmResume opens history for this workspace. :LouiselmResume! always opens history for all workspaces. Both pickers show the newest conversations from each Agent first. If an Agent has more pages, choose Search full history on the second line to see older conversations. In Snacks, press Ctrl-L to keep your search even if nothing matches yet. Press Esc to cancel while history loads. Once the chosen conversation loads, its messages and editable prompt appear without another keypress.",
         context
       )
       append_prose(

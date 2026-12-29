@@ -5615,6 +5615,28 @@ T["chat"]["ordinary resume clears failure only after successful attached load"] 
   end
 end
 
+T["chat"]["disposing Chat as the native Resume picker returns prevents a late load"] = function()
+  local chat, source, loads, api = recovery_fixture()
+  source.state.status = "ready"
+  function api:discover_sessions(_, callback)
+    callback({ { agent = "other", session_id = "recent", cwd = "/tmp" } }, {})
+    return true
+  end
+  nvim.api.nvim_feedkeys("1\r", "nt", false)
+  assert(chat:resume_session())
+  local drained = false
+  nvim.schedule(function()
+    chat:dispose()
+    nvim.defer_fn(function()
+      drained = true
+    end, 0)
+  end)
+  assert(nvim.wait(1000, function()
+    return drained
+  end))
+  MiniTest.expect.equality(#loads, 0)
+end
+
 T["chat"]["discovers and resumes into a separate scheduled chat view"] = function()
   local first = fake_session("session-1", "claude")
   local restored = fake_session("session-2", "codex")
@@ -5639,20 +5661,14 @@ T["chat"]["discovers and resumes into a separate scheduled chat view"] = functio
   local chat = assert(Chat.new(api))
   assert(chat:attach(first))
   local first_buffer = chat:buffer("session-1")
-  local original_schedule = nvim.schedule
   local original_select = nvim.ui.select
   MiniTest.finally(function()
-    rawset(nvim, "schedule", original_schedule)
     nvim.ui.select = original_select
     chat:dispose()
     first:dispose()
     restored:dispose()
   end)
-  local scheduled = {}
   local formatted
-  rawset(nvim, "schedule", function(callback)
-    scheduled[#scheduled + 1] = callback
-  end)
   nvim.ui.select = function(items, options, callback)
     formatted = options.format_item(items[1])
     callback(items[1])
@@ -5671,7 +5687,9 @@ T["chat"]["discovers and resumes into a separate scheduled chat view"] = functio
     },
   }, {})
   MiniTest.expect.equality(load_call, nil)
-  table.remove(scheduled, 1)()
+  assert(nvim.wait(1000, function()
+    return load_call ~= nil
+  end))
 
   MiniTest.expect.equality(
     formatted,
@@ -5691,10 +5709,10 @@ T["chat"]["discovers and resumes into a separate scheduled chat view"] = functio
   })
   restored.state.status = "ready"
   restored:emit({ type = "state_changed", session_id = "session-2", data = { status = "ready" } })
-  while #scheduled > 0 do
-    table.remove(scheduled, 1)()
-  end
   load_call.ready_callback(restored)
+  assert(nvim.wait(1000, function()
+    return chat.resume_discovery == nil
+  end))
 
   MiniTest.expect.equality(
     buffer_lines(chat:buffer("session-2")),

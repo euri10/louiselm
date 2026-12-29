@@ -301,7 +301,9 @@ workspaces. In a stopped chat, the first command tries to resume that chat
 directly. The picker shows each Agent’s first page of matching conversations.
 Choose **Search full history** on the second line to load any remaining pages.
 In Snacks, **Ctrl-L** keeps your search even when the list is empty.
-Press **Esc** to stop loading. Choosing a conversation already open in this
+Press **Esc** to stop loading. You can run Resume before opening a Chat.
+Once the conversation loads, its messages and editable prompt appear
+without another keypress. Choosing a conversation already open in this
 editor takes you to its chat.
 
 Headless clients get the full list by default. If you pass `on_recent` to

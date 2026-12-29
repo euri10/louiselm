@@ -3,14 +3,53 @@ local MiniTest = require("mini.test")
 local nvim = vim
 local T = MiniTest.new_set({ parametrize = { { "" }, { "!" } } })
 
-local function editor(snacks)
+-- A screenshot RPC can wake a stalled redraw. Read the attached terminal
+-- in a separate Neovim without querying the editor after the choice.
+local function terminal(child)
+  local viewer = MiniTest.new_child_neovim()
+  MiniTest.finally(function()
+    viewer.stop()
+  end)
+  viewer.start({ "--noplugin", "-u", "NONE", "-i", "NONE" })
+  viewer.o.columns, viewer.o.lines = 108, 34
+  local channel = viewer.fn.jobstart(
+    { nvim.v.progpath, "--server", child.v.servername, "--remote-ui" },
+    { term = true }
+  )
+  assert(channel > 0)
+  local function expect(text)
+    viewer.lua(
+      [[
+      local text = ...
+      local screen
+      local found = vim.wait(4000, function()
+        screen = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"):gsub(" +\n", "\n")
+        return screen:find(text, 1, true) ~= nil
+      end, 10)
+      assert(found, "missing terminal text " .. text .. " in " .. screen)
+    ]],
+      { text }
+    )
+  end
+  expect("[No Name]")
+  return function(keys)
+    viewer.fn.chansend(channel, keys)
+  end, expect
+end
+
+local function editor(snacks, with_terminal)
   local child, root = MiniTest.new_child_neovim(), nvim.fn.tempname()
   MiniTest.finally(function()
     child.stop()
     nvim.fn.delete(root, "rf")
   end)
   child.start({ "--noplugin", "-u", "NONE", "-i", "NONE" })
-  child.api.nvim_ui_attach(108, 32, { rgb = true })
+  local send, expect
+  if with_terminal then
+    send, expect = terminal(child)
+  else
+    child.api.nvim_ui_attach(108, 32, { rgb = true })
+  end
   local mini = nvim.env.MINI_NVIM_PATH or (nvim.fn.getcwd() .. "/.deps/mini.nvim")
   local provider = nvim.env.SNACKS_NVIM_PATH or (nvim.fn.fnamemodify(mini, ":h") .. "/snacks.nvim")
   child.lua(
@@ -27,13 +66,39 @@ local function editor(snacks)
     local agent = {
       provider = "test", command = vim.v.progpath,
       args = { "--headless", "--noplugin", "-i", "NONE", "-u", vim.fn.getcwd() .. "/tests/mock/init.lua",
-        "-c", "lua require('louiselm.dev.mock_agent').run({listed_sessions={'a-new','b-middle','c-zephyr'}})" },
+        "-c", "lua require('louiselm.dev.mock_agent').run({listed_sessions={'a-new','b-middle','c-zephyr'}," ..
+          "replay_updates={{sessionUpdate='user_message_chunk',content={type='text',text='earlier question'}}," ..
+          "{sessionUpdate='agent_message_chunk',content={type='text',text='old reply'}}}})" },
     }
     assert(require("louiselm").setup({ agents = { mock = agent } }))
   ]],
     { root, snacks and provider or false }
   )
-  return child
+  return child, send, expect
+end
+
+for _, picker in ipairs({ "native", "Snacks" }) do
+  for _, start in ipairs({ "fresh", "existing Chat" }) do
+    T[picker .. " Resume shows history and prompt without another key, " .. start] = function(bang)
+      local child, send, expect = editor(picker == "Snacks", true)
+      if start == "existing Chat" then
+        send(":LouiselmChat\r")
+        expect("Your turn")
+        send("\027")
+      end
+      send(":LouiselmResume" .. bang .. "\r")
+      expect(picker == "native" and "Type number" or "a-new")
+      send(picker == "native" and "1\r" or "\r")
+      expect("old reply")
+      expect("earlier question")
+      expect("status=ready")
+      expect("\n>\n")
+      expect("-- INSERT --")
+      MiniTest.expect.equality(child.api.nvim_get_current_line(), "> ")
+      MiniTest.expect.equality(child.api.nvim_get_mode().mode, "i")
+      child.lua('require("louiselm.ui.chat.command").register()')
+    end
+  end
 end
 
 local function expect_oldest(child)

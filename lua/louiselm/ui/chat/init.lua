@@ -3886,6 +3886,7 @@ local function select_history(sessions, all_workspaces, recent, pattern, choose)
       end,
     }
   end
+  local selecting = true
   Picker.select(items, {
     prompt = title .. ": ",
     snacks = snacks,
@@ -3895,10 +3896,17 @@ local function select_history(sessions, all_workspaces, recent, pattern, choose)
   }, function(item)
     if shortcut or item == FULL_HISTORY then
       choose(FULL_HISTORY, shortcut or (filter and filter.pattern))
+    elseif selecting and item ~= nil then
+      -- Native inputlist() returns inside the scheduled discovery callback.
+      -- Let Neovim leave the picker before opening Chat in Insert mode.
+      nvim.defer_fn(function()
+        choose(item)
+      end, 0)
     else
       choose(item)
     end
   end)
+  selecting = false
 end
 
 ---@param self louiselm.ui.Chat
