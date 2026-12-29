@@ -359,6 +359,23 @@ require("louiselm").setup({
 Stdio `command` values must be absolute paths. Optional stdio `env` and HTTP
 `headers` use string maps, such as `env = { TOKEN = "..." }`.
 
+Every selected server costs tokens in every Session, even if nobody uses it.
+Some Agents first load only the tool names. Others may load every tool
+description. To limit a server to one project, choose the defaults by the
+folder where you start Neovim:
+
+```lua
+mcp = {
+  servers = {
+    docs = { type = "http", url = "https://docs.example.com/mcp" },
+  },
+  default_servers = vim.fn.getcwd():find("/code/my-website", 1, true) and { "docs" } or {},
+},
+```
+
+Setup reads the folder once. After `:cd` to another project, restart Neovim.
+An Agent with its own `mcp_servers` list ignores these defaults.
+
 LouiseLM passes the selected definitions to the Agent when creating or loading
 a Session. The Agent starts stdio servers or connects to Streamable HTTP
 servers and owns their tools and connection lifecycle. HTTP requires the
