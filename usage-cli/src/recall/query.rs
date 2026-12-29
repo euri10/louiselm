@@ -11,9 +11,14 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 // Usage aliases require explicit origin. Text equality alone cannot transfer a turn.
-const SESSIONS: &str = "SELECT id AS session_id,min(json_extract(data,'$.project')) AS cwd,
- min(json_extract(data,'$.parent_session_id')) AS parent_id FROM usage.sessions GROUP BY id";
-const LINKS: &str = " LEFT JOIN usage.native_aliases a ON a.native_id=e.native
+// Match the JSON key's affinity to events.native so SQLite can index the join.
+const SESSIONS: &str = "aliases AS MATERIALIZED (
+ SELECT CAST(native_id AS TEXT) AS native_id,id FROM usage.native_aliases
+), session_data AS MATERIALIZED (
+ SELECT id AS session_id,min(json_extract(data,'$.project')) AS cwd,
+ min(json_extract(data,'$.parent_session_id')) AS parent_id FROM usage.sessions GROUP BY id
+)";
+const LINKS: &str = " LEFT JOIN aliases a ON a.native_id=e.native
  LEFT JOIN session_data ON session_id=CASE WHEN e.session='acp:'||e.native
  THEN coalesce(a.id,e.session) ELSE e.session END
  LEFT JOIN mirrors m ON m.canonical=e.id AND a.id=e.session
@@ -283,7 +288,7 @@ pub(super) fn selection(
                 )
             } else {
                 (
-                    "SELECT NULL AS session_id,NULL AS parent_id WHERE 0",
+                    "session_data AS MATERIALIZED (SELECT NULL AS session_id,NULL AS parent_id WHERE 0)",
                     "",
                     "e.session",
                     "e.parent",
@@ -294,7 +299,7 @@ pub(super) fn selection(
                 let conditions = predicates(filters, usage, caller, args)?;
                 args.push(filters.family.clone().into());
                 Ok(format!("{candidates},
- session_data AS MATERIALIZED ({sessions}),
+ {sessions},
  filtered(id,session,kind,path,line,score,event,matched,similarity,agent,project,time,ordinal,sid,parent) AS (
  SELECT {COLUMNS},r.score,r.event,r.matched,r.similarity,
  {metadata},e.time,e.ordinal,{sid},{parent}
