@@ -42,6 +42,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
     private var mismatch = false
     private var deadline = 0L
     private var countdown: TextView? = null
+    private var uploadHeading: TextView? = null
     private var checkingOffer: String? = null
     private var confirm: ((PairingTransition) -> Unit)? = null
     private var cancel: (() -> Unit)? = null
@@ -163,6 +164,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
         val paired = status != PhoneControlStatus.Unpaired && status !is PhoneControlStatus.Forgotten
         history.visibility = View.VISIBLE
         history.isEnabled = unlocked && !activity.busy
+        uploadHeading?.text = capture.uploadSummary
         val states = mapOf(
             pairing to text(if (paired) R.string.setup_paired else R.string.setup_not_paired),
             uploads to capture.uploadSummary,
@@ -197,6 +199,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
         if (id != R.string.home_settings) activity.blockScreenshots()
         stopCamera()
         countdown = null
+        uploadHeading = null
         page = id
         access = step > 0
         progress.removeAllViews()
@@ -347,7 +350,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
 
     private fun uploads() {
         reset(R.string.setup_uploads)
-        details.label(capture.uploadSummary, 26, true)
+        uploadHeading = details.label(capture.uploadSummary, 26, true)
         attach(details, capture.statusView.apply {
             background = shape(PALE, 18)
             label(17, ink = MUTED)

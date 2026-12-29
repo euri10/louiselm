@@ -19,7 +19,9 @@ import androidx.work.Configuration
 import androidx.work.NetworkType
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.impl.StartStopToken
 import androidx.work.impl.WorkManagerImpl
+import androidx.work.impl.model.WorkGenerationalId
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -131,6 +133,7 @@ class MainActivityTest {
     private lateinit var executor: PausedExecutorService
     private lateinit var taskExecutor: PausedExecutorService
     private lateinit var workExecutor: PausedExecutorService
+    private var workTime = System.currentTimeMillis()
 
     @Test
     @Config(shadows = [AttentionFixturePairing::class], instrumentedPackages = ["dev.louiselm.capture"])
@@ -191,6 +194,7 @@ class MainActivityTest {
         WorkManager.initialize(application, Configuration.Builder()
             .setExecutor(workExecutor)
             .setTaskExecutor(taskExecutor)
+            .setClock { workTime }
             .build())
         createActivity()
     }
@@ -1045,6 +1049,104 @@ class MainActivityTest {
         assertEquals(WorkInfo.State.ENQUEUED, upload.state)
         assertEquals(NetworkType.CONNECTED, upload.constraints.requiredNetworkType)
         return upload
+    }
+
+    @SuppressLint("RestrictedApi") // Start only the queued upload. WorkManager delivers its real result to the Activity.
+    private fun runUpload(): WorkInfo {
+        val work = queuedUpload()
+        workTime = work.nextScheduleTimeMillis
+        val token = StartStopToken(WorkGenerationalId(work.id.toString(), work.generation))
+        val started = taskExecutor.submit<Boolean> { WorkManagerImpl.getInstance(activity).processor.startWork(token) }
+        // Drain worker completion, database invalidation and LiveData delivery before the queue read.
+        do {
+            taskExecutor.runAll()
+            workExecutor.runAll()
+            shadowOf(Looper.getMainLooper()).idle()
+        } while (taskExecutor.hasQueuedTasks() || workExecutor.hasQueuedTasks())
+        assertTrue(started.get())
+        drainStatus()
+        return uploadWork().single()
+    }
+
+    private fun withTwoWaitingUploads(test: () -> Unit) {
+        controller.close()
+        val store = CaptureStore(activity)
+        repeat(2) {
+            val note = store.begin()
+            note.file.writeBytes(byteArrayOf(1))
+            store.complete(note, 1000, "aa".repeat(32))
+        }
+        createActivity()
+        settings()
+        assertTrue(shown("2 notes waiting"))
+        button(R.string.setup_uploads).performClick()
+        assertOpenUploads(2, "2 notes waiting")
+        try {
+            test()
+        } finally {
+            UploadEndpoint.health = { receiverHealth() }
+            UploadEndpoint.respond = { error("unexpected upload") }
+        }
+    }
+
+    private fun assertOpenUploads(pending: Int, summary: String) {
+        assertTrue(statusView().isShown)
+        val details = statusView().text.toString()
+        assertTrue(details, details.contains("Pending: $pending ·"))
+        assertTrue(shownText().toString(), shown(summary))
+        // Check the Settings row before navigating back can refresh it.
+        val row = button(R.string.setup_uploads).parent as View
+        assertEquals("Recording uploads. $summary", row.contentDescription)
+    }
+
+    private fun assertUploadsSynced() {
+        val queue = CaptureStore(activity).queueStatus()
+        assertEquals(0, queue.pending)
+        val time = android.text.format.DateFormat.format("yyyy-MM-dd HH:mm", requireNotNull(queue.lastSyncAtMs))
+        val details = statusView().text.toString()
+        assertTrue(details, details.contains("Pending: 0 · oldest: none"))
+        assertTrue(details, details.contains("Last sync: $time\nNeed attention: 0\nLatest failure: none"))
+        val summary = "Last sync · $time"
+        assertOpenUploads(0, summary)
+        button(R.string.phone_sessions).performClick()
+        assertTrue(button(R.string.setup_uploads).isShown)
+        assertTrue(shown(summary))
+    }
+
+    @Test
+    @Config(shadows = [AttentionFixturePairing::class, UploadEndpoint::class],
+        instrumentedPackages = ["dev.louiselm.capture"])
+    fun syncNowRefreshesOpenUploadsAfterReceiverIdentityMismatch() = withTwoWaitingUploads {
+        UploadEndpoint.health = { receiverHealth(identity = "bb".repeat(32)) }
+        button(R.string.sync_now).performClick()
+        assertEquals(WorkInfo.State.FAILED, runUpload().state)
+        assertEquals(2, CaptureStore(activity).queueStatus().pending)
+        assertOpenUploads(2, "2 notes waiting")
+        val details = statusView().text.toString()
+        assertTrue(details, details.contains("Need attention: 1\nLatest failure: receiver identity does not match pairing"))
+
+        UploadEndpoint.health = { receiverHealth() }
+        UploadEndpoint.respond = { 201 }
+        button(R.string.sync_now).performClick()
+        assertEquals(WorkInfo.State.SUCCEEDED, runUpload().state)
+        assertUploadsSynced()
+    }
+
+    @Test
+    @Config(shadows = [AttentionFixturePairing::class, UploadEndpoint::class],
+        instrumentedPackages = ["dev.louiselm.capture"])
+    fun backgroundRetryRefreshesOpenUploadsAfterEachAttempt() = withTwoWaitingUploads {
+        val replies = listOf(503, 201, 503, 201).iterator()
+        UploadEndpoint.respond = { replies.next() }
+        assertEquals(WorkInfo.State.ENQUEUED, runUpload().state)
+        assertOpenUploads(2, "2 notes waiting")
+
+        assertEquals(WorkInfo.State.ENQUEUED, runUpload().state)
+        assertEquals(1, CaptureStore(activity).queueStatus().pending)
+        assertOpenUploads(1, "1 note waiting")
+
+        assertEquals(WorkInfo.State.SUCCEEDED, runUpload().state)
+        assertUploadsSynced()
     }
 
     @Test

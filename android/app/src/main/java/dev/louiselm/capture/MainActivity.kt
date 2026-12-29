@@ -120,7 +120,9 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
     private var preparingPairing: Any? = null
     private var pendingReceiverAction: (() -> Unit)? = null
     private val uploadObserver = Observer<List<WorkInfo>> { workInfos ->
-        if (!recording && !saving && hasFinishedUpload(workInfos)) refreshStatus()
+        // An attempt can upload some notes before WorkManager backs off on the next one.
+        val backingOff = workInfos.any { it.state == WorkInfo.State.ENQUEUED && it.runAttemptCount > 0 }
+        if (!recording && !saving && (hasFinishedUpload(workInfos) || backingOff)) refreshStatus()
     }
     private var uploadWorkLiveData: LiveData<List<WorkInfo>>? = null
     private val attentionObserver = Observer<List<WorkInfo>> { refreshAlerts() }
