@@ -211,6 +211,11 @@ local function extract_path_from_raw(raw)
   return nil
 end
 
+local function patch_text(raw, input)
+  local operation = type(raw.operation) == "table" and raw.operation or nil
+  return input.diff or input.patch or raw.diff or raw.patch or (operation and operation.diff)
+end
+
 local function replacement_text(input)
   local replacement = input.replacement
   if type(replacement) == "table" and type(replacement.old) == "string" then
@@ -240,10 +245,7 @@ function M.extract_file_edit(raw, cwd)
   end
 
   -- 1. Check for diff or patch
-  local diff_text = tool_input.diff
-    or tool_input.patch
-    or raw.diff
-    or (type(raw.operation) == "table" and raw.operation.diff)
+  local diff_text = patch_text(raw, tool_input)
   if type(diff_text) == "string" and diff_text ~= "" then
     local hunks, added, deleted = M.parse_diff_hunks(diff_text)
     if #hunks > 0 then
@@ -385,17 +387,6 @@ local function valid_path(path)
   return type(path) == "string" and path ~= "" and not path:find("[%c]") and not path:match("^%a[%w+.-]*://")
 end
 
-local function has_patch_changes(diff)
-  -- The recorded text can include the next file's headers. Only changes
-  -- inside the declared hunk ranges count.
-  for _, hunk in ipairs(M.parse_diff_hunks(diff)) do
-    if hunk.added > 0 or hunk.deleted > 0 then
-      return true
-    end
-  end
-  return false
-end
-
 -- Use the same evidence for the historical list and the live file check.
 -- A location alone can also describe a read, search or proposed operation.
 ---@param entry louiselm.session.TranscriptEntry
@@ -441,11 +432,14 @@ local function reported_files(entry, report)
   if type(old) == "string" and old == new then
     return
   end
-  if
-    not mutation[kind]
-    and not (type(old) == "string" and type(new) == "string")
-    and not has_patch_changes(input.diff or input.patch)
-  then
+  local patch = patch_text(raw, input)
+  if patch ~= nil then
+    -- A supplied patch needs a changed line inside a hunk, even for an edit.
+    local _, added, deleted = M.parse_diff_hunks(patch)
+    if added == 0 and deleted == 0 then
+      return
+    end
+  elseif not mutation[kind] and not (type(old) == "string" and type(new) == "string") then
     return
   end
   local path = extract_path_from_raw(raw)

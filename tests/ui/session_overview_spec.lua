@@ -529,6 +529,16 @@ local function two_file_patch(first, second)
   return "--- a/one\n+++ b/one\n" .. (first or same) .. "--- a/two\n+++ b/two\n" .. (second or same)
 end
 
+T["sidebar"]["an edit kind cannot turn an unchanged patch into a path-only report"] = function()
+  local session = fake_session("patch", "mock", "/workspace")
+  local same = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n red\n"
+  tool(session, "noop", { kind = "edit", status = "completed", rawInput = { path = "a.txt", patch = same } })
+  tool(session, "empty", { kind = "edit", status = "completed", rawInput = { path = "empty", diff = "" } })
+  tool(session, "two", { status = "completed", operation = { kind = "edit", path = "two", diff = two_file_patch() } })
+  tool(session, "path", { kind = "edit", status = "completed", rawInput = { path = "only" } })
+  MiniTest.expect.equality(reported_paths(session), { "/workspace/only" })
+end
+
 T["sidebar"]["multi-file patch headers alone do not report an edit"] = function()
   local session = fake_session("patch", "mock", "/workspace")
   tool(session, "context", { status = "completed", rawInput = { path = "one", patch = two_file_patch() } })
@@ -640,6 +650,7 @@ T["sidebar"]["multi-file headers alone do not warn about unsaved changes"] = fun
   assert(chat:attach(session))
   nvim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "mine" })
   tool(session, "context", { status = "completed", rawInput = { path = path, patch = two_file_patch() } })
+  tool(session, "typed", { kind = "edit", status = "completed", rawInput = { path = path, patch = two_file_patch() } })
   tool(session, "real", {
     status = "completed",
     rawInput = { path = path, diff = two_file_patch(nil, "@@ -1 +1 @@\n---old\n+++new\n") },
