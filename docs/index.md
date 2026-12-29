@@ -14,6 +14,12 @@ title: Documentation
   runs on your computer and where your words go.
 - [Follow a chat in Neovim](https://louiselm.com/docs/chat-journey/). See how
   a typed question reaches the Agent and how Neovim colors the reply.
+- [Start and resume a Session](https://louiselm.com/docs/sessions-journey/).
+  Choose an Agent and a Model. Work on two questions at once.
+- [See who can approve a tool](https://louiselm.com/docs/permissions-journey/).
+  Fix a sign and see when a saved answer applies.
+- [Coordinate two Sessions](https://louiselm.com/docs/coordination-journey/).
+  Review two tasks, watch the workers and check their reports.
 - [Pair a phone with Capture](https://louiselm.com/docs/capture-journey/).
   See where a voice note goes and what can leave your laptop.
 - [Record a note offline on Android](https://louiselm.com/docs/android-journey/).

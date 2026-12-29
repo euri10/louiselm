@@ -1,6 +1,6 @@
 const { test, expect } = require('@playwright/test');
 
-for (const guide of ['map', 'chat-journey', 'phone-journey', 'records-journey', 'usage-recall-journey', 'capture-journey', 'android-journey']) {
+for (const guide of ['map', 'chat-journey', 'phone-journey', 'records-journey', 'usage-recall-journey', 'capture-journey', 'android-journey', 'sessions-journey', 'permissions-journey', 'coordination-journey']) {
   for (const [width, height] of [[320, 600], [820, 1180], [1280, 600]]) {
     test(`${guide} keeps Back and Next in place at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height });
@@ -50,7 +50,7 @@ for (const guide of ['map', 'chat-journey', 'phone-journey', 'records-journey', 
   }
 }
 
-for (const guide of ['map', 'chat-journey', 'records-journey', 'usage-recall-journey', 'capture-journey', 'android-journey']) {
+for (const guide of ['map', 'chat-journey', 'records-journey', 'usage-recall-journey', 'capture-journey', 'android-journey', 'sessions-journey', 'permissions-journey', 'coordination-journey']) {
   test(`${guide} works on a narrow screen from the keyboard`, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 640 });
     const requests = [];
@@ -128,3 +128,29 @@ test('a note can stay local or arrive before the phone knows', async ({ page }) 
   await page.keyboard.press('ArrowRight');
   await expect(page.locator('.info h2')).toContainText('Retry the same note');
 });
+
+for (const [guide, step, action, kept, changed] of [
+  ['sessions-journey', 4, 'Try the Large Model', 'ID      clock-42', 'Model   Large'],
+  ['permissions-journey', 6, 'Check another file', 'Saved       spell hours.txt', 'Ask again'],
+  ['coordination-journey', 6, 'See a later turn', '10 + 15 = 25 minutes', 'Working on signs'],
+]) {
+  test(`${guide} example changes and resets by keyboard`, async ({ page }) => {
+    await page.goto('/docs/map/');
+    await page.locator(`a[href="../${guide}/"]`).click();
+    await expect(page).toHaveURL(`/docs/${guide}/`);
+    await page.locator('nav button').nth(step - 1).click();
+    const sample = page.locator('#sample');
+    const before = await sample.innerText();
+    expect(before).toContain(kept);
+    expect(before).not.toContain(changed);
+    await page.getByRole('button', { name: action }).focus();
+    await page.keyboard.press('Enter');
+    await expect(sample).toContainText(kept);
+    await expect(sample).toContainText(changed);
+    await page.keyboard.press('Space');
+    await expect(sample).toHaveText(before);
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowLeft');
+    await expect(page.locator('.info h2')).toHaveText(new RegExp(`^${step - 2}\\. `));
+  });
+}
