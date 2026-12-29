@@ -674,6 +674,45 @@ mod tests {
     }
 
     #[test]
+    fn filtered_winners_keep_event_ranks_through_all_family_rounds() {
+        let db = fixture();
+        let root = Some("root");
+        // Filtering removes the newest hit. Break the tie by numeric ordinal,
+        // then ID, even though the losing ordinal was inserted first.
+        event(&db, "a", root, 1, Some(100), "match");
+        event(&db, "a", root, 10, Some(90), "match");
+        event(&db, "b", root, 2, Some(90), "match");
+        event(&db, "a", root, 2, Some(90), "match");
+        event(&db, "c", root, 1, Some(80), "match");
+        event(&db, "d", root, 1, Some(70), "match");
+        event(&db, "e", root, 1, Some(60), "match");
+        event(&db, "z", None, 1, Some(50), "match");
+        let filters = ["--mode", "keyword", "--until", "1970-01-01T00:00:00.100Z"];
+        let all = search(&db, false, &filters);
+        assert_eq!(ids(&all), ["a:2", "b:2", "z:1", "c:1", "d:1", "e:1"]);
+        let rows = all["rows"].as_array().unwrap();
+        for (row, rank) in rows.iter().zip([1, 2, 7, 4, 5, 6]) {
+            assert_eq!(row["explain"]["keyword_rank"], rank);
+            assert!(row["explain"]["semantic_rank"].is_null());
+        }
+        assert_eq!(rows[0]["family"]["later_round_hits"], 3);
+        assert_eq!(rows[3]["family"]["later_round_hits"], 1);
+        assert!(rows[5].get("family").is_none());
+
+        let mut page = Value::Null;
+        for (i, expected) in rows.chunks(2).enumerate() {
+            let mut args = filters.to_vec();
+            args.extend(["--limit", "2"]);
+            if i > 0 {
+                args.extend(["--cursor", page["next_cursor"].as_str().unwrap()]);
+            }
+            page = search(&db, false, &args);
+            assert_eq!(page["rows"], json!(expected));
+        }
+        assert!(page["next_cursor"].is_null());
+    }
+
+    #[test]
     fn snippets_follow_the_winning_tokenizer_and_resume_at_byte_boundaries() {
         let db = fixture();
         let body = format!(
@@ -769,6 +808,24 @@ mod tests {
             assert_eq!(ids(&page), ["both:1", "first:1", "second:1"]);
             assert_eq!(page["rows"][0]["explain"]["keyword_rank"], 2);
         }
+    }
+
+    #[test]
+    fn merged_winner_keeps_the_event_rank_from_the_better_list() {
+        let db = fixture();
+        event(&db, "first", None, 1, Some(40), "match");
+        event(&db, "other", None, 1, Some(30), "match");
+        event(&db, "both", None, 1, Some(20), "match");
+        event(&db, "second", None, 1, Some(40), "azure");
+        event(&db, "second", None, 2, Some(30), "azure");
+        event(&db, "both", None, 2, Some(20), "azure");
+        let page = search(&db, false, &["azure"]);
+        // Both events rank third, but the second list has only two Sessions.
+        assert_eq!(ids(&page), ["both:2", "first:1", "second:1", "other:1"]);
+        let hit = &page["rows"][0];
+        assert_eq!(hit["matched_queries"], json!([1, 2]));
+        assert_eq!(hit["explain"]["keyword_rank"], 3);
+        assert_eq!(hit["explain"]["variety"], json!(["best_per_session"]));
     }
 
     #[test]

@@ -400,6 +400,8 @@ mod tests {
         let fused = run(&db, &mut search, &["print bleu"]).unwrap();
         assert_eq!(fused["rows"].as_array().unwrap().len(), 1);
         assert_eq!(fused["rows"][0]["event_id"], "e1");
+        assert_eq!(fused["rows"][0]["explain"]["keyword_rank"], 1);
+        assert_eq!(fused["rows"][0]["explain"]["semantic_rank"], 2);
         drop(search);
         // Keep the same shard and turn contents, but make both hits eligible.
         db.execute("UPDATE events SET session='acp:other' WHERE ordinal>=4", [])
