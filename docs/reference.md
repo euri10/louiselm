@@ -35,8 +35,13 @@ use the [install guide](onboarding.md). For every command and setting, run
   Session first. LouiseLM keeps the text but blocks resubmission from that review.
 - **Send editor context.** Queue the current buffer, a file, a Visual selection,
   or diagnostics for the next prompt. In Visual mode, `<leader>ls` queues the
-  selected text for Chat. `<leader>le` captures the selection before asking for
-  an instruction. Inline replaces a characterwise or linewise selection only
+  selected text for Chat. Each selection or group of diagnostics stays in
+  one Markdown code block, even if it contains its own code fences.
+  LouiseLM sends up to 50 errors and warnings. Each message ends on a
+  complete UTF-8 character within 500 bytes.
+
+  `<leader>le` captures the selection before asking for an instruction.
+  Inline replaces a characterwise or linewise selection only
   when the Agent finishes its reply. Undo the whole replacement with one `u`.
   A cancelled, failed or incomplete reply leaves the selection alone.
   Inline follows the selection when you edit above it. If the selection

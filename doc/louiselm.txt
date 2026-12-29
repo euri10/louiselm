@@ -520,6 +520,11 @@ Context and skills                                          *louiselm-context*
   queues a path in the Session that opened the picker, even if you switch
   Sessions.
 
+  Each selection or group of diagnostics stays in one Markdown code block,
+  even if it contains its own code fences. |:LouiselmDiagnostics| includes up
+  to 50 errors and warnings. Each message ends on a complete UTF-8 character
+  within 500 bytes.
+
   In Visual mode, <leader>ls queues the selected text for Chat. <leader>le
   captures the selection before asking for an Inline instruction. Both
   |:LouiselmSendSelection| and |:LouiselmInline| accept the Visual range that

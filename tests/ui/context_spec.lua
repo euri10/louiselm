@@ -89,6 +89,64 @@ T["selection"]["native geometry"]["matches a yank while active and after leaving
   MiniTest.expect.equality(assert(Context.selection()), active)
 end
 
+T["quoted context"] = MiniTest.new_set({
+  parametrize = {
+    { "selection", "```" },
+    { "diagnostics", "```" },
+    { "selection", "   ``````" },
+    { "diagnostics", "  `````" },
+    { "diagnostics", string.rep("`", 255), "~~~" },
+    { "selection", string.rep("`", 255), string.rep("~", 255) },
+  },
+})
+
+T["quoted context"]["keeps the whole item inside one Markdown block and the question outside"] = function(
+  kind,
+  fence,
+  other
+)
+  local buffer = nvim.api.nvim_create_buf(false, true)
+  MiniTest.finally(function()
+    nvim.api.nvim_buf_delete(buffer, { force = true })
+  end)
+  nvim.api.nvim_set_current_buf(buffer)
+  local lines = { "intro", fence, other }
+  lines[#lines + 1] = "after"
+  nvim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
+  local expected = table.concat(lines, "\n")
+  local item
+  if kind == "selection" then
+    nvim.api.nvim_feedkeys(nvim.keycode("ggVG<Esc>"), "nx!", false)
+    item = assert(Context.selection())
+  else
+    nvim.diagnostic.set(nvim.api.nvim_create_namespace("context_test"), buffer, {
+      { lnum = 0, col = 0, severity = nvim.diagnostic.severity.ERROR, message = expected },
+    })
+    item = Context.diagnostics.context(buffer)
+    expected = "ERROR 1:1: " .. expected
+  end
+
+  local prompt = assert(item.text) .. "\n\nWhat happened?"
+  local root = nvim.treesitter.get_string_parser(prompt, "markdown"):parse()[1]:root()
+  local query =
+    nvim.treesitter.query.parse("markdown", "[(code_fence_content) (indented_code_block) (paragraph)] @part")
+  local blocks, paragraphs = {}, {}
+  for _, node in query:iter_captures(root, prompt) do
+    local text = nvim.treesitter.get_node_text(node, prompt)
+    if node:type() == "paragraph" then
+      paragraphs[#paragraphs + 1] = text
+    else
+      if node:type() == "indented_code_block" then
+        text = text:sub(5):gsub("\n    ", "\n")
+      end
+      blocks[#blocks + 1] = text:gsub("\n+$", "")
+    end
+  end
+  MiniTest.expect.equality(blocks, { expected })
+  MiniTest.expect.equality(#paragraphs, 2)
+  MiniTest.expect.equality(paragraphs[2], "What happened?")
+end
+
 T["files"] = MiniTest.new_set()
 
 T["files"]["keeps directory and file names literal in staged context"] = function()

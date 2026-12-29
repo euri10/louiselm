@@ -654,6 +654,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "Each selection or group of diagnostics stays in one Markdown code block, even if it contains its own code fences. :LouiselmDiagnostics includes up to 50 errors and warnings. Each message ends on a complete UTF-8 character within 500 bytes.",
+        context
+      )
+      append_prose(
+        lines,
         "In Visual mode, <leader>ls queues the selected text for Chat. <leader>le captures the selection before asking for an Inline instruction. Both :LouiselmSendSelection and :LouiselmInline accept the Visual range that Neovim supplies when you type a colon. Inline supports characterwise and linewise edits and refuses blockwise selections.",
         context
       )

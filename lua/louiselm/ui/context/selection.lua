@@ -1,3 +1,4 @@
+local Markdown = require("louiselm.ui.context.markdown")
 local M = {}
 
 ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
@@ -102,7 +103,7 @@ function M.current(buffer)
     string.format("%s:%d-%d", path == "" and "[No Name]" or path, selection.start_row + 1, selection.end_row + 1)
   return {
     label = "selection: " .. location,
-    text = "Selection from " .. location .. "\n```\n" .. table.concat(selection.lines, "\n") .. "\n```",
+    text = "Selection from " .. location .. "\n" .. Markdown.quote(table.concat(selection.lines, "\n")),
   }
 end
 
