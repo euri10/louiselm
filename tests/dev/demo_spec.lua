@@ -143,6 +143,19 @@ T["demo API"]["only the full recorded request and A can start both assignments"]
   MiniTest.expect.equality(Demo.sample_state(api.project_root), "broken")
 end
 
+T["demo API"]["a narrow review shows both assignments to the end"] = function()
+  local columns, lines = nvim.o.columns, nvim.o.lines
+  MiniTest.finally(function()
+    nvim.o.columns, nvim.o.lines = columns, lines
+  end)
+  nvim.o.columns, nvim.o.lines = 78, 24
+  local _, _, send = team()
+  send(coordinate)
+  nvim.cmd.LouiselmReviewAssignments()
+  local window = nvim.api.nvim_get_current_win()
+  MiniTest.expect.equality(nvim.api.nvim_win_get_height(window), nvim.api.nvim_win_text_height(window, {}).all)
+end
+
 for _, change in ipairs({ "assignment", "calculator" }) do
   T["demo API"]["A cannot start either worker after a changed " .. change] = function()
     local runtime, queued, send = team()
