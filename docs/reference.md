@@ -48,9 +48,13 @@ use the [install guide](onboarding.md). For every command and setting, run
   to choose. The Agent's own auto-approval settings still apply.
 
   Review a patch, a whole file or an exact text replacement in a diff.
-  Replacement previews preserve the rest of the file. If an edit needs text
-  that is missing or different, or LouiseLM cannot read the file, the
-  permission view explains why it cannot show a preview. You cannot approve
+  The diff compares the Agent's proposal with the file on disk. It warns
+  about unsaved changes in an open buffer or a proposal that mixes LF and
+  CRLF line endings. If you type after opening the review, check the warning
+  before approving again. Approval sends your decision to the Agent, which
+  writes the file. Replacement previews preserve the rest of the file.
+  If the expected text is missing or different, or LouiseLM cannot read the
+  file, the permission view explains why the preview failed. You cannot approve
   that request. Press `d`, `q` or `Esc` to reject it once. If the Agent offers
   no clear one-time rejection, those keys cancel the request. Ask the Agent to
   read the file again before proposing a new edit.

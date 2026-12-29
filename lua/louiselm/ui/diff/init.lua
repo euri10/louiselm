@@ -12,6 +12,7 @@ local DecisionPrompt = require("louiselm.ui.decision_prompt")
 ---@field package revision integer Invalidates callbacks from previous presentations.
 ---@field package keys_revision integer Invalidates custom mappings when a review is hidden.
 ---@field package reviewing boolean Whether the current presentation is the preview.
+---@field package warned_unsaved? boolean Whether the current review warns about unsaved changes.
 ---@field package can_show? fun(): boolean Whether the requesting Session currently owns the host.
 ---@field disposed boolean Whether this controller has been disposed.
 ---@field session_label? string Single-line requesting Session identity, when hosted by Chat.
@@ -185,7 +186,9 @@ local function show_preview(self)
     .. "Review proposed edit:  a = accept, d/q/Esc = reject"
   self.revision = self.revision + 1
   local revision = self.revision
-  local opened, err = prompt:inspect(Buffer.render_lines(preview, instruction), instruction, function()
+  self.warned_unsaved = Apply.has_unsaved_changes(preview.path)
+  local lines = Buffer.render_lines(preview, instruction, self.warned_unsaved)
+  local opened, err = prompt:inspect(lines, instruction, function()
     if self.prompt == prompt and self.revision == revision then
       local ok = self:reject()
       if self.preview ~= nil then
@@ -228,6 +231,12 @@ local function respond(self, decision)
   if self.preview == nil or prompt == nil or request == nil then
     return false, "no diff permission request is open"
   end
+  local function needs_warning()
+    return decision == "allow" and not self.warned_unsaved and Apply.has_unsaved_changes(self.preview.path)
+  end
+  if needs_warning() then
+    return show_preview(self)
+  end
   local options = Gates.decision_options(request, decision)
   if #options == 1 then
     local result = Gates.select_response(options[1])
@@ -248,7 +257,7 @@ local function respond(self, decision)
         if self.disposed or self.prompt ~= prompt or self.revision ~= revision then
           return
         end
-        if option == nil then
+        if option == nil or needs_warning() then
           local restored = show_preview(self)
           if not restored then
             send_response(self, { outcome = { outcome = "cancelled" } })
@@ -376,6 +385,9 @@ end
 function Diff:show()
   if self.prompt == nil then
     return false, "no diff permission request is open"
+  end
+  if self.reviewing and self.preview and self.warned_unsaved ~= Apply.has_unsaved_changes(self.preview.path) then
+    return show_preview(self)
   end
   local shown, err = self.prompt:show()
   if shown and self.reviewing then

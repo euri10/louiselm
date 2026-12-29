@@ -468,6 +468,12 @@ Permissions                                             *louiselm-permissions*
   edits, the review says it cannot preview them. Reject once or cancel and ask
   the Agent for separate edits.
 
+  The diff compares the Agent's proposal with the file on disk. It warns about
+  unsaved changes in an open buffer or a proposal that mixes LF and CRLF line
+  endings. If you edit the buffer during review, check the warning before
+  approving again. Approval sends your decision to the Agent, which writes the
+  file.
+
   Use |:LouiselmPermissions| to inspect and revoke locally remembered
   decisions.
 

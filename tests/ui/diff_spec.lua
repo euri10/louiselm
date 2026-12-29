@@ -68,6 +68,101 @@ T["apply"]["applies a single-file unified diff"] = function()
   nvim.fn.delete(path)
 end
 
+local base = "alpha\nbeta\n"
+T["apply"]["native patches"] = MiniTest.new_set({
+  parametrize = {
+    { base, "first\n" .. base },
+    { base, "alpha\nmiddle\nbeta\n" },
+    { base, base .. "third\n" },
+    { "alpha\nbeta", "omega\nzeta\n" },
+    { base, "alpha\nbeta" },
+    { "alpha\nbeta", "alpha\n" },
+    { "alpha\nbeta", "omega\nbeta", 3 },
+    { "alpha\nbeta\nlast", "first\nalpha\nbeta\nthird\nlast" },
+    { "", "created\n" },
+    { "", "created" },
+    { "removed", "" },
+    { "alpha\r\nbeta\r\n", "alpha\r\nsecond\r\nbeta\r\n" },
+    { "alpha\r\nbeta", "alpha\r\nbeta\r\n" },
+  },
+})
+
+T["apply"]["native patches"]["round-trip the exact preview and written bytes"] = function(before, after, context)
+  local path = nvim.fn.tempname()
+  MiniTest.finally(function()
+    nvim.fn.delete(path)
+  end)
+  assert(nvim.fn.writefile(nvim.split(before, "\n", { plain = true }), path, "b") == 0)
+  local patch = nvim.text.diff(before, after, { ctxlen = context or 0 })
+  local preview = assert(Apply.preview({ path = path, diff = patch }))
+  MiniTest.expect.equality(preview.original, before)
+  MiniTest.expect.equality(preview.proposed, after)
+  assert(Apply.apply(preview))
+  MiniTest.expect.equality(Apply.read(path), after)
+end
+
+T["apply"]["checks the final newline on the old side and rechecks disk bytes before writing"] = function()
+  local path = temp_file({ "alpha", "beta" })
+  MiniTest.finally(function()
+    nvim.fn.delete(path)
+  end)
+  local patch = nvim.text.diff("alpha\nbeta", "alpha\nbeta\n", { ctxlen = 0 })
+  local invalid, _, conflict = Apply.preview({ path = path, diff = patch })
+  MiniTest.expect.equality({ invalid, conflict }, { nil, "mismatch" })
+  local preview = assert(Apply.preview({ path = path, diff = nvim.text.diff(base, base .. "third\n") }))
+  assert(nvim.fn.writefile({ "alpha", "beta" }, path, "b") == 0)
+  MiniTest.expect.equality({ Apply.apply(preview) }, { false, "file changed since diff preview" })
+  MiniTest.expect.equality(Apply.read(path), "alpha\nbeta")
+  local fused, _, reason = Apply.preview({ path = path, diff = nvim.text.diff(base, base .. "third\n") })
+  MiniTest.expect.equality({ fused, reason }, { nil, "mismatch" })
+end
+
+T["apply"]["rejects a missing newline marker before another proposed line"] = function()
+  local preview, err = Apply.preview({
+    path = nvim.fn.tempname(),
+    diff = "@@ -0,0 +1,2 @@\n+one\n\\ No newline at end of file\n+two\n",
+  })
+  MiniTest.expect.equality({ preview, err }, { nil, "diff would join lines without a newline" })
+end
+
+local function unsaved_buffer(path)
+  local buffer = nvim.fn.bufadd(path)
+  nvim.fn.bufload(buffer)
+  MiniTest.finally(function()
+    nvim.api.nvim_buf_delete(buffer, { force = true })
+  end)
+  nvim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "user typed here" })
+  return buffer
+end
+
+T["apply"]["refuses a write when a hidden buffer was edited through an alias after preview"] = function()
+  local path, alias = temp_file({ "base" }), nvim.fn.tempname()
+  MiniTest.finally(function()
+    nvim.fn.delete(alias)
+    nvim.fn.delete(path)
+  end)
+  assert(nvim.uv.fs_symlink(path, alias))
+  local preview = assert(Apply.preview({ path = path, content = "new\n" }))
+  local buffer = unsaved_buffer(alias)
+  MiniTest.expect.equality({ Apply.apply(preview) }, { false, "buffer has unsaved changes" })
+  MiniTest.expect.equality(Apply.read(path), "base\n")
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(buffer, 0, -1, false), { "user typed here" })
+  MiniTest.expect.equality(nvim.bo[buffer].modified, true)
+end
+
+T["apply"]["protects a new unsaved file under an aliased parent"] = function()
+  local dir = nvim.fn.tempname()
+  MiniTest.finally(function()
+    nvim.fn.delete(dir, "rf")
+  end)
+  assert(nvim.fn.mkdir(dir) == 1)
+  assert(nvim.uv.fs_symlink(dir, dir .. "/link"))
+  unsaved_buffer(dir .. "/new")
+  local preview = assert(Apply.preview({ path = dir .. "/link/new", content = "new\n" }))
+  MiniTest.expect.equality({ Apply.apply(preview) }, { false, "buffer has unsaved changes" })
+  MiniTest.expect.equality(nvim.uv.fs_stat(dir .. "/new"), nil)
+end
+
 T["apply"]["only a missing file can start a new-file diff from empty text"] = function()
   local parent = temp_file({ "not a directory" })
   MiniTest.finally(function()
@@ -186,6 +281,95 @@ T["buffer"]["keeps a stale standalone proposal open and reports the conflict"] =
 end
 
 T["review"] = MiniTest.new_set()
+
+local function review(path, raw, options)
+  local diff, responses = Diff.new(), {}
+  MiniTest.finally(function()
+    diff:dispose()
+    nvim.fn.delete(path)
+  end)
+  assert(diff:open({
+    operation = { kind = "file_edit", path = path },
+    toolCall = { rawInput = raw },
+    options = options or { { optionId = "yes", kind = "allow_once" }, { optionId = "no", kind = "reject_once" } },
+  }, function(result)
+    responses[#responses + 1] = result.outcome.optionId
+    return true
+  end))
+  return diff, responses
+end
+
+T["review"]["shows an append after the last line and only sends the decision"] = function()
+  local path = temp_file({ "alpha", "beta" })
+  local diff, responses = review(path, { path = path, diff = nvim.text.diff(base, base .. "third\n", { ctxlen = 0 }) })
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(diff.buffer, -4, -1, false), { " alpha", " beta", "+third" })
+  nvim.api.nvim_feedkeys("a", "mx!", false)
+  MiniTest.expect.equality(responses, { "yes" })
+  MiniTest.expect.equality(Apply.read(path), base)
+end
+
+T["review"]["warns about unsaved text alongside the actual disk proposal"] = function()
+  local path = temp_file({ "base" })
+  local buffer = unsaved_buffer(path)
+  local diff, responses = review(path, { content = "new\n" })
+  local lines = nvim.api.nvim_buf_get_lines(diff.buffer, 0, -1, false)
+  MiniTest.expect.equality(table.concat(lines, "\n"):find("unsaved changes", 1, true) ~= nil, true)
+  MiniTest.expect.equality({ lines[#lines - 1], lines[#lines] }, { "-base", "+new" })
+  assert(diff:accept())
+  MiniTest.expect.equality(responses, { "yes" })
+  MiniTest.expect.equality(Apply.read(path), "base\n")
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(buffer, 0, -1, false), { "user typed here" })
+  MiniTest.expect.equality(nvim.bo[buffer].modified, true)
+end
+
+T["review"]["warns before allowing a file edited after the review opened"] = function()
+  local path = temp_file({ "base" })
+  local diff, responses = review(path, { content = "new\n" })
+  unsaved_buffer(path)
+  nvim.api.nvim_feedkeys("a", "mx!", false)
+  MiniTest.expect.equality(responses, {})
+  local lines = nvim.api.nvim_buf_get_lines(diff.buffer, 0, -1, false)
+  MiniTest.expect.equality(table.concat(lines, "\n"):find("unsaved changes", 1, true) ~= nil, true)
+  assert(diff:reject())
+  MiniTest.expect.equality(responses, { "no" })
+  MiniTest.expect.equality(Apply.read(path), "base\n")
+end
+
+T["review"]["rechecks hidden reviews and pending approval choices"] = function()
+  for _, hidden in ipairs({ true, false }) do
+    local path = temp_file({ "base" })
+    local diff, responses = review(path, { content = "new\n" }, {
+      { optionId = "yes", kind = "allow_once" },
+      { optionId = "always", kind = "allow_always" },
+    })
+    if hidden then
+      assert(diff:hide())
+    else
+      assert(diff:accept())
+    end
+    unsaved_buffer(path)
+    if hidden then
+      assert(diff:show())
+    else
+      nvim.api.nvim_feedkeys(nvim.keycode("<CR>"), "mx!", false)
+    end
+    MiniTest.expect.equality(responses, {})
+    local lines = nvim.api.nvim_buf_get_lines(diff.buffer, 0, -1, false)
+    MiniTest.expect.equality(table.concat(lines, "\n"):find("unsaved changes", 1, true) ~= nil, true)
+    diff:close()
+  end
+end
+
+T["review"]["flags mixed line endings without rewriting an exact replacement"] = function()
+  local path = temp_file({ "alpha\r", "beta\r" })
+  local diff, responses = review(path, { old_text = "beta", new_text = "first\nsecond" })
+  MiniTest.expect.equality(diff.preview.proposed, "alpha\r\nfirst\nsecond\r\n")
+  local lines = nvim.api.nvim_buf_get_lines(diff.buffer, 0, -1, false)
+  MiniTest.expect.equality(table.concat(lines, "\n"):find("mixed line endings", 1, true) ~= nil, true)
+  assert(diff:accept())
+  MiniTest.expect.equality(responses, { "yes" })
+  MiniTest.expect.equality(Apply.read(path), "alpha\r\nbeta\r\n")
+end
 
 T["review"]["defers every opened request while its Session cannot show UI"] = function()
   local visible = false

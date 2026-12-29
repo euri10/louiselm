@@ -605,6 +605,11 @@ local SECTIONS = {
         "File rules compare resolved paths, including the existing parent folders of new files. Review one file edit at a time. If a request includes multiple edits, the review says it cannot preview them. Reject once or cancel and ask the Agent for separate edits.",
         context
       )
+      append_prose(
+        lines,
+        "The diff compares the Agent's proposal with the file on disk. It warns about unsaved changes in an open buffer or a proposal that mixes LF and CRLF line endings. If you edit the buffer during review, check the warning before approving again. Approval sends your decision to the Agent, which writes the file.",
+        context
+      )
       append_prose(lines, "Use :LouiselmPermissions to inspect and revoke locally remembered decisions.", context)
     end,
   },

@@ -28,8 +28,9 @@ end
 ---Render a validated preview without creating editor resources.
 ---@param preview louiselm.ui.DiffPreview|{path: string, diff: string} Validated file preview.
 ---@param instruction? string Optional review instructions.
+---@param unsaved? boolean Whether the disk preview excludes unsaved buffer changes.
 ---@return string[] lines Diff content and headings; no I/O is performed.
-function M.render_lines(preview, instruction)
+function M.render_lines(preview, instruction, unsaved)
   local lines = {
     "louiselm diff: " .. preview.path,
     "",
@@ -37,6 +38,13 @@ function M.render_lines(preview, instruction)
   if instruction ~= nil then
     lines[#lines + 1] = instruction
     lines[#lines + 1] = ""
+  end
+  if unsaved then
+    lines[#lines + 1] = "Warning: This buffer has unsaved changes. The diff uses the file on disk."
+  end
+  local text = preview.proposed
+  if text and text:find("\r\n", 1, true) and (text:sub(1, 1) == "\n" or text:find("[^\r]\n")) then
+    lines[#lines + 1] = "Warning: The proposed file has mixed line endings (LF and CRLF)."
   end
   lines[#lines + 1] = "--- original"
   lines[#lines + 1] = "+++ proposed"
@@ -71,7 +79,8 @@ function M.open(preview, options)
     nvim.api.nvim_set_option_value("bufhidden", "wipe", { buf = buffer })
     nvim.api.nvim_set_option_value("swapfile", false, { buf = buffer })
     nvim.api.nvim_set_option_value("modifiable", true, { buf = buffer })
-    nvim.api.nvim_buf_set_lines(buffer, 0, -1, false, M.render_lines(preview, instruction))
+    local unsaved = not read_only and Apply.has_unsaved_changes(preview.path)
+    nvim.api.nvim_buf_set_lines(buffer, 0, -1, false, M.render_lines(preview, instruction, unsaved))
     nvim.api.nvim_set_option_value("filetype", "diff", { buf = buffer })
     nvim.api.nvim_set_option_value("modifiable", false, { buf = buffer })
   end)

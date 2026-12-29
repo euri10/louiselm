@@ -1,3 +1,4 @@
+local Path = require("louiselm.permission.path")
 local M = {}
 
 ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
@@ -20,27 +21,19 @@ local nvim = vim
 ---@field proposed string Content proposed by the agent.
 ---@field diff string Unified diff between original and proposed content.
 
-local function split_lines(value)
+local function split_lines(value, keep_newline)
   local lines = {}
   local start = 1
   while start <= #value do
     local newline = value:find("\n", start, true)
     if newline == nil then
       lines[#lines + 1] = value:sub(start)
-      return lines, false
+      break
     end
-    lines[#lines + 1] = value:sub(start, newline - 1)
+    lines[#lines + 1] = value:sub(start, keep_newline and newline or newline - 1)
     start = newline + 1
   end
-  return lines, true
-end
-
-local function join_lines(lines, trailing_newline)
-  local value = table.concat(lines, "\n")
-  if trailing_newline and #lines > 0 then
-    return value .. "\n"
-  end
-  return value
+  return lines
 end
 
 ---@param path unknown
@@ -91,12 +84,11 @@ end
 ---@return string? error_message
 ---@return boolean? mismatch Whether the patch requires different original text.
 local function apply_unified_diff(original, value)
-  local old_lines, old_trailing = split_lines(original)
+  local old_lines = split_lines(original, true)
   local patch_lines = split_lines(value)
   local result = {}
   local old_cursor = 1
   local found_hunk = false
-  local proposed_trailing = old_trailing
   local index = 1
 
   while index <= #patch_lines do
@@ -107,8 +99,9 @@ local function apply_unified_diff(original, value)
       old_start = tonumber(old_start)
       old_count = tonumber(old_count) or 1
       new_count = tonumber(new_count) or 1
-      if old_start == 0 then
-        old_start = 1
+      -- An empty range names the line before the insertion, including line zero.
+      if old_count == 0 then
+        old_start = old_start + 1
       end
       if old_start < old_cursor or old_start > #old_lines + 1 then
         return nil, "diff hunk starts outside the original file", true
@@ -124,28 +117,27 @@ local function apply_unified_diff(original, value)
       while index <= #patch_lines and patch_lines[index]:sub(1, 2) ~= "@@" do
         local patch_line = patch_lines[index]
         local prefix = patch_line:sub(1, 1)
-        local text = patch_line:sub(2)
-        if prefix == " " then
-          if old_lines[old_cursor] ~= text then
-            return nil, "diff context does not match the original file", true
-          end
-          result[#result + 1] = text
-          old_cursor = old_cursor + 1
-          consumed_old = consumed_old + 1
-          produced_new = produced_new + 1
-        elseif prefix == "-" then
-          if old_lines[old_cursor] ~= text then
-            return nil, "diff deletion does not match the original file", true
-          end
-          old_cursor = old_cursor + 1
-          consumed_old = consumed_old + 1
-        elseif prefix == "+" then
-          result[#result + 1] = text
-          produced_new = produced_new + 1
-        elseif patch_line == "\\ No newline at end of file" then
-          proposed_trailing = false
-        else
+        if prefix ~= " " and prefix ~= "-" and prefix ~= "+" then
           return nil, "diff contains an unsupported line"
+        end
+        -- The marker describes only the preceding line, on the side(s) it belongs to.
+        local text = patch_line:sub(2)
+        if patch_lines[index + 1] == "\\ No newline at end of file" then
+          index = index + 1
+        else
+          text = text .. "\n"
+        end
+        if prefix ~= "+" then
+          if old_lines[old_cursor] ~= text then
+            local kind = prefix == "-" and "deletion" or "context"
+            return nil, "diff " .. kind .. " does not match the original file", true
+          end
+          old_cursor = old_cursor + 1
+          consumed_old = consumed_old + 1
+        end
+        if prefix ~= "-" then
+          result[#result + 1] = text
+          produced_new = produced_new + 1
         end
         index = index + 1
       end
@@ -166,7 +158,12 @@ local function apply_unified_diff(original, value)
     result[#result + 1] = old_lines[old_cursor]
     old_cursor = old_cursor + 1
   end
-  return join_lines(result, proposed_trailing)
+  for i = 1, #result - 1 do
+    if result[i]:sub(-1) ~= "\n" then
+      return nil, "diff would join lines without a newline", true
+    end
+  end
+  return table.concat(result)
 end
 
 ---@param value unknown Replacement payload, if the agent sent one.
@@ -287,10 +284,34 @@ function M.preview(edit)
     path = normalized.path,
     original = original,
     proposed = proposed,
-    diff = nvim.diff(original, proposed, { result_type = "unified", ctxlen = 3 }),
+    diff = nvim.text.diff(original, proposed, { result_type = "unified", ctxlen = 3 }),
   }
 end
 
+---Check loaded buffers, including hidden files and aliases, without opening the target.
+---@param path string Absolute file path.
+---@return boolean dirty True when a matching buffer has unsaved changes.
+function M.has_unsaved_changes(path)
+  local target = nvim.uv.fs_stat(path)
+  local missing = not target and Path.resolve(path)
+  for _, info in ipairs(nvim.fn.getbufinfo({ bufloaded = 1, bufmodified = 1 })) do
+    if info.name == path then
+      return true
+    end
+    if info.name ~= "" and nvim.bo[info.bufnr].buftype == "" then
+      local file = target and nvim.uv.fs_stat(info.name)
+      if target and file and file.dev == target.dev and file.ino == target.ino then
+        return true
+      end
+      if missing and Path.resolve(info.name) == missing then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+---Write a standalone proposal only if the source is unchanged and no buffer has unsaved work.
 ---@param preview unknown Preview returned by `preview`.
 ---@return boolean applied True when the proposed content was written.
 ---@return string? error_message Validation, stale-file, or filesystem error.
@@ -311,6 +332,9 @@ function M.apply(preview)
   end
   if current ~= preview.original then
     return false, "file changed since diff preview"
+  end
+  if M.has_unsaved_changes(path) then
+    return false, "buffer has unsaved changes"
   end
   local fd, open_error = nvim.uv.fs_open(path, "w", 420)
   if fd == nil then
