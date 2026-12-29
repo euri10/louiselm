@@ -74,6 +74,56 @@ fn ranks_observed_executions_without_counting_updates_or_storing_payloads() {
 }
 
 #[test]
+fn session_control_counts_literal_actions_without_exposing_arguments() {
+    let fixture = Fixture::new();
+    let mut records = events();
+    let execution = records[3].clone();
+    records.truncate(2);
+    for (id, command) in [
+        "timeout 5s ./PRIVATE/session-control wait PRIVATE_ID --PRIVATE_ID",
+        "'/PRIVATE/session-control' wait one two --result | head",
+        "session-control watch PRIVATE_ID --timeout-ms 10",
+        "session-control start - <<'EOF'\nPRIVATE_PROMPT\nEOF",
+        "session-control status PRIVATE_ID",
+        "session-control \"$action\" wait",
+        "\"$control\" watch PRIVATE_ID",
+        "git watch PRIVATE_ID",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut event = execution.clone();
+        let item = &mut event["payload"]["item"];
+        item["id"] = json!(format!("call-{id}"));
+        item["command"][2] = json!(command);
+        records.push(event);
+    }
+    let source = fixture.log("codex", "history.jsonl", &records);
+    fixture.ok(&["index", "--source", &source]);
+    let stats = fixture.ok(&[
+        "stats",
+        "commands",
+        "--sort",
+        "family:asc",
+        "--fields",
+        "family,calls,retained_output_bytes",
+    ]);
+    assert_eq!(
+        stats["rows"],
+        json!([
+            {"family":"<opaque>","calls":1,"retained_output_bytes":10},
+            {"family":"<unknown executable>","calls":2,"retained_output_bytes":20},
+            {"family":"git","calls":1,"retained_output_bytes":10},
+            {"family":"session-control start","calls":1,"retained_output_bytes":10},
+            {"family":"session-control wait","calls":2,"retained_output_bytes":20},
+            {"family":"session-control watch","calls":1,"retained_output_bytes":10}
+        ])
+    );
+    let database = fs::read(fixture.0.join("state/index.sqlite3")).unwrap();
+    assert!(!database.windows(7).any(|s| s == b"PRIVATE"));
+}
+
+#[test]
 fn unchanged_refresh_is_idempotent_and_rewrite_replaces_source_facts() {
     let fixture = Fixture::new();
     let source = fixture.log("codex", "history.jsonl", &events());

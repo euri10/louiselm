@@ -135,6 +135,21 @@ const SUBCOMMANDS: &[&str] = &[
     "issue",
     "api",
 ];
+const SESSION_CONTROL_ACTIONS: &[&str] = &[
+    "comparison",
+    "grade",
+    "start",
+    "followup",
+    "withdraw",
+    "resume",
+    "batch",
+    "resume-batch",
+    "discover",
+    "inspect",
+    "cancel",
+    "watch",
+    "wait",
+];
 
 pub(crate) fn extract(call: &mut Call, command: &str) {
     call.argument_bytes = Some(command.len() as u64);
@@ -148,13 +163,19 @@ pub(crate) fn extract(call: &mut Call, command: &str) {
         return;
     };
     let executable = executable.as_str();
-    if !EXECUTABLES.contains(&executable) {
+    let mut family = if executable == "session-control"
+        && let Some(action) =
+            prefix::subcommand(&mut rest).filter(|s| SESSION_CONTROL_ACTIONS.contains(&s.as_str()))
+    {
+        format!("{executable} {action}")
+    } else if EXECUTABLES.contains(&executable) {
+        executable.to_owned()
+    } else {
         call.family = Some("<unknown executable>".to_owned());
         call.normalization = Some("opaque".to_owned());
         return;
-    }
+    };
     call.executable = Some(executable.to_owned());
-    let mut family = executable.to_owned();
     if [
         "git",
         "cargo",
@@ -179,7 +200,8 @@ pub(crate) fn extract(call: &mut Call, command: &str) {
         }
     }
     let mut signature = family.clone();
-    if opaque {
+    // Operation IDs can look like flags. Keep only the fixed action.
+    if opaque || executable == "session-control" {
         call.family = Some(family);
         call.signature = Some(format!("{signature} <opaque arguments>"));
         call.normalization = Some("prefix_only".into());

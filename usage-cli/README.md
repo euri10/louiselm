@@ -158,6 +158,10 @@ parser change; aggregate counts from growing histories are not a paired sample.
   and RTK wrappers can compose; `wrapper` records the outermost recognized one.
   Option operands are consumed; lookup modes and unsupported options retain
   the wrapper's own family. Dynamic executable expressions remain opaque.
+- `stats commands` counts `session-control wait`, `session-control watch` and
+  the other fixed actions separately. The executable and action must be literal.
+  Signatures hide all arguments, including operation IDs that look like flags.
+  For example, `"$control" watch` stays opaque.
 - Simple signatures redact operands; complex arguments preserve only the known
   prefix. A pipeline or `cd DIR && git status` is one recorded shell operation:
   only its leading command (`cd` here) is classified. Later stages are not counted
