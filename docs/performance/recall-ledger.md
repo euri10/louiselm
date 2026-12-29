@@ -134,6 +134,14 @@ missed the subset threshold. Keep both rejected comparisons for .16.
 | 1 | Defer both FTS indexes to one rebuild each | 7,468.91 | 7,128.03–9,225.82 | +36.6% | Reject |
 | 2 | Raise trigram automerge from 4 to 8 | 5,934.15 | 5,372.82–6,383.41 | +8.5% | Reject |
 
+**Word indexing took the most time at full scale.** With the current
+substring cutoff, [the .16 profile](recall-qtzlp.16/README.md) measured
+848 s for words, 599 s for the rest of event insertion and 319 s for
+trigrams. Trigrams led in all six small profiles. The order changed as
+SQLite spent more time flushing word data before the next row. Test
+bounded multi-row inserts on initial import next. Keep both tokenizers
+and every physical citation.
+
 ## Storage and append
 
 For .10, compare `d49793a0` with schema blob `84afb123`. Require more
