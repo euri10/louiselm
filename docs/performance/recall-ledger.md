@@ -3,8 +3,9 @@
 Start with the six-event fixture below. For an index change, compare
 [publication](#publication), [storage](#storage-and-append), the
 [substring cutoff](#substring-cutoff) and [keyword engines](#keyword-engines).
-For search, check [ranking](#choosing-the-defaults) and
-[time to the first result](#first-page-and-picker).
+For search, check [ranking](#choosing-the-defaults),
+[time to the first result](#first-page-and-picker) and
+[broad keywords with usage attached](#broad-keywords-with-usage-attached).
 
 Use release builds on Linux. Watch full indexing under 5 minutes, search
 under 300 ms and a new line searchable in under 2 seconds. CI checks the
@@ -228,6 +229,118 @@ Use two processes with one warmup and three samples each. Pass 1 of 3
 beat both 300 ms and the 650.82 ms baseline range. Hybrid time is an
 upper bound if already visible at preview. Repeating the keyword leg
 may delay final order. No model stays resident.
+
+### Broad keywords with usage attached
+
+**Keep indexed alias lookup and one winner per Session.** Broad first-page
+p95 fell from 2,708 to 442 ms across 60 paired runs. The 300 ms goal
+remains open. All ranked results matched.
+
+For .15, start at `346c766c` with clean inputs. Commit `cf471760` adds
+tests only. Use one private, read-only copy of each database. Recall
+generation 1 had 1,623,102 events, 10,712 sources, 30 gaps and 81,287
+mirrors. Usage was attached at generation 17,543. No model was loaded.
+The old 375.54 ms observation came from a different setup.
+
+Build from usage-cli with `cargo build --release --locked --bin louiselm-recall`.
+Use Rust 1.101.0, SQLite 3.46.1 and three build jobs. On an AMD Ryzen
+AI 7 PRO 350, pin the measurement processes to CPU 4. Replay the five
+built-in inputs in order. Compile a scratch probe with `rustc -O` and
+the release dependencies. Use the same timer as `measure::latency`
+on an open connection. Time metadata
+and the first keyword page, then hash the page outside the timer.
+Check the hashes against the release CLI with `--include-self`.
+
+The [pilot](recall-qtzlp.15/samples.csv) ran with an emulator. After two
+warmups, 12 rounds gave input 3 a median of 3,002.25 ms and a median
+absolute deviation of 116.52 ms. For each of at most three passes, require
+both its median and nearest-rank p95 to fall by more than 5% and twice
+that relative deviation (7.77%). Require unchanged results and no rise
+in peak RSS for the retained build.
+
+The [stage measurements](recall-qtzlp.15/stages.csv) time independent
+prefixes of the query on input 3. Read every row of each stage, or 21
+for the page query including its lookahead. Round 0 warms the cache.
+The busy baseline took 126 ms through keyword scoring and 2,688 ms
+through filtering (medians of three runs). The plan scanned 1,848
+usage aliases for each event. Giving the extracted key
+[text affinity](https://www.sqlite.org/datatype3.html#affinity_of_expressions)
+let SQLite build an automatic covering index. The filtered median
+fell to 244 ms. In four alternating rounds under load, the broad page
+median fell from 2,632 to 465 ms.
+
+The first quiet comparison of `query.rs` blob `fb934e37` gave 2,706
+versus 485 ms p95 over ten rounds. Peak RSS was 43,848 versus 44,176
+KiB. This ruled out shipping the alias change alone. The next cost was
+carrying all 42,608 events through winner selection for just 2,065 Sessions.
+
+Pass 2 groups by Session and orders the winners by `min(position)`.
+SQLite takes the [other columns from the minimum row](https://www.sqlite.org/lang_select.html#bareagg)
+when there is one plain minimum. Positions are unique even when scores
+tie. Each winning event keeps its original ranks and citation.
+
+Use the [quiet blocks](recall-qtzlp.15/conditions.csv) `quiet1` and
+`quiet2` below. Alternate builds for each input and reverse their order
+each round and block. Each block has two warmups and ten measured
+rounds. The broad p95 uses 20 samples. The mixed p95 uses 100.
+Monitor process names every 200 ms. Require zero emulators and competing
+jobs, one-minute load at most 4 on 16 logical CPUs, active CPU below 25%
+and under 1 ms of suspension. The pilot, rough, pair, triples and
+[separate CLI memory runs](recall-qtzlp.15/rss.csv) are diagnostic only.
+They counted I/O wait as busy. The final comparisons record it separately.
+
+| Pass | Build | Broad median (min–max), ms | Broad p95, ms | Mixed p95, ms | Peak KiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Base | `cf471760` | 2,475 (2,415–2,597) | 2,581 | 2,505 | 43,896 |
+| 1 | `3075da61` aliases | 452 (443–525) | 487 | 456 | 44,248 |
+| 2 | `543bee43` grouped | 402 (384–456) | 409 | 404 | 43,484 |
+
+Keep the two changes together. Grouping cut broad p95 by a further
+16% and won all 20 pairs. The combined gain was 84% with a lower peak.
+
+**Reject pass 3.** Source paths took 4,777,982 bytes for 44,784 keyword
+candidates. The trial kept the source check before ranking, carried row
+IDs through the sort and fetched citation fields for winners. Compare `543bee43` with
+the trial (`query.rs` blob `43464b36`, `ranking.sql` blob `490f0527`)
+in `final1` and `final2` under the same protocol.
+
+| Build | Broad median (min–max), ms | Broad p95, ms | Mixed p95, ms | Peak KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Base | 2,523 (2,405–2,978) | 2,795 | 2,663 | 43,872 |
+| Grouped | 387 (372–723) | 668 | 407 | 43,448 |
+| Deferred citations | 363 (347–684) | 451 | 383 | 41,852 |
+
+Two slow grouped pages moved p95 sharply. The trial won 17 of 20
+pairs, but its median gain of 6.05% missed the 7.77% threshold. Remove
+the extra joins. The rebuilt release binary matched `543bee43` byte for
+byte. This used all three passes.
+
+**Confirmation.** Exclude `confirm1` and `confirm2` because other builds
+overlapped. In `confirm3` and `confirm4`, broad p95 fell from 2,597 to
+414 ms and mixed p95 from 2,504 to 385 ms. Pool these two blocks with
+`quiet1`, `quiet2`, `final1` and `final2` to include the slow pages.
+The retained build won all 60 broad pairs. Even its fastest page took
+372 ms. The 300 mixed pages per build gave p95 of 2,571 and 404 ms.
+
+| Build | Broad median (min–max), ms | Broad p95, ms | Peak KiB |
+| --- | ---: | ---: | ---: |
+| `cf471760` | 2,465 (2,402–2,978) | 2,708 | 43,896 |
+| `543bee43` | 389 (372–723) | 442 | 43,484 |
+
+Compare [all ranked rows](recall-qtzlp.15/results.csv) from
+`query::selection` without a page limit. Inputs 1–5 are the built-ins.
+Inputs 6–18 are the private keyword controls. Inputs 19 and 20 restrict
+input 3 to children and roots respectively. Input 21 merges all five
+built-ins. Hash the column names and each typed value in row order,
+including exact score bits, both leg ranks and family counts. The page
+hashes include snippets and cursors. Pages 6 and 7 continue input 3.
+Cursor hashes depend on the private paths. All 40,076 rows and seven
+pages matched across builds. The [checks](recall-qtzlp.15/checks.csv)
+also compare `eval --queries PRIVATE_FILE --k 10`. Every build scored
+5/13 and MRR 0.213675 on corpus
+`a62e3b04a6dfc68b5c4bb3f085cb431b0dfad5c5edf6e06dc3bfd8cd49073601`.
+The fixture smoke run, focused checks and all four Cargo gates above
+passed on the baseline, each trial and the restored build (113 tests).
 
 ### Paired turns and backfill
 
