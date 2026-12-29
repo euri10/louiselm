@@ -206,12 +206,15 @@ Sessions                                                   *louiselm-sessions*
   The computer stores the full queued instruction and its selected context
   privately. A paired phone with Read content access to the Session can see
   the queue order, status and submitted text while the phone is unlocked. No
-  Act period is needed. Long entries appear shortened. After restart,
-  recovered entries stay paused. An interrupted active instruction with a
-  recorded Disposal can be dropped or resent once after explicit review in
-  |:LouiselmQueue|. The decision is recorded and no restart repeats a resend.
-  A new authorized phone Send can proceed while the decision is pending.
-  Missing owner or outcome evidence keeps other work unavailable. Headless
+  Act period is needed. Long entries appear shortened. After an Agent crash,
+  editor exit or reboot, Resume can show Send blocked · Outcome unknown.
+  Resuming in the same editor keeps your draft. Check what the Agent did, then
+  select the interrupted instruction in |:LouiselmQueue|. Settled, drop it
+  lets you continue without repeating it. Resend once may repeat work the
+  Agent already did. LouiseLM records your choice and never resends
+  automatically. Later instructions stay paused until Continue queue. A new
+  authorized phone Send can proceed while the decision is pending. Missing
+  owner or outcome evidence keeps other work unavailable. Headless
   session:prompt stays immediate and refuses a busy Session. Use
   session:enqueue to request queued admission explicitly.
 

@@ -311,6 +311,17 @@ T["queue reconciliation settles old disposed turns but keeps missing outcomes un
   MiniTest.expect.equality(reconcile(nil), { unresolved = false })
   MiniTest.expect.equality(reconcile("completed"), { unresolved = false, outcome = "completed" })
   MiniTest.expect.equality(reconcile("disposed"), { unresolved = false, outcome = "disposed" })
+  outcome("reported", { outcome = "failed", peer_response = true })
+  MiniTest.expect.equality(reconcile("reported"), { unresolved = false, outcome = "failed" })
+  outcome("lost", { outcome = "failed", peer_response = false })
+  MiniTest.expect.equality(reconcile("lost"), { unresolved = false })
+  query(
+    writer,
+    [[UPDATE turn_events SET sequence=2 WHERE turn_id='lost';
+    INSERT INTO turn_events VALUES('lost',1,'dispatch','now','{}');]]
+  )
+  MiniTest.expect.equality(reconcile("lost"), { unresolved = false, outcome = "interrupted" })
+  MiniTest.expect.equality(reconcile("lost", { not_sent = true }), { unresolved = true })
   -- A failed transport write once recorded not_sent before settling as uncertain.
   -- The editor may have exited between those two records.
   outcome("attempt", { outcome = "not_sent", peer_response = false })
@@ -329,6 +340,7 @@ T["queue reconciliation settles old disposed turns but keeps missing outcomes un
   MiniTest.expect.equality(reconcile("attempt", { not_sent = true }), { unresolved = true })
   outcome("open", nil)
   MiniTest.expect.equality(reconcile(nil), { unresolved = true })
+  MiniTest.expect.equality(reconcile("lost"), { unresolved = true })
 end
 
 T["reboot review needs the exact dispatch and cannot settle another open turn"] = function()

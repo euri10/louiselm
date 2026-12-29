@@ -1518,6 +1518,7 @@ local function handle_event(self, view, event, completed_state, cancelled)
   local after_queue_change = event.type == "queue_changed" and view.session:inspect()
   if
     event.type == "state_changed"
+    or (after_queue_change and after_queue_change.status == "ready" and after_queue_change.source == "loaded")
     or (after_queue_change and after_queue_change.session_failure and after_queue_change.session_failure.resets_at)
     or event.type == "answer_seen"
     or event.type == "classifier_changed"

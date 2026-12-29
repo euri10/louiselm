@@ -230,6 +230,9 @@ local function turn_label(state)
   if state.recording_error ~= nil then
     return "Recording failed — retry to recover"
   end
+  if state.status == "ready" and state.source == "loaded" and state.queue_blocker == "uncertain" then
+    return "Send blocked · Outcome unknown · :LouiselmQueue"
+  end
   if state.status == "ready" and state.unread_turn_id then
     return "Unread answer"
   end

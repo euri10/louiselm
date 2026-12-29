@@ -978,7 +978,7 @@ end
 
 ---Read payload-free terminal evidence before a saved queue can be continued.
 ---A prior decision settles only its queue obligation. An interrupted dispatch
----still has no observed outcome in the turn history.
+---still has no confirmed Agent reply in the turn history.
 ---@param self louiselm.session.RecordingStore
 ---@param agent string
 ---@param acp_session_id string
@@ -1004,6 +1004,11 @@ WITH subject AS (
 SELECT count(*)>0 AS unresolved,
        count(*)=1 AND min(id) IS %s AND min(dispatched) AS interrupted,
        EXISTS(SELECT 1 FROM subject WHERE id=%s) AS recorded,
+       EXISTS(SELECT 1 FROM subject s JOIN turn_events e ON e.turn_id=s.id
+              WHERE s.id=%s AND e.kind='outcome' AND json_extract(e.data,'$.outcome')='failed'
+              AND json_type(e.data,'$.peer_response')='false'
+              AND (SELECT count(*)=1 AND max(d.sequence)<e.sequence FROM turn_events d
+                   WHERE d.turn_id=s.id AND d.kind='dispatch')) AS lost_reply,
        (SELECT json_extract(e.data,'$.outcome') FROM subject s JOIN turn_events e ON e.turn_id=s.id
         WHERE s.id=%s AND e.kind='outcome' AND (
           (json_extract(e.data,'$.peer_response')=1 AND json_extract(e.data,'$.outcome')<>'not_sent')
@@ -1019,6 +1024,7 @@ FROM pending;
     sql_text(agent),
     sql_text(acp_session_id),
     sql_text(json(options.reviewed_turns or {})),
+    sql_text(turn_id),
     sql_text(turn_id),
     sql_text(turn_id),
     sql_text(turn_id)
@@ -1049,6 +1055,7 @@ FROM pending;
         #rows ~= 1
         or (row.unresolved ~= 0 and row.unresolved ~= 1)
         or (row.interrupted ~= 0 and row.interrupted ~= 1)
+        or (row.lost_reply ~= 0 and row.lost_reply ~= 1)
         or (row.recorded ~= 0 and row.recorded ~= 1)
         or (row.outcome ~= nil and (type(row.outcome) ~= "string" or row.outcome == "interrupted"))
       then
@@ -1061,7 +1068,11 @@ FROM pending;
         callback(true)
         return
       end
-      if options.rebooted and row.interrupted == 1 and row.outcome == nil then
+      -- A local failure after dispatch permits review, never automatic retry.
+      if
+        (row.lost_reply == 1 and row.unresolved == 0)
+        or (options.rebooted and row.interrupted == 1 and row.outcome == nil)
+      then
         callback(false, "interrupted")
         return
       end

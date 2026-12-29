@@ -968,8 +968,16 @@ T["an unacknowledged queue write stays uncertain and cannot be replayed"] = func
   MiniTest.expect.equality(started, false)
 end
 
+local function resume(api, original)
+  local resumed = assert(api:load_session("mock", original:inspect().acp_session_id, { cwd = nvim.fn.getcwd() }))
+  wait_for(function()
+    return resumed:inspect().status == "ready"
+  end)
+  return resumed
+end
+
 T["transport loss preserves uncertain dispatched work and pauses later entries"] = function()
-  local _, session = fixture(nil, nil, "crash")
+  local api, session = fixture(nil, nil, "crash")
   local first, second
   assert(session:enqueue("may have arrived", function(id, err)
     first = assert(id, err)
@@ -990,6 +998,68 @@ T["transport loss preserves uncertain dispatched work and pauses later entries"]
   MiniTest.expect.equality(queue.entries[1].id, second)
   MiniTest.expect.equality(queue.paused, true)
   MiniTest.expect.equality(session:inspect().queue_blocker, "uncertain")
+  needs_owner_identity()
+  local restored = resume(api, session)
+  local review = restored:queue_inspect()
+  MiniTest.expect.equality(review.recovery_review, true)
+  assert(change(function(callback)
+    return restored:queue_resolve_active(first, review.revision, "drop", callback)
+  end))
+  MiniTest.expect.equality(restored:queue_inspect().entries[1].id, second)
+  MiniTest.expect.equality(restored:queue_inspect().paused, true)
+  MiniTest.expect.equality(restored:inspect().current_turn, 0)
+end
+
+for _, choice in ipairs({ "drop", "resend" }) do
+  T["Resume after Agent crash blocks Send until explicit " .. choice] = function()
+    needs_owner_identity()
+    local api, session = fixture(nil, nil, "crash")
+    local entry = assert(admit(session, "example"))
+    local function after_crash(original)
+      wait_for(function()
+        local queue = original:queue_inspect()
+        return original:inspect().status == "error" and queue.uncertain and not queue.pending
+      end)
+      return resume(api, original)
+    end
+    local restored = after_crash(session)
+    local chat = assert(Chat.new(api, { markdown_highlighting = false, start_insert_on_switch = false }))
+    MiniTest.finally(function()
+      chat:dispose()
+    end)
+    assert(chat:attach(restored))
+    local view = chat.views[restored:inspect().id]
+    local function header()
+      return nvim.api.nvim_buf_get_lines(view.renderer.buffer, 1, 2, false)[1]
+    end
+    assert(header():find("Send blocked · Outcome unknown · :LouiselmQueue", 1, true), header())
+    local review = restored:queue_inspect()
+    local sent, reason = chat:submit("draft")
+    MiniTest.expect.equality(
+      { sent, reason },
+      { nil, "Review the interrupted instruction in :LouiselmQueue before sending." }
+    )
+    MiniTest.expect.equality(view.renderer:prompt_text(), "draft")
+    MiniTest.expect.equality(restored:inspect().current_turn, 0)
+    assert(change(function(callback)
+      return restored:queue_resolve_active(entry, review.revision, choice, callback)
+    end))
+    if choice == "drop" then
+      wait_for(function()
+        return header():find("Your turn", 1, true) ~= nil
+      end)
+      MiniTest.expect.equality(restored:inspect().current_turn, 0)
+      MiniTest.expect.equality(view.renderer:prompt_text(), "draft")
+      assert(chat:submit())
+    end
+    -- This mock crashes on every prompt. Neither the new draft nor an
+    -- explicit resend may trigger another retry on the next Resume.
+    local reopened = after_crash(restored)
+    MiniTest.expect.equality(restored:inspect().current_turn, 1)
+    MiniTest.expect.equality(reopened:inspect().current_turn, 0)
+    MiniTest.expect.equality(reopened:queue_inspect().recovery_review, true)
+    MiniTest.expect.equality(reopened:queue_inspect().active.display_text, choice == "drop" and "draft" or "example")
+  end
 end
 
 T["a failed transport write remains uncertain when admission reports uncertainty"] = function()
@@ -1976,14 +2046,6 @@ T["Send keeps the draft while the old editor is open and sends it once after exi
   end)
   MiniTest.expect.equality(view.renderer:prompt_text(), "")
   MiniTest.expect.equality(restored:queue_inspect().entries, {})
-end
-
-local function resume(api, original)
-  local resumed = assert(api:load_session("mock", original:inspect().acp_session_id, { cwd = nvim.fn.getcwd() }))
-  wait_for(function()
-    return resumed:inspect().status == "ready"
-  end)
-  return resumed
 end
 
 local function drained_owner()

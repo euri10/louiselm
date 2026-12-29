@@ -389,17 +389,19 @@ Send and Continue.
 If recording fails before dispatch, fix the reported problem
 and choose **Continue queue** in `:LouiselmQueue`. The held instruction goes
 first with its original context. **Replace** creates a new text-only instruction.
-Saved instructions return paused
-only when the same Agent Session can be recovered and its earlier outcome and
-owner can be reconciled; uncertain work never runs automatically. If an active
-instruction was interrupted by editor exit or a reboot, open `:LouiselmQueue`
-and select the interrupted instruction. Choose **Settled, drop it** to keep
-the conversation and send a fresh follow-up. **Resend once** repeats the
-original instruction, including any work the Agent may already have done.
-LouiseLM records your choice and never repeats the resend on restart.
-A new authorized phone Send can proceed while
-this decision is pending. The computer
-stores the full queued instruction and its selected context privately. Under
+
+After an Agent crash, editor exit or reboot, Resume can show **Send blocked ·
+Outcome unknown**. Resuming in the same editor keeps your draft.
+Check what the Agent did, then open `:LouiselmQueue` and select the interrupted
+instruction. **Settled, drop it** lets you continue without repeating it.
+**Resend once** repeats the instruction and may repeat work the Agent
+already did. LouiseLM records your choice. Later instructions stay paused
+until **Continue queue**. Uncertain work never runs automatically. If
+LouiseLM cannot verify the previous owner or the dispatch, the queue stays
+blocked.
+
+A new authorized phone Send can proceed while this decision is pending.
+The computer stores queued instructions and selected context privately. Under
 read authority, a paired phone with Read content access to the Session can
 see the queue order, status and submitted text. Long entries appear shortened.
 An unsent desktop draft stays in the composer. Headless `session:prompt` remains
