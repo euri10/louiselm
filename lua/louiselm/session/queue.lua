@@ -697,7 +697,7 @@ end
 
 -- Persist before publishing admission, edits, or dispatch. A lost write reply
 -- is unknown: do not retry it or dispatch any later entry.
-local function commit(self, state, callback, reports, decision)
+local function commit(self, state, callback, reports, options)
   self.busy = true
   local session = self.session:inspect()
   local snapshot = {
@@ -708,9 +708,9 @@ local function commit(self, state, callback, reports, decision)
     agent_running = self.session.agent_running == true,
     state = state,
     phone_reports = reports,
-    operator_decision = decision,
+    operator_decision = options and options.operator_decision,
   }
-  self.store:save(self.id, self.state.revision, snapshot, function(err)
+  self.store:save(self.id, self.state.revision, snapshot, function(err, failure)
     self.busy = false
     if self.stopped then
       if self.detached then
@@ -727,7 +727,10 @@ local function commit(self, state, callback, reports, decision)
       end
       return
     end
-    if err ~= nil then
+    if err ~= nil and failure == "not_started" and options and options.enqueue then
+      -- Refuse the new submission. Earlier work still needs its own callbacks.
+      err = err .. " Restore it and send again."
+    elseif err ~= nil then
       mark_uncertain(self, state, err)
       local pending = self.operations
       self.operations = {}
@@ -982,7 +985,7 @@ function Queue:enqueue(prompt, metadata, display_text, contexts, callback, phone
     state.entries[#state.entries + 1] = entry
     commit(self, state, function(error_message)
       callback(error_message == nil and id or nil, error_message)
-    end, { phone_report(entry, "queued") })
+    end, { phone_report(entry, "queued") }, { enqueue = true })
   end, function(error_message)
     callback(nil, error_message)
   end)
@@ -1323,7 +1326,7 @@ local function change(self, revision, callback, apply, phone, recovery)
     state.revision = state.revision + 1
     commit(self, state, function(error_message)
       callback(error_message == nil, error_message)
-    end, { report }, decision)
+    end, { report }, { operator_decision = decision })
   end, function(error_message)
     callback(false, error_message)
   end)

@@ -821,6 +821,128 @@ T["successive Sends during durable admission keep their order and leave a fresh 
   MiniTest.expect.equality(chat.views[session:inspect().id].renderer:prompt_text(), "")
 end
 
+local MISSING_SQLITE = "sqlite3 is unavailable on PATH. Restore it and send again."
+
+local function without_sqlite(check)
+  local path = nvim.env.PATH
+  MiniTest.finally(function()
+    nvim.env.PATH = path
+  end)
+  nvim.env.PATH = nvim.fn.tempname()
+  MiniTest.expect.equality(nvim.fn.executable("sqlite3"), 0)
+  check()
+  nvim.env.PATH = path
+end
+
+T["missing sqlite3 names the program and keeps the draft for an explicit Send"] = function()
+  local api, session = fixture(nil, nil, "echo")
+  local chat = assert(Chat.new(api, { markdown_highlighting = false, start_insert_on_switch = false }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  local errors, sent, replies = {}, {}, {}
+  chat.notify_error = function(message)
+    errors[#errors + 1] = message
+  end
+  session:on(function(event)
+    if event.type == "prompt_dispatched" then
+      sent[#sent + 1] = event.data.prompt
+    elseif event.type == "chunk" then
+      replies[#replies + 1] = event.data.content.text
+    end
+  end)
+  assert(chat:attach(session))
+  assert(chat:queue_context({ label = "snippet", text = "sample context" }))
+  local view = chat.views[session:inspect().id]
+  without_sqlite(function()
+    for attempt = 1, 2 do
+      assert(chat:submit(attempt == 1 and "check this" or nil))
+      wait_for(function()
+        return #errors == attempt
+      end)
+      MiniTest.expect.equality(errors[attempt], MISSING_SQLITE)
+      MiniTest.expect.equality(view.renderer:prompt_text(), "[context: snippet] check this")
+      local queue = session:queue_inspect()
+      MiniTest.expect.equality({ queue.revision, queue.uncertain, queue.entries }, { 0, false, {} })
+      MiniTest.expect.equality(queue.uncertain_proposal, nil)
+    end
+  end)
+  MiniTest.expect.equality(sent, {})
+  assert(chat:submit())
+  wait_for(function()
+    local queue = session:queue_inspect()
+    return #sent > 0 and not queue.pending and queue.active == nil
+  end)
+  MiniTest.expect.equality(
+    sent,
+    { { { type = "text", text = "sample context" }, { type = "text", text = "check this" } } }
+  )
+  MiniTest.expect.equality(replies, { "sample context" })
+  MiniTest.expect.equality(view.renderer:prompt_text(), "")
+end
+
+T["missing sqlite3 on a later Send preserves active and waiting work"] = function()
+  local _, session = fixture(nil, nil, "hold")
+  assert(admit(session, "active"))
+  wait_for(function()
+    return session:queue_inspect().active_status == "dispatched"
+  end)
+  assert(admit(session, "waiting"))
+  local before = session:queue_inspect()
+  without_sqlite(function()
+    local id, err = admit(session, "new")
+    MiniTest.expect.equality({ id, err }, { nil, MISSING_SQLITE })
+    MiniTest.expect.equality(session:queue_inspect(), before)
+  end)
+end
+
+local function interrupted_save(after_repair)
+  local directory = nvim.fn.tempname()
+  local _, session = fixture(directory, nil, "echo")
+  if after_repair then
+    without_sqlite(function()
+      local id, err = admit(session, "keep this")
+      MiniTest.expect.equality({ id, err }, { nil, MISSING_SQLITE })
+    end)
+  end
+  -- Commit the real write, then lose the acknowledgement. A signal can
+  -- accompany exit code zero in vim.system's result.
+  local path = nvim.env.PATH
+  MiniTest.finally(function()
+    nvim.env.PATH = path
+  end)
+  nvim.fn.mkdir(directory, "p", 448)
+  local wrapper = directory .. "/sqlite3"
+  assert(nvim.fn.writefile({
+    "#!/bin/sh",
+    nvim.fn.shellescape(nvim.fn.exepath("sqlite3")) .. ' "$@" || exit 1',
+    "kill -TERM $$",
+  }, wrapper) == 0)
+  assert(nvim.uv.fs_chmod(wrapper, 448))
+  nvim.env.PATH = directory
+  local id, err = admit(session, "keep this")
+  nvim.env.PATH = path
+  MiniTest.expect.equality({ id, err }, { nil, "queue storage outcome is uncertain; review before retrying" })
+  local saved = nvim
+    .system({ "sqlite3", "-readonly", session.owner.queue_store.path, "SELECT revision FROM queues;" }, { text = true })
+    :wait()
+  MiniTest.expect.equality({ saved.code, saved.stdout }, { 0, "1\n" })
+  local queue = session:queue_inspect()
+  MiniTest.expect.equality(queue.uncertain, true)
+  MiniTest.expect.equality(queue.uncertain_proposal.entries[1].display_text, "keep this")
+  MiniTest.expect.equality(session:queue_continue(queue.revision, function() end), false)
+  MiniTest.expect.equality(session:enqueue("again", function() end), false)
+  MiniTest.expect.equality(session:inspect().current_turn, 0)
+end
+
+T["a signalled sqlite3 write cannot authorize dispatch"] = function()
+  interrupted_save(false)
+end
+
+T["a lost write reply after restoring sqlite3 still blocks replay"] = function()
+  interrupted_save(true)
+end
+
 T["an unacknowledged queue write stays uncertain and cannot be replayed"] = function()
   local api, session = fixture()
   session.owner.queue_store.save = function(_, _, _, _, callback)

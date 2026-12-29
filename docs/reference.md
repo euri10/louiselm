@@ -268,6 +268,11 @@ open. The outcome of the interrupted turn is uncertain. Check the work before
 sending again. Use `:LouiselmResume` to reload a saved conversation yourself.
 A reply clears the offer. Ordinary prompts have no silence timeout.
 
+If `sqlite3` is missing before Send can save the instruction, Chat keeps
+the draft and context. Restore `sqlite3` on `PATH`, then press Enter in
+Insert mode to send the draft again. An unconfirmed write still blocks
+Send and Continue.
+
 If recording fails before dispatch, fix the reported problem
 and choose **Continue queue** in `:LouiselmQueue`. The held instruction goes
 first with its original context. **Replace** creates a new text-only instruction.

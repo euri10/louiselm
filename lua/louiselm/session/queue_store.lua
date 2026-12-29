@@ -8,7 +8,7 @@ local M = {}
 ---@field lstat_sidecar fun(path: string, callback: fun(err: string?, stat: table?)) Asynchronous non-following sidecar lookup.
 ---@field owner? { pid: integer, boot?: string, namespace?: string }
 ---@field identity_waiters? fun(owner: { pid: integer, boot?: string, namespace?: string })[]
----@field save fun(self: louiselm.session.QueueStore, id: string, expected: integer, snapshot: table, callback: fun(error_message?: string))
+---@field save fun(self: louiselm.session.QueueStore, id: string, expected: integer, snapshot: table, callback: fun(error_message?: string, failure?: "not_started"))
 ---@field load fun(self: louiselm.session.QueueStore, agent: string, acp_id: string, cwd: string, callback: fun(records: table[]?, error_message?: string))
 ---@field owner_dead fun(self: louiselm.session.QueueStore, owner: table?, callback: fun(dead: boolean, live?: boolean), queue_id?: string, claimant?: table)
 ---@field previous_boot fun(self: louiselm.session.QueueStore, boot: unknown): boolean
@@ -179,9 +179,13 @@ end
 ---@param id string Immutable queue identity.
 ---@param expected integer Previous revision; zero creates a new record.
 ---@param snapshot table Owned immutable snapshot.
----@param callback fun(error_message?: string) Main-loop acknowledgement, once.
+---@param callback fun(error_message?: string, failure?: "not_started") Main-loop acknowledgement, once. Only a preflight refusal proves no write was attempted.
 function Store:save(id, expected, snapshot, callback)
   process_identity(self, function(owner)
+    if nvim.fn.executable("sqlite3") ~= 1 then
+      callback("sqlite3 is unavailable on PATH.", "not_started")
+      return
+    end
     snapshot = nvim.deepcopy(snapshot)
     snapshot.owner = owner
     local reports = snapshot.phone_reports or {}
@@ -290,7 +294,7 @@ function Store:save(id, expected, snapshot, callback)
         { cwd = self.directory, env = {}, text = true, stdin = table.concat(sql, "\n"), timeout = 5000 },
         function(result)
           nvim.schedule(function()
-            if result.code == 0 then
+            if result.code == 0 and result.signal == 0 then
               callback()
             else
               callback("queue storage outcome is uncertain; review before retrying")
