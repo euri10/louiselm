@@ -489,6 +489,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "Erase an attachment label from the target prompt to leave it out of the Handoff. If two labels match and you erase one, choose which attachment to remove, then submit the review again.",
+        context
+      )
+      append_prose(
+        lines,
         "Press <C-s> to submit. The review stays locked during admission and closes on dispatch. If the prompt was never sent, edit the same review and press <C-s> to retry. LouiseLM never retries automatically. If delivery is uncertain, the review remains available to copy but cannot be submitted again. Check the target Session before sending another prompt.",
         context
       )

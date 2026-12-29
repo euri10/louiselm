@@ -713,6 +713,9 @@ end
 ---@return string? text
 ---@return string? error_message
 local function reconcile_draft(self, view)
+  if not nvim.api.nvim_buf_is_loaded(view.renderer.buffer) then
+    return nil, "context target Chat buffer is no longer loaded"
+  end
   local visible = view.renderer:prompt_text()
   local text, err = view.draft:reconcile(visible)
   if text ~= nil then
@@ -768,9 +771,6 @@ local function queue_context(self, view, item)
   end
   if self.disposed or self.views[view.session:inspect().id] ~= view then
     return false, "context target Session is no longer available"
-  end
-  if not nvim.api.nvim_buf_is_loaded(view.renderer.buffer) then
-    return false, "context target Chat buffer is no longer loaded"
   end
   local text, err = reconcile_draft(self, view)
   if text == nil then
@@ -1947,6 +1947,10 @@ function M.new(api, options)
       end
       if target_view.session ~= handoff.target_session then
         return nil, "Handoff target Session changed"
+      end
+      local visible, conflict = reconcile_draft(chat, target_view)
+      if visible == nil then
+        return nil, conflict
       end
       local context_error = read_context_skills(target_view.draft)
       if context_error ~= nil then

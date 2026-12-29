@@ -296,6 +296,10 @@ Sessions                                                   *louiselm-sessions*
   such line. A missing, blank, duplicate or unfilled task leaves the review
   open. Tasks in Context or Source do not count.
 
+  Erase an attachment label from the target prompt to leave it out of the
+  Handoff. If two labels match and you erase one, choose which attachment to
+  remove, then submit the review again.
+
   Press <C-s> to submit. The review stays locked during admission and closes
   on dispatch. If the prompt was never sent, edit the same review and press
   <C-s> to retry. LouiseLM never retries automatically. If delivery is

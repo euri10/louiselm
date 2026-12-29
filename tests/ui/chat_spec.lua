@@ -1107,6 +1107,60 @@ T["chat"]["retains Handoff contexts on failure and consumes them once after acce
   MiniTest.expect.equality(target.prompts[2], "follow-up")
 end
 
+local function handoff_with_attachments(first_label)
+  local source = fake_session("source", "codex")
+  local target = fake_session("target", "codex")
+  local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(source))
+  assert(chat:attach(target))
+  assert(chat:queue_context({ label = first_label, text = "erased" }))
+  assert(chat:queue_context({ label = "note", text = "kept" }))
+  local review = assert(chat:open_handoff(target, "source"))
+  fill_takeover_task(review, "continue")
+  return chat, target, review, chat:buffer("target")
+end
+
+T["chat"]["Handoff checks the target labels again when retrying a refused prompt"] = function()
+  local chat, target, review, buffer = handoff_with_attachments("gone")
+  target.prompt_error = "Agent is unavailable"
+  MiniTest.expect.equality({ chat:submit_handoff(review) }, { false, "Agent is unavailable" })
+  target.prompt_error = nil
+  nvim.api.nvim_buf_set_lines(buffer, -2, -1, false, { "> [context: note] " })
+  local text = table.concat(nvim.api.nvim_buf_get_lines(review, 0, -1, false), "\n")
+  assert(chat:submit_handoff(review))
+  MiniTest.expect.equality(target.prompts, { { { type = "text", text = "kept" }, { type = "text", text = text } } })
+end
+
+T["chat"]["Handoff waits for a removal choice and a fresh submit for identical labels"] = function()
+  local chat, target, review, buffer = handoff_with_attachments("note")
+  target.state.embedded_context = true
+  nvim.api.nvim_buf_set_lines(buffer, -2, -1, false, { "> [context: note] " })
+  nvim.api.nvim_feedkeys("1\r", "nt", false)
+  MiniTest.expect.equality(
+    { chat:submit_handoff(review) },
+    { false, "Repeated context labels. Choose which attachment to remove." }
+  )
+  MiniTest.expect.equality(target.prompts, {})
+  MiniTest.expect.equality(nvim.bo[review].modifiable, true)
+  assert(chat:submit_handoff(review))
+  local blocks = target.prompts[1]
+  MiniTest.expect.equality(#blocks, 3)
+  MiniTest.expect.equality(blocks[1], { type = "text", text = "kept" })
+  MiniTest.expect.equality(blocks[2].type, "text")
+  MiniTest.expect.equality(blocks[3].type, "resource")
+end
+
+T["chat"]["Handoff refuses to send stored attachments after the target buffer is wiped"] = function()
+  local chat, target, review, buffer = handoff_with_attachments("gone")
+  nvim.api.nvim_buf_delete(buffer, { force = true })
+  MiniTest.expect.equality({ chat:submit_handoff(review) }, { false, "context target Chat buffer is no longer loaded" })
+  MiniTest.expect.equality(target.prompts, {})
+  MiniTest.expect.equality(nvim.bo[review].modifiable, true)
+end
+
 T["chat"]["carries the compacted source transcript in the handoff context"] = function()
   local source = fake_session("source", "claude")
   local target = fake_session("target", "codex")

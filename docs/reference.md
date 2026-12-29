@@ -26,6 +26,9 @@ use the [install guide](onboarding.md). For every command and setting, run
   Review the context and fill in exactly one `- takeover task:` line in the
   opening `## Handoff` list. Task lines in the transcript or source metadata
   do not count. Preparing the Handoff requires no new source turn.
+  Erase an attachment label from the target prompt to leave it out of the
+  Handoff. If two labels match and you erase one, choose which attachment
+  to remove, then submit the review again.
   Press `<C-s>` to submit. The review stays locked until admission settles
   and closes on dispatch. If the prompt was never sent, the edited review
   unlocks for an explicit retry. If delivery is uncertain, check the target
