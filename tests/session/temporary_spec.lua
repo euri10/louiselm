@@ -102,7 +102,11 @@ for _, mode in ipairs({ "old", "null", "bool", "array", "reject" }) do
       failure = err
     end))
     equal(settled(session).status, "error")
-    assert(failure:find(mode == "reject" and "rejected" or "does not advertise", 1, true), failure)
+    if mode == "reject" then
+      equal(failure, "ACP session/new failed: Invalid request")
+    else
+      assert(failure:find("does not advertise", 1, true), failure)
+    end
     equal(session:prompt("never"), nil)
     equal(#requests(), mode == "reject" and 2 or 1)
   end

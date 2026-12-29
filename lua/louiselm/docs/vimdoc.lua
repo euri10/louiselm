@@ -454,6 +454,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "If the Agent asks for authentication, sign in with it in a terminal outside Neovim. Start a fresh Session with :LouiselmSessionNew. At capacity, try later or choose another Model. For other ACP errors, run |:checkhealth| louiselm. Chat, the bar and the Session picker show the next step. Raw ACP error messages and data stay hidden.",
+        context
+      )
+      append_prose(
+        lines,
         "Chat and the transcript mark non-text replies with labels such as [image], [resource link] and [audio], including on Resume. LouiseLM leaves the content and addresses hidden. Nothing opens or downloads automatically. When the Agent sends a plan, the Chat header shows the completed count and a short current or next step. Updates replace that summary.",
         context
       )

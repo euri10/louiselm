@@ -224,6 +224,14 @@ requests and errors keep their labelled entries. Click any count to open the
 Session picker, or use `:LouiselmSessionSwitch`. Counts update as Sessions change
 state and when windows resize.
 
+When an ACP request ends the Session, Chat, the bar and the Session picker
+show what to do next. If the Agent needs authentication, sign in with the
+Agent in a terminal outside Neovim. Run `:LouiselmSessionNew` to start a
+fresh Session. If the Agent is at capacity, try later or choose another
+Model. For other protocol errors, run `:checkhealth louiselm`. LouiseLM
+uses a fixed reason or error code and hides the Agent's raw error message
+and data. It never signs in or retries for you.
+
 A reported turn failure stays red even after you read the answer. The current
 label, background entry, picker and chat show the reason. A usage limit with
 a known reset shows local time. A reset sends nothing automatically.

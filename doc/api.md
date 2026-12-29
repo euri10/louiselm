@@ -307,6 +307,7 @@ string|table
 - `resume_permission_modes: louiselm.session.ResumePermissionMode[]?` -- Explicit replacement choices after a refused load; no mode has been selected.
 - `routing_decision: (louiselm.session.AdmissionDecisionData)?` -- Latest published routing decision for this attempt. Requested options may still be unconfirmed.
 - `routing_recovery: (louiselm.session.RoutingRecovery)?` -- Next authorized continuation uses baseline in Auto; retained until a continuation completes.
+- `rpc_failure: ("authentication"|"capacity"|"protocol")?` -- Reason for a terminal ACP request failure, without peer text.
 - `session_failure: (louiselm.session.SessionFailure)?` -- Latest Agent-provided Session failure status.
 - `skills_policy: "inject"|"native"|"off"` -- Effective session-static Agent Skills policy.
 - `source: "loaded"|"new"` -- Whether the session was created or restored.

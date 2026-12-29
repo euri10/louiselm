@@ -94,7 +94,8 @@ T["old Agent refuses temporary chat before dispatch"] = function()
 end
 
 local unsupported = "Agent does not advertise temporary Sessions. Choose an Agent with Codex ephemeral support."
-local rejected = "ACP session/new failed: temporary start rejected"
+-- The peer's free-form rejection can include private details.
+local rejected = "ACP session/new failed: Invalid request"
 T["startup"] = MiniTest.new_set({
   parametrize = {
     { "old", "LouiselmSessionNew temporary", unsupported, { "initialize" } },

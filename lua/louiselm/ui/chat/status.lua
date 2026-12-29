@@ -169,9 +169,18 @@ function M.failure_text(title, resets_at, queue_blocker)
   return single_line(title) .. ", resets " .. os.date("%H:%M", math.ceil(resets_at))
 end
 
+local REQUEST_HINTS = {
+  authentication = "Sign in outside Neovim, then run :LouiselmSessionNew",
+  capacity = "At capacity · Try later or choose another Model",
+  protocol = "ACP error · Run :checkhealth louiselm",
+}
+
 ---@param state louiselm.session.State
 ---@return string? text
 local function failure_label(state)
+  if state.status == "error" and state.rpc_failure then
+    return REQUEST_HINTS[state.rpc_failure]
+  end
   local failure = state.session_failure
   if
     failure
@@ -757,6 +766,7 @@ end
 function M.session_winbar(state, limits, available)
   local options = state.config_options or {}
   local resume_visible = not state.temporary
+    and state.rpc_failure ~= "authentication"
     and (state.status == "disposed" or state.status == "error")
     and state.acp_session_id ~= nil
   local completed_compactions = 0

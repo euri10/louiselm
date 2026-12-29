@@ -1612,19 +1612,14 @@ local function handle_event(self, view, event, completed_state, cancelled)
       message = Status.failure_text(message, event.data.resets_at, state.queue_blocker)
     end
     view.renderer:error(message)
-    if
-      state.status == "error"
-      and state.source == "new"
-      and state.current_turn == 0
-      and message:lower():find("authentication required", 1, true)
-    then
-      view.renderer:append({ "Sign in with the Agent in a terminal, then run :LouiselmSessionNew." })
+    if state.rpc_failure then
+      view.renderer:append({ Status.turn_label(state) })
     end
     if event.data.recovery ~= nil then
       view.renderer:append({
         "Economical turn failed; history and workspace changes are retained. The next authorized Auto submission uses baseline; a manual pin remains authoritative.",
       })
-      if not can_continue then
+      if not can_continue and state.rpc_failure ~= "authentication" then
         view.renderer:append({
           state.temporary and "Temporary Sessions cannot be resumed. Unsent input remains a draft."
             or "Session cannot continue safely. Restore the Agent and resume this Session, or choose an explicit Handoff; unsent input remains a draft.",

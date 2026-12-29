@@ -58,6 +58,7 @@ local nvim = vim
 ---@field acp_session_id? string Agent-side conversation identifier, once available.
 ---@field temporary? boolean True for a live-only conversation requested without a Codex transcript.
 ---@field status louiselm.session.Status Lifecycle state.
+---@field rpc_failure? "authentication"|"capacity"|"protocol" Reason for a terminal ACP request failure, without peer text.
 ---@field stop_recovery? {revision: integer, siblings: string[]} Silent Stop offer and other local Session IDs sharing this process.
 ---@field disposal_reason? string Operator-facing reason retained after explicit disposal.
 ---@field working_dir string ACP working directory.
@@ -337,13 +338,31 @@ local function session_meta(definition)
   return result
 end
 
----@param error_value louiselm.acp.JsonRpcError|string|nil
----@return string
-local function error_message(error_value)
-  if type(error_value) == "table" then
-    return error_value.message
+-- A JSON-RPC error can echo credentials or prompt text in either field.
+-- Use the code and only recognize known reasons. Never copy peer prose.
+local RPC_REASONS = {
+  [-32700] = "Parse error",
+  [-32600] = "Invalid request",
+  [-32601] = "Method not found",
+  [-32602] = "Invalid parameters",
+  [-32603] = "Internal error",
+}
+
+---@param err louiselm.acp.JsonRpcError
+---@return string reason
+---@return "authentication"|"capacity"|"protocol" kind
+local function rpc_reason(err)
+  local message = err.message:sub(1, 256):lower()
+  if err.code == -32000 or message == "authentication required" then
+    return "Authentication required", "authentication"
   end
-  return tostring(error_value or "ACP request failed")
+  if message:find("at capacity", 1, true) or message:find("no capacity", 1, true) or message:match("^capacity") then
+    return "Agent at capacity", "capacity"
+  end
+  if message == "agent selected an unsupported acp protocol version" then
+    return "Agent selected an unsupported ACP protocol version", "protocol"
+  end
+  return RPC_REASONS[err.code] or ("ACP error " .. err.code), "protocol"
 end
 
 -- A shared worker can still own the writer after acknowledging session/close.
@@ -505,6 +524,7 @@ local function set_status(self, status)
     end
     self.answering_id, self.answering_index = nil, nil
   elseif status == "disposed" or status == "disposing" then
+    self.state.rpc_failure = nil
     self.state.unread_turn_id, self.state.unread_answer_index = nil, nil
   end
   if status == "disposed" or status == "disposing" or status == "error" or status == "cancelling" then
@@ -626,14 +646,14 @@ end
 
 ---@param self louiselm.session.Session
 ---@param message string
----@param peer_response? boolean Whether an ACP prompt response was actually observed.
----@param safe_startup? boolean Message contains only safe local context.
-local function fail(self, message, peer_response, safe_startup)
+---@param details? {peer_response?: boolean, safe_startup?: boolean, rpc_failure?: "authentication"|"capacity"|"protocol"}
+local function fail(self, message, details)
   if self.state.status == "disposed" or self.state.status == "disposing" or self.state.status == "error" then
     return
   end
+  local peer_response = details and details.peer_response
   local private_startup = self.state.status == "starting" and #self.mcp_servers > 0
-  if private_startup and (self.state.mcp.error ~= nil or not safe_startup) then
+  if private_startup and (self.state.mcp.error ~= nil or not (details and details.safe_startup)) then
     self.state.mcp.status = "rejected"
     message = self.state.mcp.error
       or "Session startup failed with configured MCP servers; check Agent and server configuration"
@@ -658,6 +678,7 @@ local function fail(self, message, peer_response, safe_startup)
   clear_session_failure(self)
   local pending = self.rewind_pending
   self.rewind_pending = nil
+  self.state.rpc_failure = details and details.rpc_failure
   set_status(self, "error")
   if pending then
     pending.callback("uncertain")
@@ -704,7 +725,22 @@ end
 
 -- Only locally constructed diagnostics without peer or process text use this path.
 local function fail_local(self, message)
-  fail(self, message, nil, true)
+  fail(self, message, { safe_startup = true })
+end
+
+-- Malformed results have no useful peer error code. Record a terminal
+-- prompt response only when that request actually returned.
+local function fail_protocol(self, message, peer_response)
+  fail(self, message, { safe_startup = true, peer_response = peer_response, rpc_failure = "protocol" })
+end
+
+local function fail_request(self, method, err)
+  local reason, kind = rpc_reason(err)
+  fail(
+    self,
+    "ACP " .. method .. " failed: " .. reason,
+    { rpc_failure = kind, peer_response = method == "session/prompt" }
+  )
 end
 
 ---@param self louiselm.session.Session
@@ -1648,7 +1684,7 @@ local function restore_manual_pair(self, pair, ready)
       end
       self.start_progress = self.start_progress + 1
       if rpc_error ~= nil then
-        fail(self, "ACP pinned configuration failed: " .. error_message(rpc_error))
+        fail_request(self, "pinned configuration", rpc_error)
         return
       end
       local options, options_error = Validation.config_options(type(result) == "table" and result.configOptions)
@@ -1840,11 +1876,11 @@ local function handle_initialized(self, result, rpc_error)
   end
   self.start_progress = self.start_progress + 1
   if rpc_error ~= nil then
-    fail(self, "ACP initialize failed: " .. error_message(rpc_error))
+    fail_request(self, "initialize", rpc_error)
     return
   end
   if type(result) ~= "table" then
-    fail_local(self, "ACP initialize returned a malformed result")
+    fail_protocol(self, "ACP initialize returned a malformed result")
     return
   end
   local client = self.client
@@ -1928,10 +1964,8 @@ local function handle_initialized(self, result, rpc_error)
           message = message .. " (ACP error " .. session_error.code .. ")"
         end
         self.state.mcp.error = message
-        fail(self, message)
-      else
-        fail(self, "ACP session/" .. method .. " failed: " .. error_message(session_error))
       end
+      fail_request(self, "session/" .. method, session_error)
       return
     end
     if self.load_session_id == nil then
@@ -1940,12 +1974,12 @@ local function handle_initialized(self, result, rpc_error)
         or type(session_result.sessionId) ~= "string"
         or session_result.sessionId == ""
       then
-        fail_local(self, "ACP session/new returned a malformed result")
+        fail_protocol(self, "ACP session/new returned a malformed result")
         return
       end
       self.acp_session_id = session_result.sessionId
     elseif type(session_result) ~= "table" or session_result == nvim.NIL then
-      fail_local(self, "ACP session/load returned a malformed result")
+      fail_protocol(self, "ACP session/load returned a malformed result")
       return
     end
     if
@@ -2076,22 +2110,21 @@ local function handle_prompt_result(self, result, rpc_error)
     }
     self.owner:quota_exceeded(self, data)
   elseif rpc_error ~= nil then
-    local message = "ACP session/prompt failed: " .. error_message(rpc_error)
-    fail(self, message, true)
+    fail_request(self, "session/prompt", rpc_error)
     return
   elseif type(result) ~= "table" then
-    fail(self, "ACP session/prompt returned a malformed result", true)
+    fail_protocol(self, "ACP session/prompt returned a malformed result", true)
     return
   else
     local failure, failure_error = Validation.session_failure(result._meta)
     if failure_error ~= nil then
-      fail(self, "ACP session/prompt returned " .. failure_error, true)
+      fail_protocol(self, "ACP session/prompt returned " .. failure_error, true)
       return
     end
     local usage_valid
     usage, usage_valid = Validation.turn_usage(result.usage, self.recording_turn and self.recording_turn.calls)
     if not usage_valid then
-      fail(self, "ACP session/prompt returned malformed usage", true)
+      fail_protocol(self, "ACP session/prompt returned malformed usage", true)
       return
     end
     if result.stopReason ~= "cancelled" and (not failure or failure.severity ~= "error") then
@@ -2251,7 +2284,7 @@ function Session:start()
       end
     end,
     on_error = function(message)
-      fail(self, "ACP transport error: " .. message)
+      fail(self, "ACP transport error: " .. message, { rpc_failure = "protocol" })
     end,
     on_exit = function(result)
       if self.state.status ~= "disposing" then
@@ -3175,7 +3208,7 @@ local function configure_auto(self, prompt, turn_id, before_dispatch)
       end
       admission.in_flight = false
       if rpc_error ~= nil then
-        fail(self, "ACP Auto configuration failed: " .. error_message(rpc_error))
+        fail_request(self, "Auto configuration", rpc_error)
         return
       end
       local options, options_error = Validation.config_options(type(result) == "table" and result.configOptions)
@@ -3896,9 +3929,10 @@ local function set_config_option(self, id, value, callback, phone_gate)
       return
     end
     if rpc_error ~= nil then
-      local message = "ACP session/set_config_option failed: " .. error_message(rpc_error)
+      local reason, kind = rpc_reason(rpc_error)
+      local message = "ACP session/set_config_option failed: " .. reason
       if self.state.auto_mode ~= nil then
-        fail(self, message)
+        fail(self, message, { rpc_failure = kind })
         if callback ~= nil then
           callback(nil, message)
         end

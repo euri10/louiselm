@@ -3533,6 +3533,112 @@ T["new"]["names a resource-not-found session/load failure instead of the raw ACP
   restore_processes(original_system)
 end
 
+-- Synthetic ACP errors from louiselm-pmksf. Exercise the Session callback,
+-- terminal event and attached Chat with the same peer response.
+T["request errors"] = MiniTest.new_set()
+local sign_in = "Sign in outside Neovim, then run :LouiselmSessionNew"
+local capacity = "At capacity · Try later or choose another Model"
+local protocol = "ACP error · Run :checkhealth louiselm"
+for _, case in ipairs({
+  { "new", -32000, "Authentication required", sign_in },
+  { "load", -32000, "PRIVATE expired", sign_in },
+  { "prompt", -32000, "Authentication required PRIVATE", sign_in },
+  { "prompt", -32603, "Selected model is at capacity. Please try a different model.", capacity },
+  { "prompt", -32603, "No capacity for PRIVATE", capacity },
+  { "prompt", -32602, "Invalid params", protocol },
+  { "prompt", -32603, "PRIVATE %{1+1}", protocol },
+  { "initialize", -32099, "PRIVATE unknown", protocol },
+  { "new", "result", "PRIVATE malformed result", protocol },
+  { "prompt", "result", "PRIVATE malformed result", protocol },
+  { "prompt", "frame", "PRIVATE invalid JSON", protocol },
+}) do
+  local method, code, message, instruction = unpack(case)
+  T["request errors"][method .. " " .. message] = function()
+    local processes = fake_processes()
+    local api = assert(new_api({ agent = { provider = "test-service", command = "agent" } }))
+    local callback, event_message
+    local function completed(_, err)
+      callback = err
+    end
+    local session = method == "load" and assert(api:load_session("agent", "a", nil, completed))
+      or assert(api:create_session("agent", nil, completed))
+    local chat = assert(require("louiselm.ui.chat").new(api, { start_insert_on_switch = false }))
+    MiniTest.finally(function()
+      chat:dispose()
+    end)
+    assert(chat:attach(session))
+    session:on(function(event)
+      if event.type == "error" then
+        event_message = event.data.message
+      end
+    end)
+    local process = processes[1]
+    if method ~= "initialize" then
+      respond(process, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+    end
+    if method == "prompt" then
+      respond(process, 2, { sessionId = "a" })
+      assert(submit(session, "invented", completed))
+    end
+    local requests = #process.writes
+    if code == "result" then
+      respond(process, requests, message)
+    elseif code == "frame" then
+      process.options.stdout(nil, message .. "\n")
+    else
+      respond_error(process, requests, { code = code, message = message, data = { details = "PRIVATE" } })
+    end
+    local function lines()
+      return table.concat(nvim.api.nvim_buf_get_lines(assert(chat:buffer()), 0, -1, false), "\n")
+    end
+    assert(nvim.wait(1000, function()
+      return lines():find("Error: ", 1, true) ~= nil
+    end))
+    local state = session:inspect()
+    local status = require("louiselm.ui.chat.status")
+    local bar = nvim.api.nvim_eval_statusline(nvim.wo.winbar, { use_winbar = true, maxwidth = 300 }).str
+    local picker = status.session_labels({ state })[1]
+    local background = status.layout_winbar("Current", nil, { state }, 300)
+    assert(callback and event_message == callback)
+    assert(
+      not nvim
+        .inspect({ state, callback, session.transcript:snapshot(), lines(), bar, picker, background })
+        :find("PRIVATE")
+    )
+    assert(lines():find("Error: " .. callback .. "\n" .. instruction, 1, true), "missing Chat guidance")
+    for _, surface in ipairs({ bar, picker, background }) do
+      assert(surface:find(instruction, 1, true), "missing next step in " .. surface)
+    end
+    if instruction == sign_in then
+      assert(not bar:find("Resume this Session", 1, true))
+    elseif method == "prompt" then
+      assert(bar:find("Resume this Session", 1, true))
+    end
+    MiniTest.expect.equality({ state.status, #process.writes }, { "error", requests })
+  end
+end
+
+T["request errors"]["rejected option change stays private and leaves the Session usable"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test-service", command = "agent" } }))
+  local session, process = start_ready_session(api, processes, "agent", "/tmp/project")
+  notification(process, "session/update", {
+    sessionId = "agent-acp",
+    update = {
+      sessionUpdate = "config_option_update",
+      configOptions = { { id = "enabled", name = "Enabled", type = "boolean", currentValue = false } },
+    },
+  })
+  local failure
+  local id = assert(session:set_config_option("enabled", true, function(_, err)
+    failure = err
+  end))
+  respond_error(process, id, { code = -32602, message = "PRIVATE" })
+  MiniTest.expect.equality(failure, "ACP session/set_config_option failed: Invalid parameters")
+  MiniTest.expect.equality(session:inspect().status, "ready")
+  MiniTest.expect.equality(session:inspect().rpc_failure, nil)
+end
+
 T["new"]["does not expose arbitrary internal ACP error details"] = function()
   local processes, original_system = fake_processes()
   local ready_error
