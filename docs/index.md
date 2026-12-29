@@ -7,9 +7,11 @@ title: Documentation
 - [Try LouiseLM in your browser](https://louiselm.com/demo/). Practise
   reviewing a calculator fix. The replay uses no live Agent or account.
 - [Set up your first chat](onboarding.md) in Neovim. Then open the
-  [calculator Tutor](tutorial.md) with `:LouiselmTutor`. Ask your Agent
-  for the fix, reject it once and check what changes on disk. Start a
-  second Session to check the saved code.
+  [calculator Tutor](tutorial.md) with `:LouiselmTutor`. First, review a
+  fix and ask a second Session to read the saved code. Then
+  [let a Coordinator lead](tutorial.md#exercise-2-with-a-coordinator).
+  Review two jobs together. Watch one Session fix the bug and the other
+  run the test. Read the Coordinator's review of both reports.
 
 ## See how it works
 

@@ -46,6 +46,8 @@ Good ones to start with:
 
 - `louiselm-grill-me` asks you hard questions about a plan before you build it.
 - `louiselm-sessions` lets an Agent start and follow other Sessions.
+  For OpenCode, use the [trial link in exercise 2](tutorial.md#get-ready)
+  to keep the skill inside the trial.
 - `louiselm-qa-review` turns recent changes into a list of checks you do by hand.
 - `louiselm-recall` and `louiselm-usage` use the two tools below.
 

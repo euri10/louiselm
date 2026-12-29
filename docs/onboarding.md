@@ -223,7 +223,9 @@ Use the [trial launch command](#download-the-example) in the same terminal.
 Choose one path.
 
 - **Calculator** — run `:LouiselmTutor`. Follow the
-  [lesson](tutorial.md#make-a-fresh-copy) to make a fresh copy.
+  [first exercise](tutorial.md#make-a-fresh-copy) to make a fresh copy.
+  Keep the trial folder for [exercise 2](tutorial.md#exercise-2-with-a-coordinator).
+  It needs the [Sessions skill](optional-tools.md#skills) and a helper.
 - **First message** — in the empty folder, run `:LouiselmChat`.
   Choose **Model**, then **Muse Ember 1.1 Free**. Use
   `:LouiselmSessionOptions` to reopen the menu. If you cannot confirm
@@ -420,6 +422,9 @@ To cancel, press `q` in Normal mode.
 You can still switch back to the original Codex Session.
 
 ### Let one Session lead
+
+Try [the Coordinator exercise](tutorial.md#exercise-2-with-a-coordinator)
+to review two jobs and check both reports in Neovim.
 
 With the [`louiselm-sessions` skill](optional-tools.md#skills), ask one
 Session to split a job and review the results. In the
