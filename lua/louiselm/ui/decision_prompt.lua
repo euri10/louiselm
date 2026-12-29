@@ -22,10 +22,12 @@ local Snacks = require("louiselm.ui.decision_snacks")
 ---@field package callback? fun(value?: unknown, index?: integer)
 ---@field package saved_view? table<string, integer>
 ---@field package can_show? fun(): boolean Whether the requesting Session currently owns the host.
+---@field package resize_autocmd? integer Refits a visible inspector after an editor resize.
 ---@field package snacks? louiselm.ui.DecisionSnacks Optional configured selector, owned by this prompt.
 ---@field select fun(self: louiselm.ui.DecisionPrompt, items: unknown[], options: louiselm.ui.DecisionSelectOptions, callback: fun(item?: unknown, index?: integer)): boolean, string?
 ---@field input fun(self: louiselm.ui.DecisionPrompt, options: louiselm.ui.DecisionInputOptions, callback: fun(value?: string)): boolean, string?
 ---@field inspect fun(self: louiselm.ui.DecisionPrompt, lines: string[], title: string, on_close: fun()): boolean, string?
+---@field fit fun(self: louiselm.ui.DecisionPrompt)
 ---@field hide fun(self: louiselm.ui.DecisionPrompt): boolean
 ---@field show fun(self: louiselm.ui.DecisionPrompt): boolean, string?
 ---@field contains_current fun(self: louiselm.ui.DecisionPrompt): boolean
@@ -134,12 +136,28 @@ function Prompt:hide()
     nvim.cmd.stopinsert()
   end
   self.window = nil
+  if self.resize_autocmd ~= nil then
+    pcall(nvim.api.nvim_del_autocmd, self.resize_autocmd)
+    self.resize_autocmd = nil
+  end
   if window == nil or not nvim.api.nvim_win_is_valid(window) then
     return false
   end
   self.saved_view = nvim.api.nvim_win_call(window, nvim.fn.winsaveview)
   nvim.api.nvim_win_close(window, true)
   return true
+end
+
+---Fit a visible inspector to its wrapped text; call it after changing how the window wraps.
+---@param self louiselm.ui.DecisionPrompt
+function Prompt:fit()
+  if self.kind ~= "inspect" or self.window == nil or not nvim.api.nvim_win_is_valid(self.window) then
+    return
+  end
+  nvim.api.nvim_win_set_width(self.window, width())
+  local limit = math.max(1, nvim.o.lines - 4)
+  local height = nvim.api.nvim_win_text_height(self.window, { max_height = limit }).all
+  nvim.api.nvim_win_set_height(self.window, math.min(height, limit))
 end
 
 ---Show the retained presentation; an already visible window is left alone.
@@ -195,9 +213,14 @@ function Prompt:show()
     nvim.api.nvim_set_option_value("wrap", true, { win = self.window })
     if self.kind == "inspect" then
       nvim.wo[self.window].smoothscroll = true
-      local limit = math.max(1, nvim.o.lines - 4)
-      local height = nvim.api.nvim_win_text_height(self.window, { max_height = limit }).all
-      nvim.api.nvim_win_set_height(self.window, math.min(height, limit))
+      self:fit()
+      self.resize_autocmd = self.resize_autocmd
+        or nvim.api.nvim_create_autocmd("VimResized", {
+          desc = "Fit the open louiselm review to the editor",
+          callback = function()
+            self:fit()
+          end,
+        })
     end
     if self.saved_view ~= nil then
       nvim.fn.winrestview(self.saved_view)

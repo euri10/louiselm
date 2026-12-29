@@ -154,6 +154,26 @@ T["inspectors retain scroll position and return only on explicit close"] = funct
   MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(0, 0, -1, false), { "Approve" })
 end
 
+T["an open inspector fits its text again after the editor becomes narrower"] = function()
+  local columns, lines = nvim.o.columns, nvim.o.lines
+  MiniTest.finally(function()
+    nvim.o.columns, nvim.o.lines = columns, lines
+  end)
+  nvim.o.columns, nvim.o.lines = 100, 24
+  local owner = prompt()
+  assert(owner:inspect({ "Command", string.rep("word ", 50) .. "end" }, "Details", function() end))
+  nvim.wo.linebreak = true
+  local before = nvim.api.nvim_win_get_height(owner.window)
+  nvim.o.columns = 60
+  MiniTest.expect.equality(nvim.api.nvim_win_get_width(owner.window), 56)
+  local height = nvim.api.nvim_win_get_height(owner.window)
+  MiniTest.expect.equality(height, nvim.api.nvim_win_text_height(owner.window, {}).all)
+  assert(height > before)
+  assert(owner:hide())
+  nvim.o.columns = 70
+  MiniTest.expect.equality(owner.window, nil)
+end
+
 T["selection cancellation works through real key input"] = function()
   local owner = prompt()
   local cancelled = 0

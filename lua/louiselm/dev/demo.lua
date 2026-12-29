@@ -1148,9 +1148,7 @@ local function review_assignments(api, chat, publish)
   if prompt.window then
     nvim.wo[prompt.window].linebreak = true
     -- Whole words need more rows. Keep the end of the last assignment visible.
-    local limit = math.max(1, nvim.o.lines - 4)
-    local height = nvim.api.nvim_win_text_height(prompt.window, { max_height = limit }).all
-    nvim.api.nvim_win_set_height(prompt.window, math.min(height, limit))
+    prompt:fit()
   end
   nvim.b[prompt.buffer].louiselm_assignments = true
   local function decide(approve)
