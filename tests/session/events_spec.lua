@@ -45,4 +45,39 @@ T["new"]["reports a listener failure once without exposing the event or the erro
   })
 end
 
+T["new"]["delivers events when xpcall drops extra arguments, as in plain Lua 5.1"] = function()
+  local original = xpcall
+  MiniTest.finally(function()
+    rawset(_G, "xpcall", original)
+  end)
+  rawset(_G, "xpcall", function(callback, handler)
+    return original(callback, handler)
+  end)
+  local emitter = Events.new()
+  local received, answer = {}, nil
+  emitter:on(function(event)
+    received[#received + 1] = event and event.type
+    if event and event.type == "permission_requested" then
+      event.respond("allowed")
+    end
+  end)
+
+  emitter:emit({ type = "chunk", session_id = "session-1", data = "one" })
+  local failed, taken = emitter:emit({
+    type = "permission_requested",
+    session_id = "session-1",
+    data = {},
+    respond = function(result)
+      answer = result
+      return true
+    end,
+  })
+  MiniTest.expect.equality({ received, failed, taken, answer }, {
+    { "chunk", "permission_requested" },
+    false,
+    true,
+    "allowed",
+  })
+end
+
 return T

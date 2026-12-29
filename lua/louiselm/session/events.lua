@@ -361,7 +361,10 @@ local function deliver_permission(callback, event)
       end
     end,
   })
-  local ok, err = xpcall(callback, listener_error, delivery)
+  -- Plain Lua 5.1 drops extra xpcall() arguments, unlike LuaJIT.
+  local ok, err = xpcall(function()
+    callback(delivery)
+  end, listener_error)
   failed = not ok
   return ok, err, ok and taken
 end
@@ -381,7 +384,9 @@ function Emitter:emit(event)
         ok, err, claimed = deliver_permission(callback, event)
         taken = taken or claimed
       else
-        ok, err = xpcall(callback, listener_error, event)
+        ok, err = xpcall(function()
+          callback(event)
+        end, listener_error)
       end
       if not ok then
         failure = err
