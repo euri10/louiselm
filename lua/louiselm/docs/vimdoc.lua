@@ -454,7 +454,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "If the Agent asks for authentication, sign in with it in a terminal outside Neovim. Start a fresh Session with :LouiselmSessionNew. At capacity, try later or choose another Model. For other ACP errors, run |:checkhealth| louiselm. Chat, the bar and the Session picker show the next step. Raw ACP error messages and data stay hidden.",
+        "If the Agent asks for authentication, sign in with it in a terminal outside Neovim. Start a fresh Session with :LouiselmSessionNew. At capacity, try later or choose another Model. For other ACP errors, run |:checkhealth| louiselm. Chat, the bar and the Session picker show the next step. Raw ACP error messages and data stay hidden, including when :LouiselmResume lists saved Sessions or :LouiselmLimits reads Account limits.",
         context
       )
       append_prose(

@@ -905,15 +905,6 @@ function Registry:load_session(agent_name, acp_session_id, options, ready_callba
   return start_session(self, agent_name, options, ready_callback, acp_session_id)
 end
 
----@param error_value louiselm.acp.JsonRpcError|string|nil
----@return string
-local function error_message(error_value)
-  if type(error_value) == "table" then
-    return error_value.message
-  end
-  return tostring(error_value or "ACP request failed")
-end
-
 ---@param result louiselm.agent.ProcessResult
 ---@return string
 local function exit_message(result)
@@ -1137,7 +1128,7 @@ function Registry:discover_sessions(options, callback)
           return
         end
         if rpc_error ~= nil then
-          finish("ACP session/list failed: " .. error_message(rpc_error))
+          finish("ACP session/list failed: " .. Lifecycle.rpc_reason(rpc_error))
           return
         end
         local page, next_cursor, validation_error = Validation.discovery_page(result, name, options.cwd)
@@ -1195,7 +1186,7 @@ function Registry:discover_sessions(options, callback)
           return
         end
         if rpc_error ~= nil then
-          finish("ACP initialize failed: " .. error_message(rpc_error))
+          finish("ACP initialize failed: " .. Lifecycle.rpc_reason(rpc_error))
           return
         end
         request_page(nil)
@@ -1432,7 +1423,7 @@ function Registry:refresh_agent_limits(agent_name, callback)
         local message
         local rejection
         if capability.read_method ~= "quota/status" then
-          message = "ACP account limits read failed: " .. rpc_error.message
+          message = "ACP account limits read failed: " .. Lifecycle.rpc_reason(rpc_error)
         elseif rpc_error.code == -32003 then
           message = "Quota exceeded"
           rejection = Quota.exceeded(self.agent_limits[agent_name].snapshot, rpc_error.data)

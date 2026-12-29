@@ -230,7 +230,9 @@ Agent in a terminal outside Neovim. Run `:LouiselmSessionNew` to start a
 fresh Session. If the Agent is at capacity, try later or choose another
 Model. For other protocol errors, run `:checkhealth louiselm`. LouiseLM
 uses a fixed reason or error code and hides the Agent's raw error message
-and data. It never signs in or retries for you.
+and data. The same safe reasons appear when `:LouiselmResume` cannot list
+saved Sessions or `:LouiselmLimits` cannot read Account limits. LouiseLM
+never signs in or retries for you.
 
 A reported turn failure stays red even after you read the answer. The current
 label, background entry, picker and chat show the reason. A usage limit with

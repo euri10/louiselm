@@ -2710,8 +2710,13 @@ T["new"]["keeps last good account limits stale after malformed data or a refresh
   assert(api:refresh_agent_limits("agent", function(state, err)
     failed = { state = state, error = err }
   end))
-  respond_error(process, 4, { code = -32603, message = "Internal error", data = { secret = "hidden" } })
-  MiniTest.expect.equality(failed.error, "ACP account limits read failed: Internal error")
+  respond_error(process, 4, { code = -32603, message = "PRIVATE key", data = { details = "PRIVATE" } })
+  local reason = "ACP account limits read failed: Internal error"
+  MiniTest.expect.equality(failed.error, reason)
+  MiniTest.expect.equality(failed.state.error, reason)
+  local stored = assert(api:inspect_agent_limits("agent"))
+  MiniTest.expect.equality(stored.error, reason)
+  assert(nvim.tbl_contains(require("louiselm.ui.limits").render(stored), "Note: " .. reason))
   MiniTest.expect.equality(failed.state.status, "stale")
   MiniTest.expect.equality(failed.state.snapshot.buckets[1].windows[1].used_percent, 40)
 
@@ -4032,6 +4037,24 @@ T["new"]["filters discovery to one workspace and reports unsupported adapters"] 
 
   assert(api:dispose())
   restore_processes(original_system)
+end
+
+T["new"]["discovery hides Agent error text during initialize and session/list"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test-service", command = "agent" } }))
+  local failures = {}
+  local function collect(_, errors)
+    failures[#failures + 1] = errors[1].message
+  end
+  assert(api:discover_sessions({}, collect))
+  respond_error(processes[1], 1, { code = -32000, message = "PRIVATE key", data = { details = "PRIVATE" } })
+  assert(api:discover_sessions({}, collect))
+  respond(processes[2], 1, { protocolVersion = 1, agentCapabilities = { sessionCapabilities = { list = {} } } })
+  respond_error(processes[2], 2, { code = -32603, message = "At capacity for PRIVATE", data = { details = "PRIVATE" } })
+  MiniTest.expect.equality(failures, {
+    "ACP initialize failed: Authentication required",
+    "ACP session/list failed: Agent at capacity",
+  })
 end
 
 T["new"]["rejects malformed discovery and ignores late results after disposal"] = function()

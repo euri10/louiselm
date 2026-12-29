@@ -348,10 +348,11 @@ local RPC_REASONS = {
   [-32603] = "Internal error",
 }
 
+---Return a safe reason and recovery category for a validated ACP error.
 ---@param err louiselm.acp.JsonRpcError
 ---@return string reason
 ---@return "authentication"|"capacity"|"protocol" kind
-local function rpc_reason(err)
+function M.rpc_reason(err)
   local message = err.message:sub(1, 256):lower()
   if err.code == -32000 or message == "authentication required" then
     return "Authentication required", "authentication"
@@ -735,7 +736,7 @@ local function fail_protocol(self, message, peer_response)
 end
 
 local function fail_request(self, method, err)
-  local reason, kind = rpc_reason(err)
+  local reason, kind = M.rpc_reason(err)
   fail(
     self,
     "ACP " .. method .. " failed: " .. reason,
@@ -3929,7 +3930,7 @@ local function set_config_option(self, id, value, callback, phone_gate)
       return
     end
     if rpc_error ~= nil then
-      local reason, kind = rpc_reason(rpc_error)
+      local reason, kind = M.rpc_reason(rpc_error)
       local message = "ACP session/set_config_option failed: " .. reason
       if self.state.auto_mode ~= nil then
         fail(self, message, { rpc_failure = kind })
