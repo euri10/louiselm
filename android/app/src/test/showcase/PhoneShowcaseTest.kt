@@ -39,11 +39,14 @@ private val ViewGroup.descendants: Sequence<View>
     }
 
 private const val PROMPT = "Check that two clicks place one order."
+private const val FINDING = "The test clicks “Place order” once, then waits for the shop to reply."
+private const val PLAN = "I added a second click before the reply. I’ll check that only one order goes through."
+private const val EDIT = "Edit checkout.test.js"
 private const val COMMAND = "npm test -- checkout"
 private const val RESULT = "Two clicks now place one order. 12 tests passed."
 private const val WIDTH = 1080
 private const val HEIGHT = 2424
-private const val STRIP_HEIGHT = 1340
+private const val STRIP_HEIGHT = 1440
 
 /** Supply typed receiver replies at the transport boundary. Only an Answer changes the story. */
 private class Checkout(private val grant: PhoneControlGrant) {
@@ -88,9 +91,12 @@ private class Checkout(private val grant: PhoneControlGrant) {
             1 -> PhoneControlReply.SessionPage(controller, tests.subjectId, id, revision, tests.status,
                 buildList {
                     add(PhoneControlEntry.Message(1, "user", PROMPT, false))
+                    add(PhoneControlEntry.Message(2, "assistant", FINDING, false))
+                    add(PhoneControlEntry.Tool(3, "edit", EDIT, "completed", "", false))
+                    add(PhoneControlEntry.Message(4, "assistant", PLAN, false))
                     if (answer != null) {
-                        add(PhoneControlEntry.Tool(2, "checkout", COMMAND, "completed", "", false))
-                        add(PhoneControlEntry.Message(3, "assistant", RESULT, false))
+                        add(PhoneControlEntry.Tool(5, "checkout", COMMAND, "completed", "", false))
+                        add(PhoneControlEntry.Message(6, "assistant", RESULT, false))
                     }
                 },
                 0, true, PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false),
@@ -169,6 +175,12 @@ class PhoneShowcaseTest {
             val root = activity.findViewById<ViewGroup>(android.R.id.content)
             val views = root.descendants.filter { it.isShown }
             fun button(id: Int) = views.filterIsInstance<Button>().single { it.text.toString() == activity.getString(id) }
+            fun showLastTool(count: Int, title: String) {
+                val groups = views.filterIsInstance<Button>().filter { it.text.toString() == "1 tool" }.toList()
+                assertEquals(count, groups.size)
+                check(groups.last().performClick())
+                check(views.showsSessionName("✓ $title · Completed"))
+            }
             settle()
             val cards = views.filterIsInstance<PhoneSessionCard>().toList()
             assertEquals(3, cards.size)
@@ -181,7 +193,15 @@ class PhoneShowcaseTest {
             val answer = button(R.string.phone_answer)
             check(!answer.isEnabled && choices.first().isEnabled)
             check(views.filterIsInstance<TextView>().count { COMMAND in it.text } == 1)
-            if (story == null) draw(root, "request", strip, 1)
+            check(!views.showsSessionName(RESULT))
+            if (story == null) {
+                draw(root, "request", strip, 1)
+            } else {
+                check(views.showsSessionName(FINDING) && views.showsSessionName(PLAN)) {
+                    "Missing checkout test explanation before Answer"
+                }
+                showLastTool(1, EDIT)
+            }
             choices.first().performClick()
             check(choices.first().isChecked && answer.isEnabled && story?.answer == null)
             draw(root, "permission", strip, 1)
@@ -205,7 +225,7 @@ class PhoneShowcaseTest {
             check(button(R.string.phone_refresh).performClick())
             settle()
             check(views.none { it is RadioButton } && views.showsSessionName(RESULT))
-            check(views.filterIsInstance<Button>().single { it.text.toString() == "1 tool" }.performClick())
+            showLastTool(if (story == null) 1 else 2, COMMAND)
             draw(root, "result", strip, 2)
             strip.save("story")
         } finally {
@@ -226,6 +246,7 @@ class PhoneShowcaseTest {
             "Coordinator", "session-1 · demo/…eckout", "Your turn · checkout", "Unread answer · checkout",
             "Fix", "session-2 · demo/a",
             "session-3 (Tests)", "checkout · demo", "Check that two clicks place one order.",
+            FINDING, "✓ Edit checkout.test.js · Completed", PLAN,
             "Permission needed", "Command\nnpm test -- checkout", "Allow once",
             "Reject", "Stop", "Answer", "Actions unlocked · 5 min left", "1 tool",
             "✓ npm test -- checkout · Completed", "demo", "Two clicks now place one order. 12 tests passed.",
