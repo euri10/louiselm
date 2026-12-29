@@ -823,7 +823,7 @@ T["command"]["opens the exact Tutor path returned by the runtime"] = function()
   MiniTest.expect.equality(nvim.api.nvim_get_current_line(), "Tutorial example")
 end
 
-T["command"]["inspects Beads from the active Session workspace"] = function()
+T["command"]["inspects Beads only in the current Chat, using the Session workspace"] = function()
   Command.configure({
     beads = { enabled = true },
     agents = { codex = { provider = "test-service", command = "codex-agent", args = {} } },
@@ -847,6 +847,15 @@ T["command"]["inspects Beads from the active Session workspace"] = function()
   nvim.api.nvim_cmd({ cmd = "LouiselmChat", args = {} }, {})
   respond(process, 1, { protocolVersion = 1, agentCapabilities = {} })
   respond(process, 2, { sessionId = "beads-cwd-acp" })
+
+  nvim.api.nvim_buf_set_lines(0, -2, -1, false, { "> shop-42" })
+  nvim.api.nvim_win_set_cursor(0, { nvim.fn.line("$"), 3 })
+  nvim.cmd.vnew(nvim.fn.tempname())
+  nvim.api.nvim_set_current_line("shop-42")
+  local ok, err = pcall(nvim.cmd, "LouiselmInspectBead")
+  nvim.cmd.bwipeout({ bang = true })
+  MiniTest.expect.equality(inspect_options, nil)
+  assert(not ok and err:find("put the cursor on the task ID in the current Chat", 1, true), err)
 
   nvim.cmd("lcd /tmp")
   nvim.api.nvim_cmd({ cmd = "LouiselmInspectBead", args = {} }, {})

@@ -756,7 +756,7 @@ function M.register(open_form)
     end
     local buffer = chat and chat:buffer() or nil
     if chat == nil or buffer == nil or nvim.api.nvim_get_current_buf() ~= buffer then
-      report_error("no chat session is open")
+      report_error("put the cursor on the task ID in the current Chat")
       return
     end
     local view = chat.current_id and chat.views[chat.current_id]
@@ -882,7 +882,7 @@ function M.register(open_form)
   end, { desc = "Inspect durable Attention and recorded turn results", force = true })
 
   nvim.api.nvim_create_user_command("LouiselmInspectBead", inspect_bead, {
-    desc = "Inspect the Beads issue under the cursor",
+    desc = "Inspect the task ID under the cursor in the current Chat",
     force = true,
   })
 

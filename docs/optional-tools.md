@@ -77,8 +77,8 @@ In a project where you want a task list:
 br init
 ```
 
-Then turn it on in `setup`. `:LouiselmInspectBead` shows the task under your
-cursor.
+Then turn it on in `setup`. To use `:LouiselmInspectBead`, put the cursor on
+a task ID such as `shop-42` in the current Chat and run the command.
 
 ```lua
 beads = { enabled = true },

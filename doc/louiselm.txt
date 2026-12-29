@@ -707,7 +707,7 @@ Commands                                                   *louiselm-commands*
     Arguments: none
 
 :LouiselmInspectBead                                    *:LouiselmInspectBead*
-    Inspect the Beads issue under the cursor
+    Inspect the task ID under the cursor in the current Chat
     Arguments: none
 
 :LouiselmInspectProvenance                        *:LouiselmInspectProvenance*
