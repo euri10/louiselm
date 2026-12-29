@@ -51,6 +51,38 @@ for (const guide of ['map', 'chat-journey', 'phone-journey', 'records-journey', 
       await expect(page.locator('.src li').first()).toBeVisible();
     });
   }
+
+  if (guide === 'map') continue;
+  test(`${guide} fits all four headings over their tracks offline`, async ({ page }) => {
+    await page.goto(pathToFileURL(`docs/${guide}.html`).href);
+    for (const width of [320, 360, 820, 821, 1280]) {
+      await page.setViewportSize({ width, height: 620 });
+      const { headings, clientWidth, scrollWidth } = await page.locator('.map').evaluate(map => {
+        map.scrollIntoView({ block: 'start' });
+        const track = map.querySelector('.track').getBoundingClientRect();
+        const lane = track.width / 4;
+        const headings = [...map.querySelectorAll('.lanes span')].map((heading, i) => {
+          // Measure the words. A grid cell can fit while its text is clipped.
+          const range = document.createRange();
+          range.selectNodeContents(heading);
+          const text = range.getBoundingClientRect();
+          const center = track.left + (i + 0.5) * lane;
+          return {
+            name: heading.textContent,
+            fits: text.width > 0 && text.left >= track.left && text.right <= track.right,
+            offset: Math.abs(text.left + text.width / 2 - center),
+          };
+        });
+        return { headings, clientWidth: map.clientWidth, scrollWidth: map.scrollWidth };
+      });
+      expect.soft(scrollWidth, `diagram overflow at ${width}px`).toBe(clientWidth);
+      expect(headings).toHaveLength(4);
+      for (const { name, fits, offset } of headings) {
+        expect.soft(fits, `${name} clipped at ${width}px`).toBe(true);
+        expect.soft(offset, `${name} off center at ${width}px`).toBeLessThan(1);
+      }
+    }
+  });
 }
 
 for (const guide of ['map', 'chat-journey', 'records-journey', 'usage-recall-journey', 'capture-journey', 'android-journey', 'sessions-journey', 'permissions-journey', 'coordination-journey']) {
