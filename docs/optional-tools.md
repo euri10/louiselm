@@ -17,14 +17,15 @@ Come back when you miss something. LouiseLM never installs these tools for you.
 | Use DeepSeek, GLM or Groq | [`acp-llm-adapter`](onboarding.md#deepseek-through-acp-llm-adapter) | An API key |
 | See the raw messages of an Agent that misbehaves | [`acp-proxy`](#acp-proxy) | `acp-llm-adapter` |
 
-The commands below use `$LOUISELM` for the plugin folder. For the quick start
-profile, it is here. For your own configuration, replace
-`louiselm-quickstart` with `nvim`. Another plugin manager uses another folder.
+For Skills, Recall or Usage, ask Neovim where it loaded LouiseLM.
+Run this in your trial or your usual Neovim after the plugin loads.
 
-```sh
-LOUISELM=~/.local/share/louiselm-quickstart
-LOUISELM=$LOUISELM/site/pack/core/opt/louiselm.nvim
+```vim
+:echo 'LOUISELM=' .. shellescape(fnamemodify(nvim_get_runtime_file('lua/louiselm/init.lua', v:false)[0], ':h:h:h'))
 ```
+
+Copy the whole line that starts with `LOUISELM=`, including the quotes.
+Run it in your terminal. Use that same terminal for the commands below.
 
 ## Skills
 
@@ -35,8 +36,11 @@ where your Agent looks. Claude uses `~/.claude/skills`. Codex uses
 
 ```sh
 mkdir -p ~/.agents/skills
-ln -s "$LOUISELM/skills/louiselm-grill-me" ~/.agents/skills/
+ln -s "${LOUISELM:?}/skills/louiselm-grill-me" ~/.agents/skills/
 ```
+
+When you delete the trial folder, links to its skills stay in place but
+stop working.
 
 Good ones to start with:
 
@@ -99,7 +103,7 @@ Both need Rust and the SQLite development files (`libsqlite3-dev` and
 `pkg-config` on Debian).
 
 ```sh
-cargo install --path "$LOUISELM/usage-cli" --locked
+cargo install --path "${LOUISELM:?}/usage-cli" --locked
 louiselm-usage index --all
 louiselm-usage stats commands --limit 10
 louiselm-recall index --all
