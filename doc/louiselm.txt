@@ -248,8 +248,8 @@ Sessions                                                   *louiselm-sessions*
   shows as a warning. With Snacks, the cursor starts on the current Session.
   You can use select.kinds to bind Ctrl-d to close marked Sessions, falling
   back to the cursor row only when nothing is marked. Enter still switches.
-  See docs/tutorial.md for the configuration recipe; plain Neovim supports the
-  same bulk-close command without a picker plugin.
+  See Optional Snacks picker in docs/reference.md for the recipe. Plain Neovim
+  supports the same bulk-close command without a picker plugin.
 
   Hover the Agent name (for example, codex) in a chat window's winbar to
   display its full Agent-scoped Session ID without changing keyboard focus.

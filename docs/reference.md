@@ -6,8 +6,8 @@ description: How LouiseLM features behave. The chat bar, queue, permissions, Han
 # Reference guide
 
 Read this when you want the exact behavior of a feature. For a first chat,
-use the [install guide](onboarding.md). For every command and setting, run
-`:help louiselm`.
+use the [install guide](onboarding.md). Practise with the [calculator Tutor](tutorial.md).
+For every command and setting, run `:help louiselm`.
 
 ## Features in detail
 
@@ -52,6 +52,7 @@ use the [install guide](onboarding.md). For every command and setting, run
   one Markdown code block, even if it contains its own code fences.
   LouiseLM sends up to 50 errors and warnings. Each message ends on a
   complete UTF-8 character within 500 bytes.
+  See [context in Chat](#context-in-chat) for shortcuts and how to remove an item.
 
   `:LouiselmPickFile [directory]` (`<leader>lf`) searches in the background.
   Repeat the command or switch Sessions to cancel a running search. Once
@@ -79,6 +80,7 @@ use the [install guide](onboarding.md). For every command and setting, run
   Automatic answers use only an explicit one-time option. If none matches,
   an automatic denial cancels the request and an automatic approval asks you
   to choose. The Agent's own auto-approval settings still apply.
+  See [permission requests](#permission-requests) for the review keys.
 
   If a Session listener fails during review, the other listeners still get
   the request. A Lua handler that needs time to answer should save
@@ -102,7 +104,8 @@ use the [install guide](onboarding.md). For every command and setting, run
   read the file again before proposing a new edit.
   Remembered decisions stay scoped to the Agent command and workspace, and
   `:LouiselmCancel` stops only the current turn.
-- **Inspect the work.** Inspect raw tool payloads and Beads issues, browse
+- **Inspect the work.** [Review a change](#review-a-change) in the Session Overview.
+  Inspect raw tool payloads and Beads issues, browse
   commit/issue/Session Provenance, export the full transcript to Markdown, copy
   the Agent-scoped Session ID, and inspect supported account limits. Known
   Agent transcript layouts are supported; raw ACP logs remain adapter-owned.
@@ -158,6 +161,68 @@ use the [install guide](onboarding.md). For every command and setting, run
 - **Build on the headless API.** The same Agent configuration, Session
   lifecycle, permission policies, and typed events are available without the
   chat buffer.
+
+## Context in Chat
+
+| Command | Default shortcut | Context for your next prompt |
+| --- | --- | --- |
+| `:LouiselmMentionBuffer` | `<leader>lb` | Current file path |
+| `:LouiselmDiagnostics` | `<leader>ld` | Diagnostics from that file |
+| `:LouiselmPickFile` | `<leader>lf` | File path for the Session that opened the picker |
+| `:LouiselmSendSelection` | Visual `<leader>ls` | Selected text |
+
+In Chat, `:LouiselmMentionBuffer` and `:LouiselmDiagnostics` use the file
+you opened Chat from.
+
+Erase an item's `[context: …]` label to leave it out of your next prompt.
+You can undo the edit before sending. If two selections have the same label
+and you erase one, LouiseLM stops and lists the attachments in the order
+you added them. Choose which one to remove, check the prompt and send again.
+Editing the draft leaves prompts already in the queue alone.
+
+For `:LouiselmSendSelection` or `:LouiselmInline` in Visual mode, type `:`
+and keep Neovim's `'<,'>` range.
+
+## Permission requests
+
+Even in Bypass Permissions mode, an Agent can ask for a safety check.
+Check the request title, command and reason. Long commands open in a
+scrollable window. With Snacks, all commands open there. LouiseLM shows
+the mode if the Agent reports it.
+
+Press `q` or Esc in that window to see the choices. **View request details**
+shows the command, reason and any directory or pattern again. Press `q` or
+Esc there to return. Neither step answers the request.
+
+In an edit review, check the file and diff. Press `a` to accept or
+`d` to reject. If the Agent offers several choices, select how long your
+answer applies. Use `:LouiselmPermissions` (`<leader>lp`) to inspect or
+revoke remembered choices. Check the result of an approved action on disk.
+
+## Review a change
+
+Run `:LouiselmSessionOverview` (`<leader>lsO`) from the chat. The left
+sidebar lists successful edits the Agent reported for this Session, including
+restored history. The totals use the edit details the Agent supplied.
+Replacing one line shows `+1 -1`, with or without a final newline.
+Patch headers and unchanged lines alone do not add a file to the list.
+A file can still appear when the Agent gives no line details. Check
+the file on disk to confirm its current contents.
+
+After a live edit, Chat asks Neovim to check the affected open file.
+With `autoread` enabled, a clean buffer picks up the new text. If you have
+unsaved changes, Chat warns you and leaves your buffer alone. Compare your
+text with the file on disk before saving. Restoring history skips these checks.
+
+- Press Enter on a file or edit to jump there. Jumps reuse the numbered
+  window below the sidebar. The chat stays on the right.
+- Press `d` on an edit for a read-only preview. Line numbers refer to the
+  file at the time of the edit. On a file heading, `d` shows the latest
+  patch. Close the preview with `d` or `q`.
+- In the sidebar, `r` refreshes, `s` returns to chat and `q` or Escape closes
+  the sidebar. The file stays open. Visiting a file or preview keeps the
+  sidebar open. Switching Sessions closes it. Reopen it from the chat
+  you want to inspect.
 
 ## Report a bug
 
@@ -396,10 +461,17 @@ the whole list and any new errors.
 
 ## Close and rename Sessions
 
+Switch with `:LouiselmSessionSwitch` (`<leader>lsw`). To close the current
+Session, run `:LouiselmSessionClose` (`<leader>lsx`). Closing stops local
+work and discards the chat buffer, draft and queued prompts. An idle Session
+can close immediately. Active work, queued prompts and temporary Sessions
+need confirmation, even during a permission request. Press `c` to close.
+Press `k`, Enter or Esc to keep the Session.
+
 Close several attached Sessions with `:LouiselmSessionClose session-3 session-4`.
-Tab completes local Session IDs. Explicit IDs use one Close/Keep confirmation
-listing the group and flagging active work or queued prompts; Keep is the default.
-Without arguments, the command closes the current Session as before.
+Tab completes local Session IDs. Explicit IDs always give one confirmation.
+Check the group and any active or queued work. An unknown ID or a changed
+selection stops the whole group. Duplicate IDs close once.
 
 If a dedicated Agent supports `session/close`, LouiseLM gives it two seconds
 to reply before stopping the process. Otherwise shutdown starts immediately.
@@ -411,9 +483,8 @@ LouiseLM reports a refused or timed-out request or an unconfirmed process exit.
 If the saved queue cannot be fenced, the local view can still close after the
 local Session stops; a warning says its saved queue disposal is unconfirmed.
 The fallback does not retry or resend the saved instructions.
-Snacks users can bind Ctrl-d to the marked group through the optional
-`louiselm_session` picker kind; see the recipe in the [Tutor](tutorial.md#optional-snacks-picker).
-Snacks remains optional, and Enter still switches Sessions.
+See the [optional Snacks picker](#optional-snacks-picker) to close marked
+Sessions with Ctrl-d.
 
 `:LouiselmSessionRename` changes the human-readable name (`Review` above).
 Custom names, including names supplied by Session-creation skills, are saved
@@ -427,6 +498,46 @@ The statusline's `louiselm://session-7` is a
 virtual buffer name, with Neovim filetype `louiselm-session`, rather than a file
 on disk. The transcript heading includes these diagnostic identifiers; the
 winbar omits names that merely repeat an identifier.
+
+## Optional Snacks picker
+
+Add this entry to `picker.sources.select.kinds` in your Snacks configuration.
+Tab marks a row and advances. Ctrl-d closes the picker and asks you to
+confirm closing the marked Sessions, or the cursor row if none are marked.
+Enter still switches Sessions.
+
+Status cells use the window bar highlights. Many themes show blue for
+working, yellow for an unseen response or pending permission, and green
+for ready. Other pickers can use the `louiselm_session` kind and the
+`id` and `label` fields. The group command works without a picker plugin.
+
+```lua
+louiselm_session = {
+  actions = {
+    close_sessions = function(picker)
+      local ids = {}
+      for _, item in ipairs(picker:selected({ fallback = true })) do
+        ids[#ids + 1] = item.item.id
+      end
+      if #ids == 0 then
+        return
+      end
+      picker:close()
+      vim.schedule(function()
+        vim.api.nvim_cmd({ cmd = "LouiselmSessionClose", args = ids }, {})
+      end)
+    end,
+  },
+  win = {
+    input = {
+      keys = { ["<C-d>"] = { "close_sessions", mode = { "n", "i" }, desc = "Close selected Sessions" } },
+    },
+    list = {
+      keys = { ["<C-d>"] = { "close_sessions", desc = "Close selected Sessions" } },
+    },
+  },
+},
+```
 
 ## Provider names
 

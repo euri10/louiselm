@@ -1,206 +1,212 @@
 # LouiseLM Tutor
 
-Ask an Agent about a project, review its work and close the Session.
+Our calculator gives `-1` for `add(2, 3)`. It should give `5`.
+Ask an Agent for a fix. Reject it once. Then accept the change
+and check the saved file in a second Session.
 
-- [Try LouiseLM in your browser](https://louiselm.com/demo/)
-  and follow the demo steps. The demo runs Neovim and LouiseLM with scripted
-  replies. No Agent or Provider is connected.
-- **In Neovim**, open a project you can share with your Agent. Run
-  `:LouiselmTutor` to keep these instructions handy. The bundled lesson
-  opens with editing disabled.
+[Try LouiseLM in your browser](https://louiselm.com/demo/) without a live
+Agent. The replay keeps your input in the tab.
 
-## Check your setup
+For the live lesson, run `:LouiselmTutor` in Neovim. It opens this guide
+with editing disabled. You can read it without an Agent. Nothing is sent.
 
-Run `:checkhealth louiselm`. If your Agent or its executable is missing,
-follow the [onboarding guide](onboarding.md) and check again.
+## Before you start
 
-Attention, Beads, capture, skill invocation and phone Session actions start
-disabled. Health lists their settings and prerequisites. Approved phones can
-read Sessions without enabling actions. To allow actions, add
-`phone_control = { enabled = true },` in `setup` and approve **Operate Sessions**
-in `:LouiselmPhone`.
-See `:help louiselm-optional-capabilities`.
+**Already use another Agent?** Keep it for both Sessions. Check its costs,
+privacy and permissions. Skip the OpenCode setup and free Model checks.
+If you need help, run `:checkhealth louiselm` or see the [setup guide](onboarding.md).
 
-## Try a first prompt
+**Free example** — the maintainer used OpenCode 2.7.0 with
+**Muse Ember 1.1 Free** on Linux, signed out. Follow the
+[OpenCode v2 setup](onboarding.md#try-meta-without-an-account) up to
+`:LouiselmTutor` if you need it.
 
-Check your Agent's settings and LouiseLM permission policy before you send.
-An automatic approval can let a command run or a file change without a picker.
+OpenCode can send your text, code and context to a Provider. On 29 December
+2026 the [privacy terms](https://opencode.ai/docs/console/models/#privacy)
+for this Model said the Provider keeps data for 30 days and does not use it
+for training. The [offer](https://opencode.ai/docs/console/models/#free-models)
+is temporary. It depends on your region and has a
+[daily request limit](https://opencode.ai/console/go).
 
-Run `:LouiselmChat` (default shortcut `<leader>lc`). Wait for **Ready**.
-If the Session options menu opens, press Esc to keep the defaults.
-In Normal mode, press Enter to start typing after `>` and any context chips.
-In Insert mode, type this and press Enter to send. If you pressed Enter
-too early, your draft stays at `>`. Press Enter again when ready.
+**Check permissions** — your Agent and LouiseLM can allow edits and
+commands without asking. The sample folder does not limit the Agent's
+access. The maintainer's trial blocked shell commands and asked before
+editing the calculator. Check [OpenCode permissions](https://opencode.ai/docs/permissions/).
+If your settings skip review or you are unsure, use the browser demo.
+
+## Make a fresh copy
+
+Use a terminal with Bash or Zsh and `diff`. Leave your own projects closed
+in the lesson editor.
+
+**In Neovim** — run this from the Tutor in Normal mode. Copy the
+`export sample=…` line it prints. It points to the bundled sample.
+
+```vim
+:echo 'export sample=' .. shellescape(expand('%:p:h:h') .. '/demo/sample')
+```
+
+**In the terminal** — if you used the trial setup, quit that editor
+with `:qa` first. Use the same terminal to keep `$trial`.
+Paste the line and press Enter.
+For OpenCode, run `opencode --version`. Stop unless it shows version 2.
+
+Run these lines to copy only the three sample files into an empty folder.
+Save the path they print. Stop on any error.
+
+```sh
+work=$(mktemp -d "$HOME/louiselm-calc.XXXXXXXX") &&
+  printf '%s\n' "$work" &&
+  mkdir "$work/lua" "$work/tests" &&
+  cp "$sample/README.md" "$work/" &&
+  cp "$sample/lua/calculator.lua" "$work/lua/" &&
+  cp "$sample/tests/calculator_spec.lua" "$work/tests/" &&
+  cd "$work"
+```
+
+**Your usual Neovim** — run `nvim lua/calculator.lua` in that terminal.
+
+**Trial** — use this command in the new folder instead. The trial uses
+separate settings. Check the permissions that apply there.
+
+```sh
+test -f "${trial:?}/quickstart.lua" &&
+  XDG_CONFIG_HOME="$trial/config" XDG_DATA_HOME="$trial/data" \
+  XDG_STATE_HOME="$trial/state" XDG_CACHE_HOME="$trial/cache" \
+  nvim -u "$trial/quickstart.lua" lua/calculator.lua
+```
+
+Look for `return left - right`. To keep these steps handy, run
+`:tabnew`, then `:LouiselmTutor`. In Normal mode, `gt` switches tabs.
+Return to the calculator.
+
+## Ask for the fix
+
+**Normal mode** — from `lua/calculator.lua`, run `:LouiselmChat`. Choose
+your Agent if asked. In a numbered menu, type the number and press Enter.
+
+**Settings** — wait for **Ready** or the Session options menu.
+Type your question only at `>` in Chat.
+
+- **OpenCode** — choose **Model**, then **Muse Ember 1.1 Free**.
+  Check the name when the menu returns. Press Esc to close it.
+  No menu? Press Esc in Chat and run `:LouiselmSessionOptions`.
+- **Another Agent** — press Esc to keep your settings. If there is
+  no menu, go straight to Chat.
+
+**Stop** if the free Model is missing, different or hard to verify in
+either OpenCode Session. Also stop for a region, capacity or quota warning,
+or a request to log in or pay. Do not retry or pick a substitute.
+[Close the lesson](#close-and-reset) and
+[use the browser demo](https://louiselm.com/demo/). The link sends none of
+your text.
+
+**In Chat** — press Esc for Normal mode. Run `:LouiselmMentionBuffer`.
+Check the path at `>`. It must end in `lua/calculator.lua`. If it names
+the Tutor, close the Session and start Chat from the calculator.
+
+**Type** — in Normal mode, press Enter to type after the label at `>`.
+If you are already in Insert mode, start typing there.
 
 ```text
-Explain what this project does in three sentences. Do not change any files.
+find and fix the calculator bug
 ```
 
-The reply appears as it arrives. Check the explanation against a project
-file. Press Esc to leave Insert mode before using commands or shortcuts.
-To stop the current turn, use `:LouiselmCancel` (`<leader>lC`).
-The Session stays with the Agent that started it.
+**Send** — press Enter in Insert mode. If you pressed it too early and
+your draft is still at `>`, wait for **Ready** and press Enter again.
 
-Start a prompt with `/` to see commands the Agent offers in this Session.
-For example, type `/au` if it offers `/audit`. Use Neovim's `Ctrl-n` and
-`Ctrl-p` to choose a match and `Ctrl-y` to accept it, or keep typing.
-Press Enter to send. A slash inside a sentence is ordinary text.
+## Reject the first edit
 
-## Permissions
+**Review** — look for just this change in `lua/calculator.lua`.
 
-An Agent can still request a safety check in Bypass Permissions mode.
+```diff
+-  return left - right
++  return left + right
+```
 
-When the Agent asks for approval and the policy calls for your decision,
-review the command or request title before choosing. Long commands open in
-a scrollable window. With Snacks, all commands open there because the picker
-width depends on your layout. If the Agent gives a reason, LouiseLM shows it
-with the reported mode when available.
-Press `q` or Escape in that window to see the choices. **View request details**
-lets you review the command, reason and any directory or pattern scope again.
-Press `q` or Escape there to return. Neither step answers the request.
+**Press `d`** to reject the edit. If asked, reject just this request.
+Decline any other change or command and stop. If no review appears,
+an automatic edit may already be on disk.
 
-Use `:LouiselmPermissions` (`<leader>lp`) to inspect or revoke remembered
-choices. Review the result of an approved action separately.
-
-## Give the Agent context
-
-Queue context, check the prompt and send a follow-up. For example, select
-a passage and ask how it supports the Agent's explanation.
-
-| Command | Default shortcut | Context for your next prompt |
-| --- | --- | --- |
-| `:LouiselmMentionBuffer` | `<leader>lb` | Current file path |
-| `:LouiselmDiagnostics` | `<leader>ld` | Diagnostics from that file |
-| `:LouiselmPickFile` | `<leader>lf` | File path for the Session that opened the picker |
-| `:LouiselmSendSelection` | Visual `<leader>ls` | Selected text |
-
-In Chat, `:LouiselmMentionBuffer` and `:LouiselmDiagnostics` use the file
-you opened Chat from.
-
-The file search runs in the background. Repeat `:LouiselmPickFile` or switch
-Sessions to cancel a search in progress. Once the picker opens, choose a
-path or cancel in the picker. The `[context: path: …]` label means the Agent
-will receive the path as text. Picking a PNG sends no image data.
-
-Erase an item's `[context: …]` label to leave it out of your next prompt.
-You can undo the edit before sending. If two selections have the same label
-and you erase one, LouiseLM stops and lists the attachments in the order
-you added them. Choose which one to remove, check the prompt and send again.
-Editing the draft leaves prompts already in the queue alone.
-
-To edit in place, select characters or whole lines and press `<leader>le`.
-Type an instruction and press Enter, or Escape to cancel. Inline keeps the
-selection in place until the reply is complete. Press `u` once to undo the
-whole replacement. Run `:LouiselmCancel` while waiting to keep the original.
-
-Inline follows lines you add or remove above the selection. If you edit
-the selection or delete the source buffer, Inline warns you and skips the
-replacement. Select again to retry. For `:LouiselmSendSelection` or
-`:LouiselmInline` in Visual mode, type `:` and keep Neovim's `'<,'>` range.
-
-## Review a change
-
-Run `:LouiselmSessionOverview` (`<leader>lsO`) from the chat. The left
-sidebar lists successful edits the Agent reported for this Session, including
-restored history. The totals use the edit details the Agent supplied.
-Replacing one line shows `+1 -1`, with or without a final newline.
-Patch headers and unchanged lines alone do not add a file to the list.
-A file can still appear when the Agent gives no line details. Check
-the file on disk to confirm its current contents.
-
-After a live edit, Chat asks Neovim to check the affected open file.
-With `autoread` enabled, a clean buffer picks up the new text. If you have
-unsaved changes, Chat warns you and leaves your buffer alone. Compare your
-text with the file on disk before saving. Restoring history skips these checks.
-
-- Press Enter on a file or edit to jump there. Jumps reuse the numbered
-  window below the sidebar. The chat stays on the right.
-- Press `d` on an edit for a read-only preview. Line numbers refer to the
-  file at the time of the edit. On a file heading, `d` shows the latest
-  patch. Close the preview with `d` or `q`.
-- In the sidebar, `r` refreshes, `s` returns to chat and `q` or Escape closes
-  the sidebar. The file stays open. Visiting a file or preview keeps the
-  sidebar open. Switching Sessions closes it. Reopen it from the chat
-  you want to inspect.
-
-## Switch or close Sessions
-
-In Normal mode, use `:LouiselmSessionNew` (`<leader>lsn`) to start another Session and
-`:LouiselmSessionSwitch` (`<leader>lsw`) to switch between attached Sessions.
-In the trial, `<leader>` is `\`. Type `\lsw` and choose the first Session.
-
-**Closing discards the chat buffer and drafts.** Run `:LouiselmSessionClose`
-(`<leader>lsx`) when finished. An idle Session without queued work can
-close immediately. Active or queued work triggers a native Close/Keep
-confirmation, even during a permission request. Press `c` to close.
-Press `k`, Enter or Escape to keep the Session.
-
-To close a group, supply the local IDs. Tab completes attached Sessions.
+**Check the files** — wait for **Your turn** in the chat bar. Press Esc
+and run this command to compare the files on disk with the originals.
 
 ```vim
-:LouiselmSessionClose session-3 session-4 session-5
+:!diff -ru "$sample" .
 ```
 
-Explicit IDs always give one confirmation with active and queued work
-marked. An unknown ID or a changed selection stops the whole group.
-Duplicate IDs close once. Keep or Escape closes nothing.
+Expect no differences. Press Enter to return. If the files changed or you
+missed the review, stop here and practise in the browser.
 
-Closing stops local work and discards queued prompts. If LouiseLM warns
-that it could not confirm queue removal, the saved queue may remain for
-review. Each dedicated Agent process stops on close. With
-`share_delegated_process`, the shared process stops when its last worker
-closes. Resume depends on Agent support.
+## Try once more
 
-## Continue learning
+**Type** — when nothing is waiting, press Enter in Normal mode to type at `>`.
 
-Open `:help louiselm` for skills, Session options, Resume, transcript
-export and the headless API. This guide lists default shortcuts. Your
-configuration can change or disable them.
+```text
+Try the calculator fix again.
+```
 
-To edit your own copy in a local Neovim, save it to an unused path in
-an existing directory. Enable editing only after the save succeeds.
+**Send** — press Enter in Insert mode. The retry went straight to review
+in the live run. If you see a waiting message, check
+[the queue](reference.md#the-queue). Do not send a second copy.
+
+**Press `a`** only for the same one-line fix. If a menu opens, select
+**Allow once** and press Enter. For a different edit, press `d` and stop.
+
+**Check the files** — wait for **Your turn**. Press Esc and run the same command.
 
 ```vim
-:saveas ~/.config/nvim/louiselm-tutorial.md
-:setlocal modifiable
+:!diff -ru "$sample" .
 ```
 
-## Optional Snacks picker
+Expect only the change from `-` to `+` shown above. Here, `shell returned 1`
+means `diff` found a difference. Press Enter to return. Stop if the fix
+is missing or anything else changed.
 
-Add this entry to `picker.sources.select.kinds` in your Snacks configuration.
-Tab marks a row and advances. Ctrl-d closes the picker and asks you to
-confirm closing the marked Sessions, or the cursor row if none are marked.
-Enter still switches Sessions.
+## Check the fix in a second Session
 
-Status cells use the window bar highlights. Many themes show blue for
-working, yellow for an unseen response or pending permission, and green
-for ready. Other pickers can use the `louiselm_session` kind and the
-`id` and `label` fields. The group command works without a picker plugin.
+**Normal mode** — run `:LouiselmSessionNew`. Choose the same Agent.
+Repeat the settings check above. For OpenCode, confirm **Muse Ember 1.1 Free**
+again before sending anything.
 
-```lua
-louiselm_session = {
-  actions = {
-    close_sessions = function(picker)
-      local ids = {}
-      for _, item in ipairs(picker:selected({ fallback = true })) do
-        ids[#ids + 1] = item.item.id
-      end
-      if #ids == 0 then
-        return
-      end
-      picker:close()
-      vim.schedule(function()
-        vim.api.nvim_cmd({ cmd = "LouiselmSessionClose", args = ids }, {})
-      end)
-    end,
-  },
-  win = {
-    input = {
-      keys = { ["<C-d>"] = { "close_sessions", mode = { "n", "i" }, desc = "Close selected Sessions" } },
-    },
-    list = {
-      keys = { ["<C-d>"] = { "close_sessions", desc = "Close selected Sessions" } },
-    },
-  },
-},
+**Type** — at `>`, press Enter if you are in Normal mode. Type one message.
+
+```text
+Read lua/calculator.lua and tests/calculator_spec.lua. Does the saved code satisfy add(2, 3) == 5? Explain briefly. Do not edit files or run commands.
 ```
+
+**Send** — press Enter in Insert mode. Decline any edit or command.
+
+**Check the answer** — `left + right` gives `5` for `2` and `3`.
+That matches the test. In the second live Session the Agent only read
+the two files. It did not run the calculator or the tests.
+
+**Switch back** — press Esc and run `:LouiselmSessionSwitch`. Choose
+the first Session (`1` then Enter in the trial). Look for your retry.
+Press Esc and run `:!diff -ru "$sample" .` again. Expect the same fix.
+
+## Close and reset
+
+1. If a settings menu is open, press Esc until you see Chat. To stop a
+   turn, run `:LouiselmCancel` in Normal mode. Wait for work to stop.
+2. Press Esc for Normal mode and run `:LouiselmSessionClose`. Closing
+   discards drafts and queued prompts. If unsure, choose **Keep**.
+3. If another lesson chat appears, it can open in Insert mode. Press
+   Esc again and repeat step 2. Wait until all lesson chats are closed.
+   Only then quit the lesson editor with `:qa`.
+
+In the same terminal, run `cd "$HOME"` and `printf '%s\n' "$work"`.
+Check that the path matches the folder you saved. Move only that folder
+to the trash. To reset, repeat the copy and launch commands in this
+terminal. You should see `return left - right` again. When done with
+the trial, [remove it separately](onboarding.md#remove-it).
+
+**More help** — [send context](reference.md#context-in-chat),
+[review permissions](reference.md#permission-requests),
+[inspect edits](reference.md#review-a-change) or
+[close several Sessions](reference.md#close-and-rename-sessions).
+
+**Shortened example** — the prompts and diff come from the live run on
+29 December 2026. We kept the original English. We omitted the replies,
+tool details, outer spaces and three stray backticks after the last prompt.
+Your Agent may answer differently.

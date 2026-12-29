@@ -4,9 +4,12 @@ title: Documentation
 
 # Documentation
 
-[Try the scripted demo](https://louiselm.com/demo/) without an account, or
-[set up your first chat](onboarding.md) in Neovim. Then open the
-[Tutor](tutorial.md) with `:LouiselmTutor` to try a task.
+- [Try LouiseLM in your browser](https://louiselm.com/demo/). Practise
+  reviewing a calculator fix. The replay uses no live Agent or account.
+- [Set up your first chat](onboarding.md) in Neovim. Then open the
+  [calculator Tutor](tutorial.md) with `:LouiselmTutor`. Ask your Agent
+  for the fix, reject it once and check what changes on disk. Start a
+  second Session to check the saved code.
 
 ## See how it works
 

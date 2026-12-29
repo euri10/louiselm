@@ -3,7 +3,7 @@
 Use the Codex quickstart below to open a chat in a separate Neovim profile.
 For a free Model without an account, [try Meta with OpenCode v2](#try-meta-without-an-account).
 To explore without installing anything, [try LouiseLM in your browser](https://louiselm.com/demo/).
-The demo uses scripted replies and connects to no Provider.
+The browser demo lets you review a calculator fix without a live Agent.
 
 ## Prerequisites
 
@@ -97,12 +97,10 @@ test -f "${trial:?}/quickstart.lua" &&
 ```
 
 Run these commands in Neovim. The health check reports the `codex-acp`
-version in `:messages` when it finishes. The [Tutor](tutorial.md) gives
-you a first task.
+version in `:messages` when it finishes.
 
 ```vim
 :checkhealth louiselm
-:LouiselmTutor
 :LouiselmChat
 ```
 
@@ -115,7 +113,10 @@ Press Esc to leave Insert mode before [starting another Session](#after-your-fir
 
 If Codex asks you to sign in, close the trial, check `codex-acp cli login status`
 in the same terminal and finish signing in before starting Neovim again.
-You can read the Tutor without an Agent.
+
+To practise reviewing an edit, open the [calculator Tutor](tutorial.md)
+with `:LouiselmTutor`. You can read it without an Agent. Start the exercise
+in a fresh copy of the sample.
 
 Neovim tries to connect to the local phone-control service after setup.
 Phone actions are off by default. You can [set up Android](#answer-from-android)
@@ -210,17 +211,24 @@ agents = {
 },
 ```
 
-Use the trial launch command in the same terminal. Run `:LouiselmChat`.
-In the first menu choose **Model**, then **Muse Ember 1.1 Free**.
-Use `:LouiselmSessionOptions` to reopen the menu. If the free choice is
-missing, stop. Press Esc to close the menu, then Enter to type at `>`.
-Send `Reply only with OK. Do not use tools.` with Enter.
-
 This [free offer](https://opencode.ai/docs/console/models/#free-models)
 is temporary and depends on your region. It has a [daily limit](https://opencode.ai/console/go).
-The provider keeps data for 30 days and does not use it for training.
-Use invented examples. Check [OpenCode permissions](https://opencode.ai/docs/permissions/)
-before asking for edits.
+OpenCode can send text, code and context to a Provider. On 29 December 2026,
+the [privacy terms](https://opencode.ai/docs/console/models/#privacy) for
+this Model said the Provider keeps data for 30 days and does not use it
+for training. Use invented examples. Check [OpenCode permissions](https://opencode.ai/docs/permissions/)
+before asking for edits. Commands and edits can run automatically.
+
+Use the [trial launch command](#download-the-example) in the same terminal.
+Choose one path.
+
+- **Calculator** — run `:LouiselmTutor`. Follow the
+  [lesson](tutorial.md#make-a-fresh-copy) to make a fresh copy.
+- **First message** — in the empty folder, run `:LouiselmChat`.
+  Choose **Model**, then **Muse Ember 1.1 Free**. Use
+  `:LouiselmSessionOptions` to reopen the menu. If you cannot confirm
+  the free choice, stop. Press Esc to close the menu, then Enter in Normal
+  mode to type at `>`. Send `Reply only with OK. Do not use tools.` with Enter.
 
 ### Claude Agent ACP: API key path
 
