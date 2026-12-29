@@ -223,30 +223,46 @@ a {
   font-size: 1.1rem;
 }
 
-.guide-step > .body,
-.guide-step > .action,
-.guide-step > .check {
-  margin: 0.45rem 0;
+.step-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.45rem 1rem;
+  align-items: baseline;
+  margin: 0.6rem 0 0;
   font-size: 0.875rem;
   line-height: 1.4;
 }
 
-.guide-step > .body {
-  color: #d4c9ca;
+.step-details > dt {
+  color: #ffb0a8;
+  font-weight: 650;
 }
 
-.guide-step > .action {
-  padding: 0.5rem;
-  border-radius: 0.5rem;
+.step-details > dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.step-details > .input {
+  padding: 0.3rem 0.55rem;
+  border-left: 3px solid #ff8f85;
   color: #fff;
   background: #272126;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font: 1rem/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  user-select: all;
 }
 
-.guide-step > .check {
-  margin-bottom: 0;
+.step-details kbd {
+  padding: 0.05rem 0.3rem;
+  border: 1px solid #786269;
+  border-radius: 0.25rem;
+  background: #30272c;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.step-details > .check {
   color: #b7d9b8;
-  font-size: 0.9rem;
 }
 
 .guide-actions {
@@ -394,6 +410,32 @@ a {
 noscript {
   display: block;
   padding: 2rem;
+}
+
+@media (max-height: 50rem) {
+  .guide-step {
+    padding-block: 0.35rem;
+  }
+
+  .step-details {
+    margin-top: 0.3rem;
+    row-gap: 0.25rem;
+  }
+
+  .status-banner {
+    margin-top: 0.25rem;
+    padding-top: 0.25rem;
+  }
+
+  /* The Enhanced Session picker needs at least 18 rows for all four Sessions. */
+  .editor-panel > .bar {
+    padding-block: 0.5rem;
+  }
+
+  .editor-panel > .grid {
+    padding-block: 0.25rem;
+    line-height: 1.2;
+  }
 }
 
 @media (max-width: 63.99rem) {

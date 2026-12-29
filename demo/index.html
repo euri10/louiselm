@@ -38,11 +38,20 @@
         </section>
         <div class="guide-stage">
           <section id="guide-step" class="guide-step" hidden aria-live="polite" aria-labelledby="step-title">
-            <p id="step-progress" class="progress">Step 1 of 10 · about 7 minutes</p>
-            <h2 id="step-title" class="title">Ask about the bug</h2>
-            <p id="step-body" class="body">A disposable Lua project is already attached to this Session.</p>
-            <p id="step-action" class="action">Focus Neovim, press i, type anything about the bug, then press Enter.</p>
-            <p id="step-check" class="check">Waiting for the real diff review…</p>
+            <p id="step-progress" class="progress"></p>
+            <h2 id="step-title" class="title"></h2>
+            <dl class="step-details">
+              <dt id="step-focus-label"></dt>
+              <dd id="step-focus"></dd>
+              <dt id="step-input-label"></dt>
+              <dd id="step-input" class="input"></dd>
+              <dt id="step-keys-label"></dt>
+              <dd id="step-keys"></dd>
+              <dt id="step-result-label"></dt>
+              <dd id="step-result"></dd>
+              <dt id="step-check-label"></dt>
+              <dd id="step-check" class="check"></dd>
+            </dl>
           </section>
           <div class="guide-actions">
             <button id="type-action" class="action-button -primary" hidden type="button">Type it for me</button>

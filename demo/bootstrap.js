@@ -22,8 +22,15 @@
 		step: document.getElementById('guide-step'),
 		stepProgress: document.getElementById('step-progress'),
 		stepTitle: document.getElementById('step-title'),
-		stepBody: document.getElementById('step-body'),
-		stepAction: document.getElementById('step-action'),
+		stepFocusLabel: document.getElementById('step-focus-label'),
+		stepFocus: document.getElementById('step-focus'),
+		stepInputLabel: document.getElementById('step-input-label'),
+		stepInput: document.getElementById('step-input'),
+		stepKeysLabel: document.getElementById('step-keys-label'),
+		stepKeys: document.getElementById('step-keys'),
+		stepResultLabel: document.getElementById('step-result-label'),
+		stepResult: document.getElementById('step-result'),
+		stepCheckLabel: document.getElementById('step-check-label'),
 		stepCheck: document.getElementById('step-check'),
 		typeAction: document.getElementById('type-action'),
 		skipStep: document.getElementById('skip-step'),
@@ -56,8 +63,20 @@
 			statusLabel: 'Status',
 			install: 'Install LouiseLM locally',
 			type: 'Type it for me',
-			firstPrompt: 'Find and fix the calculator bug.',
-			retryPrompt: 'Try the calculator fix again.',
+			focus: 'Focus',
+			prompt: 'Type this',
+			command: 'Run',
+			keys: 'Press',
+			result: 'What happens',
+			check: 'Progress',
+			readyToSend: 'Text ready. Press Enter in Neovim to send.',
+			readyToRun: 'Command ready. Press Enter in Neovim to run it.',
+			keptDraft: 'Your draft is unchanged. Finish it in Neovim.',
+			verified: 'Verified in Neovim.',
+			skippedTitle: 'End of the tour',
+			skippedBody: 'You skipped some steps. Replay the tour to try them all.',
+			notInChat: 'Return to the chat in Neovim to use assisted typing.',
+			commandFocus: 'Click Neovim. Press Esc for Normal mode, then type the command with its colon.',
 			scriptedProposal: 'I inspected the attached calculator',
 			scriptedRejected: 'No file changed.',
 			scriptedHandoff: 'Handoff received.',
@@ -86,64 +105,80 @@
 			steps: [
 				{
 					title: 'Ask about the bug',
-					body: 'A disposable Lua project is already attached to your-codex-here.',
-					action: 'Focus Neovim, press i, type anything about the bug, then press Enter.',
-					check: 'Waiting for the real diff review…',
+					prompt: 'Find and fix the calculator bug.',
+					focus: 'Click Neovim below. The calculator file is already attached.',
+					keys: 'In Normal mode, press `Shift+A` to start typing. Then press `Enter` to send.',
+					result: 'The Agent proposes a change to calculator.lua and waits for your review.',
+					check: 'Waiting for the first review to open.',
 				},
 				{
 					title: 'Reject the first edit',
-					body: 'This is LouiseLM’s real permission-backed diff buffer. The Agent cannot edit until you decide.',
-					action: 'Press d to reject. The file must remain unchanged.',
-					check: 'Waiting for a rejection with no file change…',
+					focus: 'Click the calculator review in Neovim. Compare − with +.',
+					keys: 'In Normal mode, press `d` to reject the change.',
+					result: 'The review closes. The file still contains left - right.',
+					check: 'Waiting for rejection and an unchanged file.',
 				},
 				{
 					title: 'Retry the turn',
-					body: 'Rejection returns control to the same Session; no hidden action was applied.',
-					action: 'At the prompt, type another non-empty request and press Enter.',
-					check: 'Waiting for the second diff review…',
+					prompt: 'Try the calculator fix again.',
+					focus: 'Click Neovim below. Use the same Fix calculator chat.',
+					keys: 'In Normal mode, press `Shift+A` to start typing. Then press `Enter` to send.',
+					result: 'A second proposal opens for review. The file is still unchanged.',
+					check: 'Waiting for the second review to open.',
 				},
 				{
 					title: 'Accept the reviewed edit',
-					body: 'The proposal is still one visible line: subtraction becomes addition.',
-					action: 'Press a. The accepted edit will change the in-memory file.',
-					check: 'Waiting for calculator.lua to contain left + right…',
+					focus: 'Click the second calculator review in Neovim. Check the change to +.',
+					keys: 'In Normal mode, press `a` to accept the change.',
+					result: 'The copy of calculator.lua in this tab now returns left + right.',
+					check: 'Waiting for the file to change.',
 				},
 				{
 					title: 'Resume a saved Session',
-					body: 'Resume discovers Agent-side history and replays it into a separate LouiseLM buffer.',
-					action: 'Run :LouiselmResume, choose the seeded Session, then press Enter.',
-					check: 'Waiting for source=loaded and replayed turns…',
+					core: '`Enter`, then `1` for scripted-resume-1 and `Enter`.',
+					enhanced: '`Enter`, then `Enter` again on scripted-resume-1.',
+					result: 'The saved conversation opens in a separate chat.',
+					check: 'Waiting for the saved messages.',
 				},
 				{
 					title: 'Create a Session on another Agent',
-					body: 'Sessions are independent. Agent names choose which configured adapter owns each one.',
-					action: 'Run :LouiselmSessionNew, choose your-claude-here, then press Enter.',
-					check: 'Waiting for a your-claude-here Session…',
+					core: '`Enter`, then `2` for your-claude-here and `Enter`.',
+					enhanced: '`Enter`, then `Down` to your-claude-here and `Enter`.',
+					result: 'A new chat opens with your-claude-here. The other Sessions stay open.',
+					check: 'Waiting for the new Session.',
 				},
 				{
 					title: 'Switch back without losing either Session',
-					body: 'Switching changes the active buffer; it does not flatten or discard either transcript.',
-					action: 'Run :LouiselmSessionSwitch and choose the original Fix calculator Session.',
-					check: 'Waiting for the original Session…',
+					core: '`Enter`, then `1` for Fix calculator and `Enter`.',
+					enhanced: '`Enter`, then `Up` twice to Fix calculator and `Enter`.',
+					result: 'You return to Fix calculator with its conversation intact.',
+					check: 'Waiting for the original Session.',
 				},
 				{
 					title: 'Inspect a simulated Agent limit',
-					body: 'The demo has now published a local reached-limit event for your-codex-here.',
-					action: 'Run :LouiselmLimits to inspect the normal account-limit buffer.',
-					check: 'Waiting for the reached rate_limit detail…',
+					keys: '`Enter` to open the limits for your-codex-here.',
+					result: 'The limits view briefly shows “Reached: rate_limit” before the tour moves on.',
+					check: 'Waiting for the simulated limit.',
 				},
 				{
 					title: 'Review a Handoff to another Agent',
-					body: 'A Handoff creates a target Session, then lets you edit the compact transcript and takeover task.',
-					action:
-						'Run :LouiselmHandOff, choose your-claude-here, replace the takeover-task placeholder, then press Ctrl-S.',
-					check: 'Waiting for the reviewed Handoff to reach its target Session…',
+					core: '`Enter`, then `2` for your-claude-here and `Enter`.',
+					enhanced: '`Enter`, then `Down` to your-claude-here and `Enter`.',
+					result: 'A Handoff draft opens. Review it before sending the task to the other Agent.',
+					check: 'Waiting for the Handoff draft.',
+					draft: {
+						focus: 'Click the Handoff draft in Neovim. Replace the takeover task.',
+						keys: 'In Normal mode, type /replace. Press `Enter`, `h`, then `Shift+C`. Type the task. Press `Esc`, then `Ctrl+S`.',
+						result: 'The other Agent receives the task and the conversation in a new Session.',
+						check: 'Waiting for the other Agent to confirm receipt.',
+					},
 				},
 				{
 					title: 'Return to the original Session',
-					body: 'The Handoff target remains separate and the source Session is still available.',
-					action: 'Run :LouiselmSessionSwitch and choose Fix calculator.',
-					check: 'Waiting for the original Session one last time…',
+					core: '`Enter`, then `1` for Fix calculator and `Enter`.',
+					enhanced: '`Enter`, then `Up` three times to Fix calculator and `Enter`.',
+					result: 'Fix calculator reopens. The Handoff stays in its own Session.',
+					check: 'Waiting for the original Session.',
 				},
 			],
 		},
@@ -161,8 +196,20 @@
 			statusLabel: '状态',
 			install: '在本机安装 LouiseLM',
 			type: '帮我输入',
-			firstPrompt: '查找并修复计算器错误。',
-			retryPrompt: '请再次尝试修复计算器。',
+			focus: '焦点',
+			prompt: '输入内容',
+			command: '运行命令',
+			keys: '按键',
+			result: '预期结果',
+			check: '当前进度',
+			readyToSend: '已输入提示。请在 Neovim 中按 Enter 发送。',
+			readyToRun: '已输入命令。请在 Neovim 中按 Enter 运行。',
+			keptDraft: '已保留草稿，请在 Neovim 中继续编辑。',
+			verified: '已在 Neovim 中验证。',
+			skippedTitle: '导览结束',
+			skippedBody: '你跳过了部分步骤。可以重新开始，尝试所有步骤。',
+			notInChat: '请回到 Neovim 的聊天窗口后再使用辅助输入。',
+			commandFocus: '点击 Neovim，按 Esc 进入普通模式，然后输入含冒号的命令。',
 			scriptedProposal: '我检查了已附加的计算器',
 			scriptedRejected: '文件没有变化。',
 			scriptedHandoff: '已收到 Handoff。',
@@ -189,64 +236,80 @@
 			steps: [
 				{
 					title: '询问代码错误',
-					body: '一次性 Lua 项目已附加到 your-codex-here。',
-					action: '聚焦 Neovim，按 i，输入任何与错误有关的内容，然后按 Enter。',
-					check: '正在等待真实的差异审查…',
+					prompt: '查找并修复计算器错误。',
+					focus: '点击下方的 Neovim。计算器文件已附加。',
+					keys: '在普通模式下按 `Shift+A` 开始输入，输入后按 `Enter` 发送。',
+					result: 'Agent 提出对 calculator.lua 的修改，等待你审查。',
+					check: '正在等待第一次审查打开。',
 				},
 				{
 					title: '拒绝第一次修改',
-					body: '这是 LouiseLM 真实的权限差异缓冲区；在你决定前，Agent 无法修改文件。',
-					action: '按 d 拒绝；文件必须保持不变。',
-					check: '正在等待拒绝且文件不变…',
+					focus: '点击 Neovim 中的计算器修改审查窗口。对比 − 和 +。',
+					keys: '在普通模式下按 `d` 拒绝修改。',
+					result: '审查窗口关闭。文件中仍然是 left - right。',
+					check: '正在等待你拒绝修改并确认文件未变。',
 				},
 				{
 					title: '重试这一轮',
-					body: '拒绝后会回到同一 Session，任何隐藏修改都不会发生。',
-					action: '在提示行输入另一条非空请求，然后按 Enter。',
-					check: '正在等待第二次差异审查…',
+					prompt: '请再次尝试修复计算器。',
+					focus: '点击下方 Neovim，回到原来的 Fix calculator 对话。',
+					keys: '在普通模式下按 `Shift+A` 开始输入，输入后按 `Enter` 发送。',
+					result: '第二次修改提案打开，等待你审查。文件还没有改变。',
+					check: '正在等待第二次审查打开。',
 				},
 				{
 					title: '接受审查后的修改',
-					body: '提案仍只有一行：把减法改为加法。',
-					action: '按 a；接受后会修改内存文件。',
-					check: '正在等待 calculator.lua 出现 left + right…',
+					focus: '点击 Neovim 中的第二次审查窗口。确认运算符改为 +。',
+					keys: '在普通模式下按 `a` 接受修改。',
+					result: '此标签页中的 calculator.lua 现在返回 left + right。',
+					check: '正在等待文件更新。',
 				},
 				{
 					title: '恢复已保存的 Session',
-					body: 'Resume 会发现 Agent 端历史，并在独立的 LouiseLM 缓冲区中重放。',
-					action: '运行 :LouiselmResume，选择预置 Session，然后按 Enter。',
-					check: '正在等待 source=loaded 与重放内容…',
+					core: '按 `Enter`，再按 `1` 选择 scripted-resume-1，按 `Enter` 确认。',
+					enhanced: '按 `Enter`，选中 scripted-resume-1 后再按 `Enter`。',
+					result: '已保存的对话在单独的聊天窗口中打开。',
+					check: '正在等待加载已保存的消息。',
 				},
 				{
 					title: '在另一个 Agent 上创建 Session',
-					body: '各 Session 相互独立；Agent 名称决定由哪个已配置适配器负责。',
-					action: '运行 :LouiselmSessionNew，选择 your-claude-here，再按 Enter。',
-					check: '正在等待 your-claude-here Session…',
+					core: '按 `Enter`，再按 `2` 选择 your-claude-here，按 `Enter` 确认。',
+					enhanced: '按 `Enter`，再按 `下方向键` 选择 your-claude-here，按 `Enter` 确认。',
+					result: '与 your-claude-here 的新对话打开。其他 Session 仍然保留。',
+					check: '正在等待新 Session。',
 				},
 				{
 					title: '切回且不丢失 Session',
-					body: '切换只改变当前缓冲区，不会合并或丢弃任何对话记录。',
-					action: '运行 :LouiselmSessionSwitch，并选择原始 Fix calculator Session。',
-					check: '正在等待原始 Session…',
+					core: '按 `Enter`，再按 `1` 选择 Fix calculator，按 `Enter` 确认。',
+					enhanced: '按 `Enter`，再按两次 `上方向键` 选择 Fix calculator，按 `Enter` 确认。',
+					result: '回到 Fix calculator，原有对话仍然保留。',
+					check: '正在等待切回原始 Session。',
 				},
 				{
 					title: '查看模拟的 Agent 限额',
-					body: '演示刚刚为 your-codex-here 发布了本地限额耗尽事件。',
-					action: '运行 :LouiselmLimits，查看正常的账户限额缓冲区。',
-					check: '正在等待 rate_limit 详情…',
+					keys: '按 `Enter` 查看 your-codex-here 的限额。',
+					result: '限额窗口短暂显示“Reached: rate_limit”，随后导览进入下一步。',
+					check: '正在等待模拟限额。',
 				},
 				{
 					title: '审查交给另一个 Agent 的 Handoff',
-					body: 'Handoff 会创建目标 Session，并允许你编辑压缩后的对话与接管任务。',
-					action:
-						'运行 :LouiselmHandOff，选择 your-claude-here，替换 takeover task 占位符，然后按 Ctrl-S。',
-					check: '正在等待目标 Session 收到已审查的 Handoff…',
+					core: '按 `Enter`，再按 `2` 选择 your-claude-here，按 `Enter` 确认。',
+					enhanced: '按 `Enter`，再按 `下方向键` 选择 your-claude-here，按 `Enter` 确认。',
+					result: 'Handoff 草稿打开。请先审查，再将任务发送给另一个 Agent。',
+					check: '正在等待 Handoff 草稿。',
+					draft: {
+						focus: '点击 Neovim 中的 Handoff 草稿，替换接手任务。',
+						keys: '在普通模式下输入 /replace，依次按 `Enter`、`h`、`Shift+C`。输入任务后按 `Esc`，再按 `Ctrl+S`。',
+						result: '另一个 Agent 在新 Session 中收到任务和对话内容。',
+						check: '正在等待另一个 Agent 确认收到任务。',
+					},
 				},
 				{
 					title: '返回原始 Session',
-					body: 'Handoff 目标仍然独立，来源 Session 也依然可用。',
-					action: '运行 :LouiselmSessionSwitch，并选择 Fix calculator。',
-					check: '最后一次等待原始 Session…',
+					core: '按 `Enter`，再按 `1` 选择 Fix calculator，按 `Enter` 确认。',
+					enhanced: '按 `Enter`，再按三次 `上方向键` 选择 Fix calculator，按 `Enter` 确认。',
+					result: '重新打开 Fix calculator。Handoff 仍在独立的 Session 中。',
+					check: '正在等待切回原始 Session。',
 				},
 			],
 		},
@@ -259,6 +322,8 @@
 		language: 'en',
 		profile: 'enhanced',
 		step: 0,
+		skipped: false,
+		handoffDraft: false,
 		initialBuffer: null,
 	};
 	const requestedProfile = new URLSearchParams(location.search).get('profile');
@@ -269,29 +334,35 @@
 	const BROKEN_EXPRESSION = 'return left - right';
 	const FIXED_EXPRESSION = 'return left + right';
 	const stepDefinitions = [
-		{ prefill: { kind: 'prompt', value: () => text().firstPrompt }, check: (view) => view.calculatorReview },
-		{ check: (view) => view.file.includes(BROKEN_EXPRESSION) && view.allText.includes(text().scriptedRejected) },
+		{ check: (view) => view.calculatorReview },
 		{
-			prefill: { kind: 'prompt', value: () => text().retryPrompt },
-			check: (view) => view.calculatorReview && occurrences(view.allText, text().scriptedProposal) >= 2,
+			check: (view) => view.file.includes(BROKEN_EXPRESSION) &&
+				scriptedCount(view.buffers[state.initialBuffer], 'scriptedRejected') > 0,
+		},
+		{
+			check: (view) => view.calculatorReview &&
+				scriptedCount(view.buffers[state.initialBuffer], 'scriptedProposal') >= 2,
 		},
 		{ check: (view) => view.file.includes(FIXED_EXPRESSION) },
-		{ prefill: { kind: 'command', value: 'LouiselmResume' }, check: (view) => view.currentText.includes('source=loaded') && view.currentText.includes('scripted-resume-1') },
-		{ prefill: { kind: 'command', value: 'LouiselmSessionNew' }, check: (view) => view.allText.includes('your-claude-here/scripted-new-') },
-		{ prefill: { kind: 'command', value: 'LouiselmSessionSwitch' }, check: (view) => view.current === state.initialBuffer },
 		{
-			prefill: { kind: 'command', value: 'LouiselmLimits' },
+			command: ':LouiselmResume',
+			check: (view) => view.currentText.includes('source=loaded') && view.currentText.includes('scripted-resume-1'),
+		},
+		{ command: ':LouiselmSessionNew', check: (view) => view.currentText.startsWith('# your-claude-here/scripted-new-') },
+		{ command: ':LouiselmSessionSwitch', check: (view) => view.current === state.initialBuffer },
+		{
+			command: ':LouiselmLimits',
 			enter: () => requestLua('vim.cmd.LouiselmDemoLimit(); return true'),
 			check: (view) => view.current.startsWith('louiselm://limits/') && view.currentText.includes('Reached: rate_limit'),
 		},
 		{
-			prefill: { kind: 'command', value: 'LouiselmHandOff' },
+			command: ':LouiselmHandOff',
 			enter: () => requestLua('if vim.api.nvim_buf_get_name(0):match("^louiselm://limits/") then vim.api.nvim_buf_delete(0, { force = true }) end; return true'),
-			check: (view) => view.allText.includes(text().scriptedHandoff),
+			check: (view) => scriptedCount(view.currentText, 'scriptedHandoff') > 0,
 		},
-		{ prefill: { kind: 'command', value: 'LouiselmSessionSwitch' }, check: (view) => view.current === state.initialBuffer },
+		{ command: ':LouiselmSessionSwitch', check: (view) => view.current === state.initialBuffer },
 	];
-	let checking = false;
+	let waitForChange = false;
 	let checkTimer;
 
 	function text() {
@@ -330,8 +401,6 @@
 		elements.skipStep.textContent = value.skip;
 		elements.resetDemo.textContent = value.reset;
 		elements.replayDemo.textContent = value.replay;
-		elements.completionTitle.textContent = value.completionTitle;
-		elements.completionBody.textContent = value.completionBody;
 		const otherProfile = state.profile === 'enhanced' ? value.profileCoreTitle : value.profileEnhancedTitle;
 		elements.replayOtherProfile.textContent = value.replayOther.replace('{profile}', otherProfile);
 		elements.fallbackTitle.textContent = value.fallbackTitle;
@@ -360,21 +429,36 @@
 			return;
 		}
 		if (state.step >= stepDefinitions.length) {
+			elements.completionTitle.textContent = state.skipped ? text().skippedTitle : text().completionTitle;
+			elements.completionBody.textContent = state.skipped ? text().skippedBody : text().completionBody;
 			elements.step.hidden = true;
 			elements.completion.hidden = false;
 			elements.typeAction.hidden = true;
 			elements.skipStep.hidden = true;
 			return;
 		}
-		const current = text().steps[state.step];
+		const step = text().steps[state.step];
+		const current = state.handoffDraft ? step.draft : step;
+		const command = !state.handoffDraft && stepDefinitions[state.step].command;
+		const input = state.handoffDraft ? 'verify the calculator fix' : command || step.prompt;
 		elements.step.hidden = false;
 		elements.completion.hidden = true;
 		elements.stepProgress.textContent = `${state.language === 'en' ? 'Step' : '步骤'} ${state.step + 1} ${state.language === 'en' ? 'of' : '/'} ${stepDefinitions.length} · ${state.language === 'en' ? 'about 7 minutes' : '约 7 分钟'}`;
-		elements.stepTitle.textContent = current.title;
-		elements.stepBody.textContent = current.body;
-		elements.stepAction.textContent = current.action;
+		elements.stepTitle.textContent = step.title;
+		elements.stepFocusLabel.textContent = text().focus;
+		elements.stepFocus.textContent = current.focus || text().commandFocus;
+		elements.stepInputLabel.hidden = elements.stepInput.hidden = !input;
+		elements.stepInputLabel.textContent = command ? text().command : text().prompt;
+		elements.stepInput.textContent = input || '';
+		elements.stepKeysLabel.textContent = text().keys;
+		const keys = current.keys || current[state.profile];
+		elements.stepKeys.replaceChildren(...keys.split('`').map((part, index) =>
+			index % 2 ? Object.assign(document.createElement('kbd'), { textContent: part }) : part));
+		elements.stepResultLabel.textContent = text().result;
+		elements.stepResult.textContent = current.result;
+		elements.stepCheckLabel.textContent = text().check;
 		elements.stepCheck.textContent = current.check;
-		elements.typeAction.hidden = stepDefinitions[state.step].prefill == null;
+		elements.typeAction.hidden = !input || state.handoffDraft;
 		elements.skipStep.hidden = false;
 	}
 
@@ -438,22 +522,38 @@
 	function fitGrid() {
 		const measure = document.createElement('canvas').getContext('2d');
 		if (!measure) throw new Error('Could not measure the Neovim font');
-		let previousSize = '';
-		const observer = new ResizeObserver(([entry]) => {
-			const style = getComputedStyle(elements.grid);
-			measure.font = `${style.fontSize} ${style.fontFamily}`;
-			const columns = Math.max(1, Math.floor(entry.contentRect.width / measure.measureText('M').width));
-			const rows = Math.max(1, Math.floor(entry.contentRect.height / parseFloat(style.lineHeight)));
-			const size = `${columns}:${rows}`;
-			if (size === previousSize) return;
-			previousSize = size;
+		const grid = elements.grid;
+		let columns, rows, cellWidth;
+		const resize = (width, height) => {
+			if (columns === width && rows === height) return;
+			columns = width;
+			rows = height;
 			globalThis.nvim.request('nvim_ui_try_resize', [columns, rows]).catch((error) => {
 				observer.disconnect();
+				redraw.disconnect();
 				fail(error);
 			});
+		};
+		const observer = new ResizeObserver(([entry]) => {
+			const style = getComputedStyle(grid);
+			measure.font = `${style.fontSize} ${style.fontFamily}`;
+			cellWidth = measure.measureText('M').width;
+			resize(
+				Math.max(1, Math.floor(entry.contentRect.width / cellWidth)),
+				Math.max(1, Math.floor(entry.contentRect.height / parseFloat(style.lineHeight))),
+			);
 		});
-		// The document owns this observer, including across back/forward-cache restores.
-		observer.observe(elements.grid);
+		// The runtime pads wide characters with a space. Shrink only an overflowing
+		// frame painted at the requested width, never an old frame during resize.
+		const redraw = new MutationObserver(() => {
+			const excess = grid.scrollWidth - grid.clientWidth;
+			if (excess > 0 && grid.textContent.indexOf('\n') === columns) {
+				resize(Math.max(1, columns - Math.ceil(excess / cellWidth)), rows);
+			}
+		});
+		// The document owns both observers across back/forward-cache restores.
+		observer.observe(grid);
+		redraw.observe(grid, { childList: true });
 	}
 
 	async function writeFile(path, content) {
@@ -537,20 +637,17 @@ local version = vim.version()
 return {
   version = string.format("%d.%d.%d%s", version.major, version.minor, version.patch, version.prerelease and "-dev" or ""),
   current_buffer = vim.api.nvim_buf_get_name(0),
+  empty_prompt = vim.api.nvim_buf_get_lines(0, -2, -1, false)[1],
   profile = profile,
 }`,
 			[root, state.profile, state.language],
 		);
 	}
 
-	function occurrences(value, needle) {
-		let count = 0;
-		let offset = 0;
-		while ((offset = value.indexOf(needle, offset)) !== -1) {
-			count += 1;
-			offset += needle.length;
-		}
-		return count;
+	// Changing language only affects future replies. Earlier proposals stay in their original language.
+	function scriptedCount(transcript = '', field) {
+		return transcript.split('\n').filter((line) =>
+			Object.values(COPY).some((copy) => line.startsWith(copy[field]))).length;
 	}
 
 	async function inspectNvim() {
@@ -573,13 +670,13 @@ local ok, lines = pcall(vim.fn.readfile, "/demo-project/lua/calculator.lua")
 if ok then result.file = table.concat(lines, "\\n") end
 return result`);
 		result.currentText = result.buffers[result.current] || '';
-		result.allText = Object.values(result.buffers).join('\n');
 		return result;
 	}
 
 	async function enterStep() {
+		const step = state.step;
 		renderStep();
-		const enter = stepDefinitions[state.step]?.enter;
+		const enter = stepDefinitions[step]?.enter;
 		if (enter) {
 			try {
 				await enter();
@@ -587,10 +684,15 @@ return result`);
 				console.warn('LouiseLM demo step setup failed', error);
 			}
 		}
-		scheduleCheck(100);
+		if (step === state.step && step < stepDefinitions.length) scheduleCheck(100);
 	}
 
-	function advance() {
+	function advance(skipped = false) {
+		clearTimeout(checkTimer);
+		state.skipped ||= skipped;
+		// After Skip the target may already be visible, especially the original Session.
+		waitForChange = skipped;
+		state.handoffDraft = false;
 		state.step += 1;
 		document.dispatchEvent(new CustomEvent('louiselm-demo-state', { detail: { ...state } }));
 		enterStep();
@@ -602,53 +704,71 @@ return result`);
 	}
 
 	async function checkProgress() {
-		if (checking || state.phase !== 'ready' || state.step >= stepDefinitions.length) return;
-		checking = true;
+		const step = state.step;
+		if (state.phase !== 'ready' || step >= stepDefinitions.length) return;
 		try {
 			const view = await inspectNvim();
-			if (stepDefinitions[state.step].check(view)) {
-				elements.stepCheck.textContent = state.language === 'en' ? 'Verified in Neovim ✓' : '已在 Neovim 中验证 ✓';
-				setTimeout(advance, 450);
+			if (step !== state.step || state.phase !== 'ready') return;
+			const draft = !!text().steps[step].draft && view.current.startsWith('louiselm://handoff-');
+			if (draft !== state.handoffDraft) {
+				state.handoffDraft = draft;
+				renderStep();
+			}
+			if (!stepDefinitions[step].check(view)) {
+				waitForChange = false;
+			} else if (!waitForChange) {
+				elements.stepCheck.textContent = text().verified;
+				elements.typeAction.hidden = true;
+				checkTimer = setTimeout(advance, 450);
 				return;
 			}
 		} catch (error) {
 			console.debug('LouiseLM demo verification is waiting for Neovim input', error);
-		} finally {
-			checking = false;
 		}
-		scheduleCheck();
+		if (step === state.step) scheduleCheck();
 	}
 
-	async function prefillPrompt(value) {
-		await requestLua(
-			`local value = ...
-local buffer = vim.api.nvim_get_current_buf()
-if not vim.api.nvim_buf_get_name(buffer):match("^louiselm://demo%-") then error("switch to a Session prompt first") end
-local line = vim.api.nvim_buf_line_count(buffer) - 1
-local current = vim.api.nvim_buf_get_lines(buffer, line, line + 1, false)[1] or "> "
-vim.api.nvim_buf_set_lines(buffer, line, line + 1, false, { current .. value })
-vim.api.nvim_win_set_cursor(0, { line + 1, #(current .. value) })
-return true`,
-			[value],
-		);
-		globalThis.nvim.notify('nvim_input', ['A']);
-		elements.grid.focus();
-	}
-
-	function prefillCommand(value) {
-		globalThis.nvim.notify('nvim_input', [`\u001b:${value}`]);
-		elements.grid.focus();
-	}
-
+	let emptyPrompt;
+	let typing = false;
 	async function typeAction() {
-		const prefill = stepDefinitions[state.step]?.prefill;
-		if (!prefill || state.phase !== 'ready') return;
+		const step = state.step;
+		const command = stepDefinitions[step]?.command;
+		const value = command || text().steps[step]?.prompt;
+		if (!value || state.phase !== 'ready' || elements.typeAction.hidden || typing) return;
+		typing = true;
 		try {
-			const value = typeof prefill.value === 'function' ? prefill.value() : prefill.value;
-			if (prefill.kind === 'prompt') await prefillPrompt(value);
-			else prefillCommand(value);
+			// Check and fill in one editor request. Escape would discard a command in progress.
+			const result = await requestLua(
+				`local command, value, chat, empty = ...
+local mode = vim.fn.mode()
+if mode == "c" then return "keptDraft" end
+if vim.bo.filetype ~= "louiselm-session" or (mode ~= "n" and mode ~= "i") then return "notInChat" end
+if command then
+  vim.api.nvim_input((mode == "i" and "\\27" or "") .. value)
+  return "readyToRun"
+end
+if vim.api.nvim_buf_get_name(0) ~= chat then return "notInChat" end
+local row = vim.api.nvim_buf_line_count(0) - 1
+local line = vim.api.nvim_buf_get_lines(0, row, row + 1, false)[1]
+if line ~= empty and line ~= "> " then return "keptDraft" end
+-- An empty last line can also be the continuation of a multiline draft.
+local namespace = vim.api.nvim_get_namespaces()["louiselm.chat.prompt"]
+if not namespace or #vim.api.nvim_buf_get_extmarks(0, namespace, {row, 0}, {row, 0}, {}) == 0 then
+  return "keptDraft"
+end
+vim.api.nvim_buf_set_text(0, row, #line, row, #line, {value})
+vim.api.nvim_win_set_cursor(0, {row + 1, #line + #value})
+if mode == "n" then vim.cmd("startinsert!") end
+return "readyToSend"`,
+				[!!command, value, state.initialBuffer, emptyPrompt],
+			);
+			if (state.step !== step || state.phase !== 'ready') return;
+			elements.stepCheck.textContent = text()[result];
+			elements.grid.focus();
 		} catch (error) {
 			elements.stepCheck.textContent = error instanceof Error ? error.message : String(error);
+		} finally {
+			typing = false;
 		}
 	}
 
@@ -674,6 +794,7 @@ return true`,
 		const initialized = await initializeLouiseLM();
 		state.version = initialized.version;
 		state.initialBuffer = initialized.current_buffer;
+		emptyPrompt = initialized.empty_prompt;
 		elements.runtimeStatus.textContent = `LouiseLM ready · ${state.profile === 'enhanced' ? 'Enhanced' : 'Core'}`;
 		setPhase('ready');
 		enterStep();
@@ -699,7 +820,7 @@ return true`,
 		});
 	}
 	elements.typeAction.addEventListener('click', typeAction);
-	elements.skipStep.addEventListener('click', advance);
+	elements.skipStep.addEventListener('click', () => advance(true));
 	elements.resetDemo.addEventListener('click', () => location.reload());
 	elements.replayDemo.addEventListener('click', () => location.reload());
 	elements.replayOtherProfile.addEventListener('click', () => {

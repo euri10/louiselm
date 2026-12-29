@@ -61,6 +61,11 @@ assert(!/<script[^>]+src=["']https?:/i.test(html), 'demo scripts must be self-ho
 assert(!/<link[^>]+href=["']https?:/i.test(html), 'demo styles must be self-hosted');
 assert.equal((html.match(/<script\s+src=/g) ?? []).length, 1, 'fallback must load only the bootstrap');
 assert.match(html, /id="guide-step"/);
+const guide = html.match(/<section id="guide-step"[^>]*>([\s\S]*?)<\/section>/)[1];
+for (const part of ['focus', 'input', 'keys', 'result', 'check']) {
+	assert.ok(guide.includes(`id="step-${part}"`), `missing separate step-${part} in the hidden guide`);
+}
+assert.doesNotMatch(guide, /type anything|non-empty request/i);
 assert.match(html, /id="type-action"/);
 assert.match(html, /id="skip-step"/);
 assert.match(html, /id="reset-demo"/);
@@ -71,6 +76,9 @@ assert.match(html, /id="profile-enhanced"/);
 assert.match(html, /id="profile-core"/);
 assert.match(bootstrap, /LouiseLM 交互式演示/);
 assert.match(bootstrap, /The guided Agent behavior is scripted/);
+for (const label of ['Type this', 'Press', 'What happens', '输入内容', '按键', '预期结果']) {
+	assert.ok(bootstrap.includes(label), `missing guide label ${label}`);
+}
 assert.match(bootstrap, /LouiselmHandOff/);
 assert.match(bootstrap, /LouiselmSessionSwitch/);
 assert.match(bootstrap, /LouiselmResume/);
