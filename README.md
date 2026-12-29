@@ -16,13 +16,12 @@ Use **Codex**, **Claude**, **OpenCode**, **GitHub Copilot** or
 
 In this shop, a double click places two orders. The Coordinator starts **Fix** and **Tests**.
 
-![Neovim’s Session picker shows the Coordinator working, an unread reply from Fix and Tests waiting for permission.](assets/louiselm-sessions.webp)
-
 **Fix** has replied. **Tests** needs permission to run `npm test -- checkout`.
 Answer in Neovim or on your phone. The first valid answer counts.
 
 <p align="center">
-  <img src="assets/louiselm-android.webp" width="300" alt="Android shows the checkout test command. Allow once is selected. Tap Answer to send it, or choose Reject.">
+  <img src="assets/louiselm-sessions.webp" width="76%" alt="Neovim’s Session picker shows the Coordinator working, an unread reply from Fix and Tests waiting for permission.">
+  <img src="assets/louiselm-android.webp" width="21.6%" alt="Android shows the checkout test command. Allow once is selected. Tap Answer to send it, or choose Reject.">
 </p>
 
 _Real screens with invented data.
