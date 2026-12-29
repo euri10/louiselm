@@ -1390,6 +1390,8 @@ function M.new(state, options)
       end_row = #initial_lines,
       end_col = 0,
       right_gravity = false,
+      -- Keep the end at EOF when a prompt replacement includes the last row.
+      end_right_gravity = true,
       conceal = false,
       priority = nvim.hl.priorities.treesitter + 1,
     })

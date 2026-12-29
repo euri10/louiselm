@@ -9424,6 +9424,120 @@ local function line_of(buffer, text)
   error("line not found: " .. text)
 end
 
+-- A concealed link still has the right bytes in the buffer. Read the screen cells too.
+local function expect_visible(buffer, text, shown)
+  nvim.cmd("redraw!")
+  local pos = nvim.fn.screenpos(0, line_of(buffer, text), 1)
+  assert(pos.row > 0, "row off screen: " .. text)
+  local cells = {}
+  for col = pos.col, pos.col + nvim.fn.strdisplaywidth(text) - 1 do
+    cells[#cells + 1] = nvim.fn.screenstring(pos.row, col)
+  end
+  local visible = table.concat(cells):gsub(" +$", "")
+  MiniTest.expect.equality(visible, shown or text)
+end
+
+local function markdown_chat(highlighting)
+  local session = fake_session("markdown", "codex")
+  local chat = assert(Chat.new(fake_api(), { markdown_highlighting = highlighting }))
+  MiniTest.finally(function()
+    chat:dispose()
+    session:dispose()
+  end)
+  assert(chat:attach(session))
+  return chat, session
+end
+
+T["chat"]["literal Markdown"] = MiniTest.new_set({ parametrize = { { true }, { false } } })
+T["chat"]["literal Markdown"]["after a second typed prompt"] = function(highlighting)
+  local chat, session = markdown_chat(highlighting)
+  local buffer = assert(chat:buffer())
+  local link = "[guide](https://example.org/doc)"
+  local marks = "**bold** and `code` [brackets]"
+  for turn, prompt in ipairs({ "first", "second" }) do
+    nvim.api.nvim_feedkeys(nvim.keycode("GA" .. prompt .. "<CR><Esc>"), "mtx", false)
+    assert(nvim.wait(1000, function()
+      return session.prompts[turn] == prompt and nvim.tbl_contains(buffer_lines(buffer), "> " .. prompt)
+    end, 1))
+    session:emit({
+      type = "tool_call_finished",
+      session_id = "markdown",
+      data = { toolCallId = prompt, title = prompt, status = "completed" },
+    })
+    session:emit({ type = "chunk", session_id = "markdown", data = { text = prompt .. " " .. link } })
+    session:emit({ type = "chunk", session_id = "markdown", data = { text = "\n" .. prompt .. " " .. marks } })
+    session:emit({ type = "turn_done", session_id = "markdown", data = { stopReason = "end_turn" } })
+    assert(nvim.wait(1000, function()
+      return session:queue_inspect().active == nil and nvim.tbl_contains(buffer_lines(buffer), prompt .. " " .. marks)
+    end, 1))
+    if highlighting then
+      expect_visible(buffer, "    Completed " .. prompt, "    ✓ " .. prompt)
+    else
+      expect_visible(buffer, prompt .. "  Completed")
+    end
+  end
+  MiniTest.expect.equality(nvim.api.nvim_get_mode().mode, "n")
+  for _, prompt in ipairs({ "second", "first" }) do
+    expect_visible(buffer, prompt .. " " .. link)
+    expect_visible(buffer, prompt .. " " .. marks)
+  end
+end
+
+T["chat"]["literal Markdown after accepting context, undo and redo"] = function()
+  local chat = markdown_chat(true)
+  local renderer = chat.views.markdown.renderer
+  local draft = "[draft](file.md) **pending**"
+  nvim.api.nvim_feedkeys(nvim.keycode("GA" .. draft .. "<Esc>"), "ntx", false)
+  nvim.cmd("let &undolevels = &undolevels")
+  renderer:accept_prompt(draft .. "\n`next`", { { label = "notes", text = "context" } }, "", true)
+  nvim.cmd("let &undolevels = &undolevels")
+  nvim.cmd.undo()
+  MiniTest.expect.equality(renderer:prompt_text(), draft)
+  expect_visible(renderer.buffer, "> " .. draft)
+  nvim.cmd.redo()
+  MiniTest.expect.equality(renderer:prompt_text(), "")
+  expect_visible(renderer.buffer, "> " .. draft)
+  expect_visible(renderer.buffer, "> `next`")
+  local reply = "[reply](file.md) **done**"
+  renderer:render({ type = "chunk", session_id = "markdown", data = { text = reply } })
+  expect_visible(renderer.buffer, reply)
+end
+
+T["chat"]["literal Markdown in a restored draft and a queued reply"] = function()
+  local chat, _, loads = recovery_fixture()
+  local draft = "[draft](one.md)\n**second line**"
+  chat.views.source.renderer:replace_prompt(draft)
+  assert(chat:resume_current_session())
+  finish_recovery(loads[1])
+  local session = loads[1].session
+  local buffer = assert(chat:buffer())
+  expect_visible(buffer, "> [draft](one.md)")
+  expect_visible(buffer, "> **second line**")
+
+  session.state.status = "prompting"
+  assert(chat:submit())
+  -- Edit before admission settles. Dispatch must leave this new draft in place.
+  local next_draft = "[next](two.md) with `code`"
+  chat.views[session.state.id].renderer:replace_prompt(next_draft)
+  assert(nvim.wait(1000, function()
+    return #session:queue_inspect().entries == 1
+  end, 1))
+  expect_visible(buffer, "> " .. next_draft)
+  session.state.status = "ready"
+  session:emit({ type = "turn_done", session_id = session.state.id, data = {} })
+  assert(nvim.wait(1000, function()
+    return session.prompts[1] == draft and nvim.tbl_contains(buffer_lines(buffer), "> **second line**")
+  end, 1))
+  local reply = "[reply](three.md) **done**"
+  session:emit({ type = "chunk", session_id = session.state.id, data = { text = "[reply]" } })
+  session:emit({ type = "chunk", session_id = session.state.id, data = { text = "(three.md) **done**" } })
+  assert(nvim.wait(1000, function()
+    return nvim.tbl_contains(buffer_lines(buffer), reply)
+  end, 1))
+  expect_visible(buffer, reply)
+  expect_visible(buffer, "> " .. next_draft)
+end
+
 ---@param buffer integer
 ---@param lhs string
 ---@return function? callback
