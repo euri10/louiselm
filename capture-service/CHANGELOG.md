@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/euri10/louiselm/compare/capture-v0.3.0...capture-v0.3.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **capture:** remove the cancelled managed phone setup ([c6bb48e](https://github.com/euri10/louiselm/commit/c6bb48e607384c4bbfa63e2ba6db48adb1d97cb1))
+
 ## [0.3.0](https://github.com/euri10/louiselm/compare/capture-v0.2.1...capture-v0.3.0) (2026-12-28)
 
 
