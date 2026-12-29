@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="See when an Agent asks for permission, how LouiseLM checks a choice and when a command can run without a question.">
+<title>Who can say yes to a tool?</title>
+<style>
+:root{--bg:#f3f5f8;--card:#fff;--ink:#17202c;--soft:#566274;--line:#d3dae3;--p:#1f66d1;--c:#8a4bb8;--n:#1d7f4e;--a:#ae4d08;--sel:#e4ecf9;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#11161d;--card:#1a212b;--ink:#e7ecf3;--soft:#9eabbd;--line:#323d4b;--p:#74a9ff;--c:#cf9bf2;--n:#66cf98;--a:#f5a064;--sel:#233146;color-scheme:dark}}
+html{overflow-y:scroll;overflow-anchor:none}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:1180px;margin:auto;padding:28px 16px 60px}
+h1{font-size:clamp(1.5rem,4vw,2.1rem);line-height:1.2;margin:0 0 8px;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:0}
+.lead{max-width:70ch;margin:0 0 16px}
+a{color:var(--p)}
+button{cursor:pointer;background:none;color:inherit;font:inherit;border:0}
+:focus-visible{outline:3px solid var(--p);outline-offset:2px}
+.cols{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:20px;align-items:start}
+.map,.info{background:var(--card);border:1px solid var(--line);border-radius:10px}
+.info{padding:18px;scroll-margin-top:10px}
+.info p{margin:4px 0 0}
+.info h3{font-size:.88rem;margin:14px 0 0;color:var(--soft)}
+.info .path{font-size:.9rem;margin:0 0 4px;font-weight:650}
+.screen{border:2px solid var(--line);border-radius:3px;padding:10px 14px;margin-top:6px;background:var(--bg)}
+details{margin-top:14px}
+summary{cursor:pointer;font-weight:600;font-size:.92rem}
+.src{list-style:none;padding:0;margin:6px 0 0;font:.82rem/1.45 ui-monospace,monospace;overflow-wrap:anywhere}
+.src li{margin-top:8px}
+.src span{color:var(--soft);display:block}
+.nav{display:flex;gap:10px;margin-bottom:16px}
+.nav button{flex:1;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-weight:600}
+.nav button:disabled{opacity:.45;cursor:default}
+.nav button:enabled:hover{background:var(--sel)}
+#return{display:none}
+.quiz{margin-top:32px;max-width:70ch}
+.quiz details{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.quiz p{margin:6px 0 0}
+footer{margin-top:32px;color:var(--soft);font-size:.88rem;max-width:75ch}
+@media(max-width:820px){
+  main{padding:18px 12px 40px}
+  .cols{grid-template-columns:minmax(0,1fr);gap:14px}
+  .info{padding:14px}
+  #return{display:block}
+}
+.key{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:.9rem;margin:0 0 14px}
+.key span{display:flex;align-items:center;gap:8px}
+.key i{width:34px;border-top:5px solid var(--ink)}
+.key i.local{width:12px;height:12px;border:0;border-radius:50%;background:var(--ink)}
+.map{overflow:clip}
+.head,.row{display:grid;grid-template-columns:218px minmax(0,1fr);align-items:center}
+.head{position:sticky;top:0;background:var(--card);z-index:1;border-bottom:1px solid var(--line);font-size:.82rem;font-weight:650;padding:8px 0}
+.head>b{padding-left:12px}
+.lanes{display:grid;grid-template-columns:repeat(4,1fr);text-align:center}
+.part{padding:9px 12px 5px;font-size:.85rem;font-weight:650;color:var(--soft);border-top:1px solid var(--line)}
+.head+.part{border:0}
+.row{width:100%;text-align:left;padding:0;min-height:40px;scroll-margin-top:40px}
+.row:hover{background:var(--bg)}
+.row[aria-current]{background:var(--sel);box-shadow:inset 4px 0 var(--p)}
+.row:focus-visible{outline-offset:-3px}
+.name{display:flex;gap:8px;padding:4px 4px 4px 12px;font-size:.92rem;line-height:1.25}
+.name b{min-width:1.5em;text-align:right;font-variant-numeric:tabular-nums;color:var(--soft)}
+.track{position:relative;height:100%;background:linear-gradient(to right,transparent calc(50% - .5px),var(--line) 0 calc(50% + .5px),transparent 0) 0 0/25% 100%}
+.dot,.bar{position:absolute;top:50%;left:var(--start);background:currentColor;transform:translateY(-50%)}
+.dot{width:12px;height:12px;border-radius:50%;margin-left:-6px}
+.bar{height:5px;width:calc(var(--length) - 10px)}
+.bar::after{content:"";position:absolute;left:100%;top:50%;transform:translateY(-50%);border:7px solid transparent;border-left:11px solid;border-right:0}
+.bar.left{transform:translateY(-50%) rotate(180deg);transform-origin:left center}
+.screen small{display:block;color:var(--soft)}
+.screen pre{margin:6px 0 0;font: .94rem/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.info,.quiz,footer{overflow-wrap:anywhere}
+#try{min-height:36px;margin-top:8px;color:var(--p);text-decoration:underline;padding:0;font-size:.9rem}
+@media(max-width:820px){
+  .head,.row{grid-template-columns:42% minmax(0,1fr)}
+  .head{font-size:clamp(.65rem,2.4vw,.82rem)}
+  .head>b{padding-left:6px}
+  .name{padding-left:4px;font-size:.85rem;gap:5px}
+  .row{min-height:44px}
+}
+</style>
+</head>
+<body>
+<main>
+<h1>Who can say yes to a tool?</h1>
+<p class="lead">The museum sign says <b>Tueesday</b>. You ask an Agent to fix it and check the spelling. It reads the sign without asking. Then it stops.</p>
+<p class="lead">Pick a step or use the arrow keys. Try a different command in step 6.</p>
+<div class="key"><span><i></i>Pass a message</span><span><i class="local"></i>Stay in one place</span></div>
+
+<div class="cols">
+<nav class="map" id="map" aria-label="A spelling fix and two checks">
+  <div class="head"><b>Step</b><div class="lanes" id="lanes"></div></div>
+</nav>
+<section class="info" id="info" aria-labelledby="title" tabindex="-1">
+  <div class="nav"><button id="back">Back</button><button id="return">Steps</button><button id="next">Next</button></div>
+  <div aria-live="polite" aria-atomic="true">
+    <p class="path" id="path"></p>
+    <h2 id="title"></h2>
+    <p id="story"></p>
+    <div class="screen">
+      <small id="caption"></small>
+      <pre id="sample"></pre>
+      <button id="try" hidden></button>
+    </div>
+    <h3>Why this way?</h3>
+    <p id="why"></p>
+    <h3>What it costs</h3>
+    <p id="cost"></p>
+  </div>
+  <details><summary>Show the code files</summary><ul class="src" id="files"></ul></details>
+</section>
+</div>
+
+<section class="quiz">
+<h2>Can you explain it now?</h2>
+<details><summary>Will I always see a question before a file changes?</summary>
+<p>No. The Agent may allow the edit itself. If it does ask, an automatic policy or a matching remembered choice can answer.</p></details>
+<details><summary>Can I take back a remembered answer?</summary>
+<p>Use <b>:LouiselmPermissions</b> to see and remove local rules. A Session rule ends when you close that Session. A lasting rule can apply again. Check the Agent separately for choices it remembers itself.</p></details>
+<details><summary>What if I want to say no?</summary>
+<p>In the edit review, press <b>d</b> to reject. In a command picker, check the choices the Agent offered. Refusing a tool leaves the rest of the conversation available.</p></details>
+</section>
+<footer>
+<p>This example uses invented commands and choices. The Rules column covers the permission policy and saved decisions. Review is the question you see in Neovim. Agents can offer different answers.</p>
+<p>See <a href="map.html">the map</a>, <a href="sessions-journey.html">how a Session starts</a> or <a href="coordination-journey.html">what approving an assignment covers</a>.</p>
+</footer>
+</main>
+<script>
+const S=[
+{
+  "t": "The Agent asks",
+  "a": 0,
+  "b": 1,
+  "w": "The Agent’s own settings let it read the sign. To change it, the Agent sends a permission request to your Session. It includes the proposed edit and the answers it accepts.",
+  "label": "What the Agent offers here",
+  "s": "Edit hours.txt\nAllow once · Reject once",
+  "y": "The Agent decides when to ask. LouiseLM can answer the requests it receives. Making every Agent stop for every action would take away your choice to let routine work run on its own.",
+  "cost": "Your Agent may act without showing a question in Neovim. Check its settings first. Even a mode that usually skips questions can still ask for a safety check.",
+  "f": [
+    ["lua/louiselm/acp/init.lua", ["receive_message", "Client:respond"]],
+    ["lua/louiselm/session/lifecycle.lua", ["handle_request"]],
+    ["lua/louiselm/permission/display.lua", ["M.reason"]]
+  ]
+},
+{
+  "t": "Check the answers",
+  "a": 1,
+  "b": 2,
+  "w": "LouiseLM checks that the request belongs to this Session. Each answer needs its own ID. That is the value the Agent will read when you choose.",
+  "label": "Two choices with different IDs",
+  "s": "Allow once    A1\nReject once   R1",
+  "y": "Two labels can look the same. Their order can change too. Matching by label or position could give a one-time answer a longer life. LouiseLM checks the ID and uses the kind of answer the Agent supplied.",
+  "cost": "If an ID is missing or repeated, LouiseLM cancels the request before showing it or saving a choice. The edit has to wait for a valid request.",
+  "f": [
+    ["lua/louiselm/session/lifecycle.lua", ["handle_request", "respond_permission"]],
+    ["lua/louiselm/permission/gates.lua", ["M.index_options", "remembered_kind", "M.remembered_choice", "M.select_response"]]
+  ]
+},
+{
+  "t": "Check the rules",
+  "a": 2,
+  "b": 3,
+  "w": "The Session checks its permission policy. The usual policy asks you, unless a saved choice fits. Here you have no rule for the sign. The chat says “Permission needed”.",
+  "label": "The first request",
+  "s": "Edit hours.txt\nNo saved choice → Ask you",
+  "y": "You can choose which jobs need your attention. A script can start a Session with automatic approval for chosen files or commands. Asking every time would stop those jobs until you came back.",
+  "cost": "That automatic policy denies requests outside its list. Inside the list, work can go ahead before you see it. Use it only for work you want to allow.",
+  "f": [
+    ["lua/louiselm/session/registry.lua", ["start_session"]],
+    ["lua/louiselm/permission/init.lua", ["M.ask_human", "M.auto_approve_scoped"]],
+    ["lua/louiselm/permission/policy.lua", ["M.normalize", "auto_approve_scoped"]],
+    ["lua/louiselm/session/lifecycle.lua", ["apply_remembered_permission", "pump_permissions"]],
+    ["lua/louiselm/ui/chat/status.lua", ["turn_label"]]
+  ]
+},
+{
+  "t": "Read the edit",
+  "a": 3,
+  "b": 3,
+  "w": "Open the chat that asked. Neovim shows the line that will go away and the one that would replace it. The new spelling looks right. Press the a key to allow this edit once.",
+  "label": "The sign before and after",
+  "s": "− Open Tueesday to Sunday\n+ Open Tuesday to Sunday",
+  "y": "A file name alone cannot show what will change. LouiseLM checks a proposed replacement against the current file. A question from another chat waits there, so you can see which Session you are answering.",
+  "cost": "If the old words no longer match, the review says “The edit does not match the current file.” You can reject or cancel. Ask the Agent to read the file again.",
+  "f": [
+    ["lua/louiselm/ui/chat/decisions.lua", ["is_visible", "open_edit"]],
+    ["lua/louiselm/ui/diff/init.lua", ["Diff:open", "Diff:accept", "Diff:reject"]],
+    ["lua/louiselm/ui/diff/apply.lua", ["M.preview", "apply_replacement"]]
+  ]
+},
+{
+  "t": "Allow a check",
+  "a": 3,
+  "b": 0,
+  "w": "The Agent fixes the sign. Now it asks to run a spelling check. Read the command. This time the Agent offers a choice that lasts for this Session. You choose it.",
+  "label": "A second request with its own choices",
+  "s": "spell hours.txt\nAllow once · Allow for this Session · Reject once",
+  "y": "Permission to edit one line did not cover running a command. Each request gets its own answer. If several arrive together, the Session shows one at a time so one question cannot hide another.",
+  "cost": "A question can hold up the next one. For a long command, read the full text first. Press q in that text view to see the choices. Use “View request details” to go back.",
+  "f": [
+    ["lua/louiselm/session/lifecycle.lua", ["pump_permissions", "respond_permission", "send_permission"]],
+    ["lua/louiselm/ui/chat/decisions.lua", ["needs_review", "permission_details", "prompt_permission"]],
+    ["lua/louiselm/permission/store.lua", ["Store:remember", "make_rule"]]
+  ]
+},
+{
+  "t": "Use the saved choice",
+  "a": 2,
+  "b": 1,
+  "w": "You ask for one last check. The Agent sends the same command as a single line of shell text. LouiseLM finds your choice for this Session. Try changing the file in the request.",
+  "label": "Same Agent, same project, same Session",
+  "s": "Saved       spell hours.txt\nRequested   spell hours.txt\nDecision    Allow once",
+  "y": "A rule for one command should not spread to another project or Agent. LouiseLM checks the workspace, the Agent and how it was started. For shell text the entire line must match.",
+  "cost": "Even a small change to that line can bring the question back. If an Agent sends separate arguments, a saved list can also match a longer list starting with those same arguments.",
+  "action": "Check another file",
+  "changed": "Saved       spell hours.txt\nRequested   spell map.txt\nDecision    Ask again",
+  "f": [
+    ["lua/louiselm/permission/gates.lua", ["command_scope", "M.from_acp"]],
+    ["lua/louiselm/permission/store.lua", ["Store:evaluate", "matches", "same_adapter", "command_has_prefix", "Store:revoke"]],
+    ["lua/louiselm/ui/chat/init.lua", ["Chat:manage_permissions"]],
+    ["lua/louiselm/session/lifecycle.lua", ["apply_remembered_permission"]]
+  ]
+},
+{
+  "t": "Answer just once",
+  "a": 1,
+  "b": 0,
+  "w": "For the matching check, LouiseLM sends the ID for a one-time approval. The Agent runs the checker. You read its result and look at the corrected sign.",
+  "label": "The Agent’s report in this example",
+  "s": "hours.txt   No spelling errors\nOpen Tuesday to Sunday",
+  "y": "An automatic answer uses a one-time choice. Choosing a lasting option could make the Agent remember more than you intended. If it offers no matching one-time approval, you decide again.",
+  "cost": "An automatic refusal with no one-time refusal option cancels the request. An approval only lets the Agent try. You still need the result to know what happened.",
+  "f": [
+    ["lua/louiselm/permission/gates.lua", ["M.response", "M.remembered_response", "M.select_response"]],
+    ["lua/louiselm/session/lifecycle.lua", ["send_automatic_permission"]],
+    ["lua/louiselm/acp/init.lua", ["Client:respond"]]
+  ]
+}
+];
+
+const byId = id => document.getElementById(id);
+const info = byId("info"), back = byId("back"), next = byId("next");
+const narrow = matchMedia("(max-width:820px)");
+let current = 0;
+
+function showCode(files) {
+  byId("files").replaceChildren(...files.map(([path, names]) => {
+    const item = document.createElement("li"), functions = document.createElement("span");
+    functions.textContent = names.join(", ");
+    for (const segment of path.split(/(?<=\/)/)) item.append(segment, document.createElement("wbr"));
+    item.append(functions);
+    return item;
+  }));
+}
+
+// Source files are siblings. The site puts each guide in its own directory.
+if (location.pathname.endsWith("/") || location.pathname.endsWith("/index.html")) {
+  for (const link of document.querySelectorAll("a[href$='.html']")) {
+    link.href = "../" + link.getAttribute("href").slice(0, -5) + "/" + (location.protocol === "file:" ? "index.html" : "");
+  }
+}
+
+const lanes = ["Agent", "Session", "Rules", "Review"];
+const colors = ["var(--p)", "var(--n)", "var(--c)", "var(--a)"];
+const sections = {0:"A request to edit", 3:"Your decision", 5:"When the check comes back"};
+const map = byId("map");
+function element(tag, style, text) {
+  const node = document.createElement(tag);
+  node.className = style;
+  if (text) node.textContent = text;
+  return node;
+}
+lanes.forEach((lane, i) => {
+  const name = element("span", "", lane);
+  name.style.color = colors[i];
+  byId("lanes").append(name);
+});
+
+function route({a, b}) {
+  return a === b ? "In the " + lanes[a] : lanes[a] + " → " + lanes[b];
+}
+const rows = S.map((step, index) => {
+  if (sections[index]) map.append(element("div", "part", sections[index]));
+  const row = element("button", "row");
+  row.tabIndex = -1;
+  row.setAttribute("aria-label", "Step " + (index + 1) + ". " + step.t + ". " + route(step));
+  const name = element("span", "name");
+  name.append(element("b", "", index + 1), element("span", "", step.t));
+  const track = element("span", "track");
+  track.style.color = colors[step.a];
+  track.style.setProperty("--start", 12.5 + 25 * step.a + "%");
+  track.append(element("span", "dot"));
+  if (step.a !== step.b) {
+    track.style.setProperty("--length", 25 * Math.abs(step.b - step.a) + "%");
+    track.append(element("span", step.b > step.a ? "bar" : "bar left"));
+  }
+  row.append(name, track);
+  row.onclick = () => select(index);
+  map.append(row);
+  return row;
+});
+
+function example(step) {
+  const sample = byId("sample"), toggle = byId("try");
+  byId("caption").textContent = step.label;
+  sample.textContent = step.s;
+  if (!step.action && document.activeElement === toggle) info.focus({preventScroll:true});
+  toggle.hidden = !step.action;
+  if (!step.action) return;
+  let changed = false;
+  toggle.textContent = step.action;
+  toggle.onclick = () => {
+    changed = !changed;
+    sample.textContent = changed ? step.changed : step.s;
+    toggle.textContent = changed ? "Reset example" : step.action;
+  };
+}
+
+function show(index) {
+  rows[current].removeAttribute("aria-current");
+  rows[current].tabIndex = -1;
+  current = index;
+  const part = S[index];
+  rows[index].tabIndex = 0;
+  rows[index].setAttribute("aria-current", "step");
+  byId("title").textContent = (index + 1) + ". " + part.t;
+  byId("story").textContent = part.w;
+  byId("why").textContent = part.y;
+  byId("cost").textContent = part.cost;
+  showCode(part.f);
+  back.disabled = index === 0;
+  next.disabled = index === S.length - 1;
+  byId("path").textContent = route(part);
+  byId("path").style.color = colors[part.a];
+  example(part);
+}
+
+function select(index) {
+  show(index);
+  if (narrow.matches) {
+    info.focus({preventScroll:true});
+  }
+  if (narrow.matches || info.getBoundingClientRect().top < 0) {
+    info.scrollIntoView({block:"start"});
+  }
+}
+function move(index) {
+  // A shorter step must not force a tall viewport back up the page.
+  document.body.style.minHeight = scrollY + innerHeight + "px";
+  show(index);
+  if (back.disabled) next.focus({preventScroll:true});
+  if (next.disabled) back.focus({preventScroll:true});
+}
+back.onclick = () => move(current - 1);
+next.onclick = () => move(current + 1);
+byId("return").onclick = () => rows[current].focus();
+document.querySelector(".cols").addEventListener("keydown", event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const delta = {ArrowRight:1, ArrowDown:1, ArrowLeft:-1, ArrowUp:-1}[event.key];
+  if (!delta) return;
+  const row = rows.indexOf(event.target);
+  if (row < 0 && (event.key === "ArrowUp" || event.key === "ArrowDown")) return;
+  event.preventDefault();
+  const index = Math.max(0, Math.min(S.length - 1, (row < 0 ? current : row) + delta));
+  if (row < 0) move(index);
+  else {
+    show(index);
+    rows[current].focus();
+  }
+});
+show(0);
+</script>
+</body>
+</html>
