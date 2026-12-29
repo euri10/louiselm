@@ -1,6 +1,6 @@
 const { test, expect } = require('@playwright/test');
 
-for (const guide of ['map', 'chat-journey', 'phone-journey', 'records-journey', 'usage-recall-journey']) {
+for (const guide of ['map', 'chat-journey', 'phone-journey', 'records-journey', 'usage-recall-journey', 'capture-journey', 'android-journey']) {
   for (const [width, height] of [[320, 600], [820, 1180], [1280, 600]]) {
     test(`${guide} keeps Back and Next in place at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height });
@@ -50,7 +50,7 @@ for (const guide of ['map', 'chat-journey', 'phone-journey', 'records-journey', 
   }
 }
 
-for (const guide of ['map', 'chat-journey', 'records-journey', 'usage-recall-journey']) {
+for (const guide of ['map', 'chat-journey', 'records-journey', 'usage-recall-journey', 'capture-journey', 'android-journey']) {
   test(`${guide} works on a narrow screen from the keyboard`, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 640 });
     const requests = [];
@@ -104,4 +104,27 @@ test('a fold opens and Markdown colors leave every character in place', async ({
   await page.getByRole('button', { name: 'Take the colors off' }).click();
   await expect(target).not.toHaveCSS('color', color);
   expect(await sample.textContent()).toBe(text);
+});
+
+test('a note can stay local or arrive before the phone knows', async ({ page }) => {
+  await page.goto('/docs/map/');
+  await page.locator('a[href="../capture-journey/"]').click();
+  await page.getByRole('button', { name: /Ask for text/ }).click();
+  const route = page.locator('nav [aria-current]');
+  await page.getByRole('button', { name: 'Show transcription off' }).click();
+  await expect(page.locator('#sample')).toContainText('No audio to OpenAI');
+  await expect(route).not.toHaveAccessibleName(/OpenAI/);
+  await expect(route.locator('.bar')).toBeHidden();
+  await page.getByRole('button', { name: 'Show transcription on' }).click();
+  await expect(route).toHaveAccessibleName(/OpenAI/);
+  await expect(route.locator('.bar')).toBeVisible();
+
+  await page.locator('a[href="../map/"]').click();
+  await page.locator('a[href="../android-journey/"]').click();
+  await page.getByRole('button', { name: /Lose the reply/ }).click();
+  await expect(page.locator('#sample')).toContainText('1 note waiting');
+  await page.getByRole('button', { name: 'Look on the laptop' }).click();
+  await expect(page.locator('#sample')).toContainText('1 note saved');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.info h2')).toContainText('Retry the same note');
 });

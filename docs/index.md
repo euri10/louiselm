@@ -14,6 +14,10 @@ title: Documentation
   runs on your computer and where your words go.
 - [Follow a chat in Neovim](https://louiselm.com/docs/chat-journey/). See how
   a typed question reaches the Agent and how Neovim colors the reply.
+- [Pair a phone with Capture](https://louiselm.com/docs/capture-journey/).
+  See where a voice note goes and what can leave your laptop.
+- [Record a note offline on Android](https://louiselm.com/docs/android-journey/).
+  Find out how the queue works when your laptop is off.
 - [Follow one phone message to the Agent and back](https://louiselm.com/docs/phone-journey/)
   in 18 steps you can click.
 - [See what survives a restart](https://louiselm.com/docs/records-journey/). Follow

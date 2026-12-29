@@ -56,7 +56,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const strings = read('android/app/src/main/res/values/strings.xml').replaceAll("\\'", "'");
 	const source = (path) => (existsSync(join(root, path)) ? read(path) : undefined);
 	const index = read('docs/index.md');
-	for (const guide of ['phone-journey', 'map', 'chat-journey', 'records-journey', 'usage-recall-journey']) {
+	for (const guide of ['phone-journey', 'map', 'chat-journey', 'records-journey', 'usage-recall-journey', 'capture-journey', 'android-journey']) {
 		const path = 'docs/' + guide + '.html';
 		const page = source(path) ?? '';
 		const phone = guide === 'phone-journey';

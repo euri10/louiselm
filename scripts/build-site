@@ -27,7 +27,7 @@ command -v myst >/dev/null 2>&1 || {
 
 # Standalone pages: MyST has no way to publish an HTML file unchanged, and its
 # theme plays videos in a loop without controls.
-for guide in phone-journey map chat-journey records-journey usage-recall-journey; do
+for guide in phone-journey map chat-journey records-journey usage-recall-journey capture-journey android-journey; do
 	mkdir -p "$repo_root/_build/html/docs/$guide"
 	cp "$repo_root/docs/$guide.html" "$repo_root/_build/html/docs/$guide/index.html"
 done
