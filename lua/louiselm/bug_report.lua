@@ -47,6 +47,7 @@ local function placeholder(value)
 end
 
 local credentials = { "token", "password", "passwd", "secret", "api[ _%-]?key" }
+local token_prefixes = { "ghp_", "github_pat_", "glpat%-", "sk%-", "AKIA" }
 
 local function private(line)
   local lower = line:lower()
@@ -55,6 +56,13 @@ local function private(line)
   end
   if lower:find('"evidence_sources"%s*:') then
     return true
+  end
+  for _, prefix in ipairs(token_prefixes) do
+    for value in line:gmatch("%f[%w]" .. prefix .. "([%w_%-]+)") do
+      if #value >= 16 then
+        return true
+      end
+    end
   end
   for _, name in ipairs(credentials) do
     for at in lower:gmatch("%f[%w]" .. name .. "[\"']?%s*[:=]%s*[\"']?()") do

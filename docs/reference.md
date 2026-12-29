@@ -144,9 +144,11 @@ Both copy keys check the whole report locally. They block empty reports,
 reports over 64 KiB, control characters other than tabs and line breaks,
 and signs of private data. Checks look for private key headers, common
 credential assignments, bearer credentials and the `evidence_sources`
-field in raw Forensics records. If a line is flagged, press Esc, correct
-it and review again. Checks can miss private text. Manual copies, the
-title, direct entries and later edits on GitHub bypass these checks.
+field in raw Forensics records. They also flag bare tokens starting with
+`ghp_`, `github_pat_`, `glpat-`, `sk-` or `AKIA` followed by at least 16
+letters, digits, underscores or hyphens. If a line is flagged, press Esc,
+correct it and review again. Checks can miss private text. Manual copies,
+the title, direct entries and later edits on GitHub bypass these checks.
 
 ## The bar above the chat
 

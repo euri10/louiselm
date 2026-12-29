@@ -728,7 +728,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "LouiseLM checks up to 64 KiB locally before copying. It looks for private key headers, token, password, secret and API key assignments, bearer credentials and the evidence_sources field of raw Forensics records. It can miss private text. Check the report yourself. Manual copies, the public title and edits on GitHub bypass these checks.",
+        "LouiseLM checks up to 64 KiB locally before copying. It looks for private key headers, token, password, secret and API key assignments, bearer credentials and the evidence_sources field of raw Forensics records. It also flags bare tokens starting with ghp_, github_pat_, glpat-, sk- or AKIA followed by at least 16 letters, digits, underscores or hyphens. It can miss private text. Check the report yourself. Manual copies, the public title and edits on GitHub bypass these checks.",
         context
       )
     end,

@@ -42,12 +42,31 @@ T["refuses a late private key, credential or raw record without returning its co
   end
 end
 
+T["bare token prefixes require a long value and a word boundary"] = function()
+  for _, token in ipairs({
+    "ghp_" .. ("Ab12"):rep(9),
+    "github_pat_" .. ("Ab12_Cd3"):rep(6),
+    "glpat-" .. ("Ab_9-"):rep(4),
+    "sk-proj-" .. ("aB-9_"):rep(5),
+    "AKIA" .. ("TEST"):rep(4),
+  }) do
+    for _, line in ipairs({ token, "sk-learn example `" .. token .. "`." }) do
+      local text, problem = check({ "## Steps", "sk-learn", line })
+      MiniTest.expect.equality(text, nil)
+      MiniTest.expect.equality(problem, { line = 3, reason = "private" })
+    end
+  end
+end
+
 T["ordinary prose and placeholders retain all bytes and no implicit final newline"] = function()
   local lines = {
     "  I changed the API key. Is the Bearer token missing?  ",
     "The Bearer authentication prompt never opens.",
     "\tpassword=<password> token=[redacted] API_KEY=$API_KEY",
     "A clé • key: Tab. token=*** Bearer <token>",
+    "sk-learn, task-list and risk-free. task-abcdefghijklmnop risk-abcdefghijklmnop",
+    "Prefix examples: ghp_, github_pat_, glpat-, sk- and AKIA.",
+    "sk-" .. ("x"):rep(15),
     "  ",
     "再試行",
   }
