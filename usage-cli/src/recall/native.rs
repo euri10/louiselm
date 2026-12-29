@@ -10,7 +10,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::{BufRead, Read},
 };
 
@@ -143,26 +143,7 @@ impl History {
             _ => (),
         }
     }
-    fn gemini(&mut self, row: &Value) {
-        let v = row.get("$set").unwrap_or(row);
-        self.bind("gemini", &v["sessionId"], &v["directories"][0]);
-        if let Some(messages) = v["messages"].as_array() {
-            self.data.replace = true;
-            self.data.events.clear();
-            self.seen.clear();
-            for msg in messages {
-                self.gemini_message(msg);
-            }
-        } else if v["id"].is_string() {
-            self.gemini_message(v);
-        }
-    }
     fn gemini_message(&mut self, msg: &Value) {
-        if let Some(id) = text(&msg["id"])
-            && !self.seen.insert(digest(id.as_bytes()))
-        {
-            return;
-        }
         self.time = timestamp(&msg["timestamp"]);
         self.message(&msg["type"], &msg["content"]);
         if let Some(tools) = msg["toolCalls"].as_array() {
@@ -191,11 +172,51 @@ impl History {
                 self.message(&v["type"], &v["message"]["content"]);
             }
             "copilot" => self.copilot(v),
-            "gemini" => self.gemini(v),
             _ => self.data.gap("unsupported_format"),
         }
     }
 }
+// Keep first appearance order but take the last contents of each message.
+#[derive(Default)]
+struct Gemini {
+    positions: BTreeMap<(String, String), usize>,
+    messages: Vec<Vec<Item>>,
+}
+
+impl Gemini {
+    fn consume(&mut self, h: &mut History, line: u64, row: &Value) {
+        let v = row.get("$set").unwrap_or(row);
+        h.data.newest = line;
+        h.bind("gemini", &v["sessionId"], &v["directories"][0]);
+        let messages = if let Some(messages) = v["messages"].as_array() {
+            self.positions.clear();
+            self.messages.clear();
+            h.recall.clear();
+            messages.as_slice()
+        } else if v["id"].is_string() {
+            std::slice::from_ref(v)
+        } else {
+            return;
+        };
+        for msg in messages {
+            let next = self.messages.len();
+            let position = text(&msg["id"]).map_or(next, |id| {
+                *self
+                    .positions
+                    .entry((h.session.clone(), id))
+                    .or_insert(next)
+            });
+            h.gemini_message(msg);
+            let events = std::mem::take(&mut h.data.events);
+            if position == next {
+                self.messages.push(events);
+            } else {
+                self.messages[position] = events;
+            }
+        }
+    }
+}
+
 fn content(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -213,14 +234,23 @@ pub(super) fn read(
     lines: u64,
     h: &mut History,
 ) -> Result<Snapshot> {
-    if s.format == "gemini" && s.path.extension().is_some_and(|e| e == "json") {
-        let mut bytes = Vec::new();
-        input.take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_RECORD {
-            h.data.gap("oversize_record");
+    if s.format == "gemini" {
+        let mut gemini = Gemini::default();
+        if s.path.extension().is_some_and(|e| e == "json") {
+            let mut bytes = Vec::new();
+            input.take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX_RECORD {
+                h.data.gap("oversize_record");
+            } else {
+                gemini.consume(h, 1, &serde_json::from_slice(&bytes)?);
+            }
         } else {
-            h.consume("gemini", 1, &serde_json::from_slice(&bytes)?);
+            records(input, |line, row| match row {
+                Ok(v) => gemini.consume(h, line, &v),
+                Err(g) => h.data.gap(g.code()),
+            })?;
         }
+        h.data.events = gemini.messages.into_iter().flatten().collect();
     } else {
         records(input, |line, row| match row {
             Ok(v) => h.consume(&s.format, lines + line, &v),

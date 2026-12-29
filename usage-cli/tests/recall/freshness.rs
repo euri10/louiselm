@@ -75,6 +75,55 @@ fn opencode_refresh_tracks_silent_parts_in_citations_and_newest() {
 }
 
 #[test]
+fn gemini_completion_replaces_the_running_message_in_place() {
+    let f = Fixture::new();
+    let mut rows = vec![
+        json!({"sessionId":"journal"}),
+        json!({"type":"gemini","id":"m1","content":"question","toolCalls":[
+            {"id":"tool1","name":"shell","args":{},"status":"running"}
+        ]}),
+    ];
+    let write = |rows: &[Value]| f.log("gemini", "session-test.jsonl", rows);
+    let source = write(&rows);
+    let index = ["index", "--source", &source];
+    f.recall(&index, 0);
+    rows.push(json!({"type":"gemini","id":"m1","content":"pineapple","toolCalls":[
+        {"id":"tool1","name":"shell","args":{},"status":"success","result":[{"text":"clementines"}]}
+    ]}));
+    write(&rows);
+    let show = ["show", "session", "gemini:journal"];
+    for args in [&index[..], &["index", "--rebuild"]] {
+        let result = f.recall(args, 0);
+        for word in ["pineapple", "clementines"] {
+            let hits = f.recall(&["search", word], 0);
+            assert_eq!(hits["rows"].as_array().unwrap().len(), 1, "{word}");
+            assert_eq!(hits["rows"][0]["citation"]["line"], 3);
+        }
+        assert_eq!(f.recall(&["search", "question"], 0)["rows"], json!([]));
+        assert_eq!(f.recall(&show, 0)["rows"].as_array().unwrap().len(), 3);
+        assert_eq!(f.recall(&index, 0)["generation"], result["generation"]);
+    }
+
+    rows.push(json!({"type":"user","id":"m2","content":"next"}));
+    rows.push(rows[2].clone());
+    write(&rows);
+    f.recall(&index, 0);
+    let updated = f.recall(&show, 0);
+    let messages = updated["rows"].as_array().unwrap();
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[2]["text"], "clementines");
+    assert_eq!(messages[2]["citation"]["line"], 5);
+    assert_eq!(messages[3]["text"], "next");
+
+    rows.push(json!({"$set":{"messages":[rows[3]]}}));
+    write(&rows);
+    f.recall(&index, 0);
+    let reset = f.recall(&show, 0);
+    assert_eq!(reset["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(reset["rows"][0]["text"], "next");
+}
+
+#[test]
 fn one_body_serves_both_search_indexes() {
     let f = Fixture::new();
     let src = f.proxy();

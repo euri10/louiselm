@@ -327,6 +327,11 @@ cursors. Pruned logs stay searchable and appear as `retained` in `sources`.
 A redaction version change forces a refresh of known sources and reapplies
 the rules to retained text.
 
+An append to a Gemini journal can replace an earlier message. Recall rereads
+that journal (`journal_changed`) and keeps the latest text, calls and results
+in the message's original position. Citations point to the update. Older
+indexes may still miss results from unchanged journals until a rebuild.
+
 Use the same disposable fixture to preview maintenance.
 
 ```sh

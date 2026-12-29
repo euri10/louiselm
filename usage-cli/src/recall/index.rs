@@ -20,7 +20,6 @@ pub(super) struct Snapshot {
     pub events: Vec<Item>,
     pub newest: u64,
     pub gaps: BTreeMap<String, u64>,
-    pub replace: bool,
 }
 impl Snapshot {
     pub fn gap(&mut self, code: &str) {
@@ -220,6 +219,12 @@ impl Refresh<'_> {
             }
             log.start = Position::default();
             log.reason = "cleared_context";
+        }
+        // A Gemini append can replace any earlier message and its tools.
+        // Replay only this changed journal, keeping bodies out of checkpoints.
+        if s.format == "gemini" && log.reason == "appended" && !unchanged {
+            log.start = Position::default();
+            log.reason = "journal_changed";
         }
         let append = log.reason == "appended";
         let base = log.start.lines;
@@ -431,7 +436,7 @@ impl Refresh<'_> {
                 update.context
             ],
         )?;
-        if update.reason != "appended" || data.replace {
+        if update.reason != "appended" {
             self.mirror_ids = None;
             self.db
                 .execute("DELETE FROM events WHERE source=?", [&s.id])?;
