@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Count calls with Usage and find the reason for a change with Recall. See what each tool keeps in its private index.">
+<title>What did the Agent do? What did we say?</title>
+<style>
+:root{--bg:#f3f5f8;--card:#fff;--ink:#17202c;--soft:#566274;--line:#d3dae3;--p:#1f66d1;--c:#8a4bb8;--n:#1d7f4e;--a:#ae4d08;--sel:#e4ecf9;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#11161d;--card:#1a212b;--ink:#e7ecf3;--soft:#9eabbd;--line:#323d4b;--p:#74a9ff;--c:#cf9bf2;--n:#66cf98;--a:#f5a064;--sel:#233146;color-scheme:dark}}
+html{overflow-y:scroll;overflow-anchor:none}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:1180px;margin:auto;padding:28px 16px 60px}
+h1{font-size:clamp(1.5rem,4vw,2.1rem);line-height:1.2;margin:0 0 8px;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:0}
+.lead{max-width:70ch;margin:0 0 16px}
+a{color:var(--p)}
+button{cursor:pointer;background:none;color:inherit;font:inherit;border:0}
+:focus-visible{outline:3px solid var(--p);outline-offset:2px}
+.cols{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:20px;align-items:start}
+.map,.info{background:var(--card);border:1px solid var(--line);border-radius:10px}
+.info{padding:18px;scroll-margin-top:10px}
+.info p{margin:4px 0 0}
+.info h3{font-size:.88rem;margin:14px 0 0;color:var(--soft)}
+.info .path{font-size:.9rem;margin:0 0 4px;font-weight:650}
+.screen{border:2px solid var(--line);border-radius:14px;padding:10px 14px;margin-top:6px;background:var(--bg)}
+details{margin-top:14px}
+summary{cursor:pointer;font-weight:600;font-size:.92rem}
+.src{list-style:none;padding:0;margin:6px 0 0;font:.82rem/1.45 ui-monospace,monospace;overflow-wrap:anywhere}
+.src li{margin-top:8px}
+.src span{color:var(--soft);display:block}
+.nav{display:flex;gap:10px;margin-bottom:16px}
+.nav button{flex:1;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-weight:600}
+.nav button:disabled{opacity:.45;cursor:default}
+.nav button:enabled:hover{background:var(--sel)}
+#return{display:none}
+.quiz{margin-top:32px;max-width:70ch}
+.quiz details{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.quiz p{margin:6px 0 0}
+footer{margin-top:32px;color:var(--soft);font-size:.88rem;max-width:75ch}
+@media(max-width:820px){
+  main{padding:18px 12px 40px}
+  .cols{grid-template-columns:minmax(0,1fr);gap:14px}
+  .info{padding:14px}
+  #return{display:block}
+}
+.key{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:.9rem;margin:0 0 14px}
+.key span{display:flex;align-items:center;gap:8px}
+.key i{width:34px;border-top:5px solid var(--ink)}
+.key i.local{width:12px;height:12px;border:0;border-radius:50%;background:var(--ink)}
+.map{overflow:clip}
+.head,.row{display:grid;grid-template-columns:218px minmax(0,1fr);align-items:center}
+.head{position:sticky;top:0;background:var(--card);z-index:1;border-bottom:1px solid var(--line);font-size:.82rem;font-weight:650;padding:8px 0}
+.head>b{padding-left:12px}
+.lanes{display:grid;grid-template-columns:repeat(4,1fr);text-align:center}
+.part{padding:9px 12px 5px;font-size:.85rem;font-weight:650;color:var(--soft);border-top:1px solid var(--line)}
+.head+.part{border:0}
+.row{width:100%;text-align:left;padding:0;min-height:40px;scroll-margin-top:40px}
+.row:hover{background:var(--bg)}
+.row[aria-current]{background:var(--sel);box-shadow:inset 4px 0 var(--p)}
+.row:focus-visible{outline-offset:-3px}
+.name{display:flex;gap:8px;padding:4px 4px 4px 12px;font-size:.92rem;line-height:1.25}
+.name b{min-width:1.5em;text-align:right;font-variant-numeric:tabular-nums;color:var(--soft)}
+.track{position:relative;height:100%;background:linear-gradient(to right,transparent calc(50% - .5px),var(--line) 0 calc(50% + .5px),transparent 0) 0 0/25% 100%}
+.dot,.bar{position:absolute;top:50%;left:var(--start);background:currentColor;transform:translateY(-50%)}
+.dot{width:12px;height:12px;border-radius:50%;margin-left:-6px}
+.bar{height:5px;width:calc(var(--length) - 10px)}
+.bar::after{content:"";position:absolute;left:100%;top:50%;transform:translateY(-50%);border:7px solid transparent;border-left:11px solid;border-right:0}
+.bar.left{transform:translateY(-50%) rotate(180deg);transform-origin:left center}
+.screen{border-radius:3px}
+.screen small{display:block;color:var(--soft)}
+.screen pre{margin:6px 0 0;font: .94rem/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+code{overflow-wrap:anywhere}
+#try{min-height:36px;margin-top:8px;color:var(--p);text-decoration:underline;padding:0;font-size:.9rem}
+@media(max-width:820px){
+  .head,.row{grid-template-columns:42% minmax(0,1fr)}
+  .head{font-size:clamp(.65rem,2.4vw,.82rem)}
+  .head>b{padding-left:6px}
+  .name{padding-left:4px;font-size:.85rem;gap:5px}
+  .row{min-height:44px}
+}
+</style>
+</head>
+<body>
+<main>
+<h1>What did the Agent do? What did we say?</h1>
+<p class="lead">An Agent helped you change a picnic menu. <b>Usage</b> can count how often it asked Git to show changes. <b>Recall</b> can find the message that explains why soup came off the menu.</p>
+<p class="lead">Pick a step or use the arrow keys. Try the count in step 4 and the preview in step 10.</p>
+<div class="key"><span><i></i>Pass information</span><span><i class="local"></i>Stay in one place</span></div>
+
+<div class="cols">
+<nav class="map" id="map" aria-label="Two questions about an old Session">
+  <div class="head"><b>Step</b><div class="lanes" id="lanes"></div></div>
+</nav>
+<section class="info" id="info" aria-labelledby="title" tabindex="-1">
+  <div class="nav"><button id="back">Back</button><button id="return">Steps</button><button id="next">Next</button></div>
+  <div aria-live="polite" aria-atomic="true">
+    <p class="path" id="path"></p>
+    <h2 id="title"></h2>
+    <p id="story"></p>
+    <div class="screen">
+      <small id="caption"></small>
+      <pre id="sample"></pre>
+      <button id="try" hidden></button>
+    </div>
+    <h3>Why this way?</h3>
+    <p id="why"></p>
+    <h3>What it costs</h3>
+    <p id="cost"></p>
+  </div>
+  <details><summary>Show the code files</summary><ul class="src" id="files"></ul></details>
+</section>
+</div>
+
+<section class="quiz">
+<h2>Can you explain it now?</h2>
+<details><summary>Can I count tools without keeping a second copy of my chats?</summary>
+<p>Yes. Build only the Usage index. It can read text to extract facts, but it leaves the conversation out of its index. Your Agent may still keep the original history.</p></details>
+<details><summary>Is :LouiselmUsage the same as louiselm-usage?</summary>
+<p>No. The Neovim command reads recorded turns directly. The optional command line tool builds its own index and can count calls from many projects.</p></details>
+<details><summary>Does a search with no hits mean we never discussed it?</summary>
+<p>No. Check which histories you included and when you last refreshed Recall. An old log may have disappeared before indexing. Try another word from the discussion.</p></details>
+<details><summary>Where do both indexes live?</summary>
+<p>By default, both live under <code>$XDG_STATE_HOME/louiselm</code>, or <code>~/.local/state/louiselm</code> if that setting is empty or missing. Usage writes <code>usage-analysis/index.sqlite3</code>. Recall writes <code>recall/index.sqlite3</code>. Keep both private.</p></details>
+</section>
+<footer>
+<p><b>Files</b> means old Agent histories, any saved message logs and, for Usage, LouiseLM’s turn records. Both tools work on your computer. The examples are invented and show just the relevant parts of the results.</p>
+<p>See <a href="map.html">the map of LouiseLM</a>, follow <a href="chat-journey.html">a chat in Neovim</a> or see <a href="records-journey.html">what the queue and turn records save</a>.</p>
+</footer>
+</main>
+<script>
+const S=[
+{
+  "t": "Ask two questions",
+  "a": 0,
+  "b": 0,
+  "w": "You have two questions about the same conversation, or Session. Two optional tools can help. Each builds an index on your computer. An index is a copy of selected information arranged for quick lookups.",
+  "label": "What to ask about the menu Session",
+  "s": "Usage   ·  How many git diff calls?\nRecall  ·  Why did we remove the soup?",
+  "y": "One shared index with the full conversation would store private words even for a simple count. Separate indexes let you count calls without making a searchable copy of the chat.",
+  "cost": "If you want both tools, you need space for both indexes. You also have to refresh each one.",
+  "f": [
+    ["usage-cli/src/lib.rs", ["usage", "execute", "recall"]],
+    ["lua/louiselm/ui/usage.lua", ["M.open", "View:refresh"]],
+    ["usage-cli/src/recall/mod.rs", ["execute"]]
+  ]
+},
+{
+  "t": "Read the records",
+  "a": 1,
+  "b": 2,
+  "w": "Start with Usage. It can read histories saved by Agents, optional message logs and LouiseLM’s turn records. It reads them on your computer. The original files stay as they were.",
+  "label": "Refresh Usage across supported projects",
+  "s": "louiselm-usage index --all",
+  "y": "Turn records alone cannot tell you which tools the Agent used. Asking an Agent to count calls by reading every chat would be costly and hard to check. Usage keeps facts you can trace to the source.",
+  "cost": "This can include other projects. Check which sources the index covers. A missing file can leave old counts in place.",
+  "f": [
+    ["usage-cli/src/sources.rs", ["roots", "discover"]],
+    ["usage-cli/src/index.rs", ["run", "refresh"]],
+    ["usage-cli/src/parse/mod.rs", ["read"]],
+    ["usage-cli/src/parse/louiselm.rs", ["read", "events"]]
+  ]
+},
+{
+  "t": "Group by command",
+  "a": 2,
+  "b": 2,
+  "w": "The Agent asked Git to show changes to the menu. Usage keeps the command group, tool name, Session ID and a reference to the source record. It can also keep the size of the result.",
+  "label": "One call, before and after indexing",
+  "s": "History  ·  git diff menu.md\nUsage    ·  git diff <arg>",
+  "y": "Grouping by command lets you count checks across files. The file name becomes a placeholder. A fingerprint lets Usage spot the same command again without keeping the whole command.",
+  "cost": "The index leaves out prompts, replies, tool results and command arguments like menu.md. Keep it private. It still holds paths, settings and fingerprints that can reveal repeated work.",
+  "f": [
+    ["usage-cli/src/parse/acp.rs", ["consume"]],
+    ["usage-cli/src/command.rs", ["extract"]],
+    ["usage-cli/src/model.rs", ["output", "digest"]],
+    ["usage-cli/src/store.rs", ["replace"]]
+  ]
+},
+{
+  "t": "Spot a second copy",
+  "a": 2,
+  "b": 2,
+  "w": "The Agent’s history shows two requests. A message log also shows the first one. When the IDs prove that two records describe the same call, Usage counts it once.",
+  "label": "Three records for two calls",
+  "s": "Agent log    A   B\nMessage log  A\nCount        2",
+  "toggle": "What if we counted records?",
+  "expanded": "A + B + A = 3 records\nThe first call would count twice.",
+  "reset": "Count the two calls",
+  "y": "Counting every log entry would inflate the total. Grouping by command text would lose real repeats. Two identical commands can be two different calls.",
+  "cost": "Usage normally skips possible copies when the link is unclear. That can leave a real call out. Check how many calls were set aside before relying on the total.",
+  "f": [
+    ["usage-cli/src/schema.sql", []],
+    ["usage-cli/src/store.rs", ["resolve", "coverage"]],
+    ["usage-cli/src/query/select.rs", ["filters"]]
+  ]
+},
+{
+  "t": "Read the count",
+  "a": 2,
+  "b": 0,
+  "w": "Ask Usage to group calls by command. Our small example has just the two menu checks. You can trace the count back to individual calls and their Session.",
+  "label": "From louiselm-usage stats commands",
+  "s": "git diff  ·  2 calls\nDenied    ·  1 of those calls",
+  "y": "A refused request never ran. Calling it a failed command would send you looking for a bug in Git. Usage counts the request and shows confirmed refusals separately.",
+  "cost": "Two requests do not prove that Git ran twice. The count still cannot tell you why the soup came off the menu.",
+  "f": [
+    ["usage-cli/src/cli.rs", ["default_group"]],
+    ["usage-cli/src/query/mod.rs", ["stats", "calls"]],
+    ["usage-cli/src/query/metrics.rs", ["metrics"]],
+    ["usage-cli/src/query/inspect.rs", ["show"]]
+  ]
+},
+{
+  "t": "Keep the words",
+  "a": 1,
+  "b": 3,
+  "w": "You decide to build Recall’s index. It copies text from supported Agent histories and saved message logs into its own file. This can include your questions, replies, plans, recorded thoughts, tool inputs and tool results.",
+  "label": "After louiselm-recall index --all",
+  "s": "I took the soup off the menu.",
+  "y": "A link to a log stops working if the log disappears. Recall keeps the words so you can still find the discussion. It masks common secrets before saving the text.",
+  "cost": "Other private details can remain. Protect the file and check what you share. If a log already hid a message, Recall cannot recover it from that log.",
+  "f": [
+    ["usage-cli/src/recall/native.rs", ["read"]],
+    ["usage-cli/src/recall/proxy.rs", ["session"]],
+    ["usage-cli/src/recall/index.rs", ["refresh", "redact", "publish", "unavailable"]],
+    ["usage-cli/src/recall/redact.rs", ["clean"]],
+    ["usage-cli/src/recall/schema.sql", []]
+  ]
+},
+{
+  "t": "Link by ID",
+  "a": 2,
+  "b": 3,
+  "w": "You remember which Model helped with the menu. If the Usage index is available, Recall can read it and use matching IDs to look up settings from that time. The words stay in Recall.",
+  "label": "Two private files in the LouiseLM state folder",
+  "s": "usage-analysis/index.sqlite3\nrecall/index.sqlite3",
+  "y": "A date or phrase can match several Sessions. Linking by ID lets Recall filter by the recorded Model without guessing. Recall opens Usage for reading only.",
+  "cost": "You can search words without Usage. A Model filter can hide a good match when the records do not show which Model was used.",
+  "f": [
+    ["usage-cli/src/sources.rs", ["state_root"]],
+    ["usage-cli/src/recall/mod.rs", ["execute", "attach"]],
+    ["usage-cli/src/recall/query.rs", ["usage_sql", "predicates", "selection"]]
+  ]
+},
+{
+  "t": "Search for soup",
+  "a": 0,
+  "b": 3,
+  "w": "Open :LouiselmRecall in Neovim and type soup. The picker asks for keyword matches first. With a local search model ready, it can also look for similar meanings and update the order.",
+  "label": "A keyword match from the menu Session",
+  "s": "I took the soup off the menu.",
+  "y": "Loading the search model can take time. Showing words first lets you start reading while the second search runs. Move to a result to stop the list changing.",
+  "cost": "With “Keywords only”, a search for soup can miss a reply that just says broth. Search reads the last index. It does not import a new Session.",
+  "f": [
+    ["lua/louiselm/ui/recall.lua", ["M.open", "summary"]],
+    ["lua/louiselm/ui/recall_cli.lua", ["M.search"]],
+    ["usage-cli/src/recall/keyword.rs", ["terms", "ranked"]],
+    ["usage-cli/src/recall/query.rs", ["candidates", "run"]],
+    ["usage-cli/src/recall/vectors.rs", ["reason", "describe_mode"]]
+  ]
+},
+{
+  "t": "Pick a Session",
+  "a": 3,
+  "b": 3,
+  "w": "The menu Session mentions soup several times. Recall shows its best match. Related Sessions form a family when one started the others. Each family gets up to two places per round.",
+  "label": "Two matching Sessions",
+  "s": "Menu      ·  I took the soup off the menu.\nRecipes   ·  Chill the soup.",
+  "y": "Showing every mention could fill the list with one long discussion. Taking turns gives other Sessions a chance. A second strong match from the same family can still appear near the top.",
+  "cost": "You see only one match from each Session in this list. A third Session from the same family can come after a weaker match from another family.",
+  "f": [
+    ["usage-cli/src/recall/query.rs", ["selection", "render"]],
+    ["usage-cli/src/recall/ranking.sql", []],
+    ["usage-cli/src/recall/rotation.sql", []]
+  ]
+},
+{
+  "t": "Read nearby messages",
+  "a": 3,
+  "b": 0,
+  "w": "Select the menu result. The preview can show up to two entries on either side. Press Enter to read the saved conversation at that spot.",
+  "label": "From the menu Session",
+  "s": "Agent  ·  I took the soup off the menu.",
+  "toggle": "Read the nearby messages",
+  "expanded": "You    ·  We have no bowls. Take it off.\nAgent  ·  I took the soup off the menu.\nYou    ·  Sandwiches will do.",
+  "reset": "Show just the match",
+  "y": "The match tells you what changed. The previous message tells you why. A short preview can answer your question without making you read the entire conversation.",
+  "cost": "A preview may miss the final decision. Check who said what before quoting it. The command line results include a reference to the source.",
+  "f": [
+    ["lua/louiselm/ui/recall.lua", ["M.open", "display"]],
+    ["lua/louiselm/ui/recall_cli.lua", ["M.show"]],
+    ["usage-cli/src/recall/query.rs", ["selection", "render"]]
+  ]
+},
+{
+  "t": "Keep or forget it",
+  "a": 0,
+  "b": 3,
+  "w": "No bowls, so no soup. That answer can stay in Recall even after the log disappears. To remove the conversation from this index, use its Session ID with the forget command.",
+  "label": "Preview only. Replace ID with the Session ID.",
+  "s": "louiselm-recall forget --session ID --dry-run",
+  "y": "Simply deleting a search result would let the next refresh bring it back. When you apply the choice, Recall removes the Session’s text and remembers to skip that ID in this index.",
+  "cost": "Forgetting here leaves the original histories and the Usage facts alone. A new Recall database will have no record of that choice.",
+  "f": [
+    ["usage-cli/src/recall/forget.rs", ["run", "purge"]],
+    ["usage-cli/src/recall/index.rs", ["refresh", "source"]]
+  ]
+}
+];
+
+const byId = id => document.getElementById(id);
+const info = byId("info"), back = byId("back"), next = byId("next");
+const narrow = matchMedia("(max-width:820px)");
+let current = 0;
+
+function showCode(files) {
+  byId("files").replaceChildren(...files.map(([path, names]) => {
+    const item = document.createElement("li"), functions = document.createElement("span");
+    functions.textContent = names.join(", ");
+    for (const segment of path.split(/(?<=\/)/)) item.append(segment, document.createElement("wbr"));
+    item.append(functions);
+    return item;
+  }));
+}
+
+// Source files are siblings. The site puts each guide in its own directory.
+if (location.pathname.endsWith("/") || location.pathname.endsWith("/index.html")) {
+  for (const link of document.querySelectorAll("a[href$='.html']")) {
+    link.href = "../" + link.getAttribute("href").slice(0, -5) + "/" + (location.protocol === "file:" ? "index.html" : "");
+  }
+}
+
+const lanes = ["You", "Files", "Usage", "Recall"];
+const colors = ["var(--p)", "var(--n)", "var(--c)", "var(--a)"];
+const sections = {0:"Two questions", 1:"Usage counts calls", 5:"Recall finds the words", 9:"Check the answer"};
+const map = byId("map");
+function element(tag, style, text) {
+  const node = document.createElement(tag);
+  node.className = style;
+  if (text) node.textContent = text;
+  return node;
+}
+lanes.forEach((lane, i) => {
+  const name = element("span", "", lane);
+  name.style.color = colors[i];
+  byId("lanes").append(name);
+});
+
+function route({a, b}) {
+  return a === b ? lanes[a] : lanes[a] + " → " + lanes[b];
+}
+const rows = S.map((step, index) => {
+  if (sections[index]) map.append(element("div", "part", sections[index]));
+  const row = element("button", "row");
+  row.tabIndex = -1;
+  row.setAttribute("aria-label", "Step " + (index + 1) + ". " + step.t + ". " + route(step));
+  const name = element("span", "name");
+  name.append(element("b", "", index + 1), element("span", "", step.t));
+  const track = element("span", "track");
+  track.style.color = colors[step.a];
+  track.style.setProperty("--start", 12.5 + 25 * step.a + "%");
+  track.append(element("span", "dot"));
+  if (step.a !== step.b) {
+    track.style.setProperty("--length", 25 * Math.abs(step.b - step.a) + "%");
+    track.append(element("span", step.b > step.a ? "bar" : "bar left"));
+  }
+  row.append(name, track);
+  row.onclick = () => select(index);
+  map.append(row);
+  return row;
+});
+
+function example(step) {
+  const sample = byId("sample"), toggle = byId("try");
+  byId("caption").textContent = step.label;
+  sample.textContent = step.s;
+  if (!step.expanded && document.activeElement === toggle) info.focus({preventScroll:true});
+  toggle.hidden = !step.expanded;
+  if (step.expanded) {
+    let open = false;
+    toggle.textContent = step.toggle;
+    toggle.onclick = () => {
+      open = !open;
+      sample.textContent = open ? step.expanded : step.s;
+      toggle.textContent = open ? step.reset : step.toggle;
+    };
+  }
+}
+
+function show(index) {
+  rows[current].removeAttribute("aria-current");
+  rows[current].tabIndex = -1;
+  current = index;
+  const part = S[index];
+  rows[index].tabIndex = 0;
+  rows[index].setAttribute("aria-current", "step");
+  byId("title").textContent = (index + 1) + ". " + part.t;
+  byId("story").textContent = part.w;
+  byId("why").textContent = part.y;
+  byId("cost").textContent = part.cost;
+  showCode(part.f);
+  back.disabled = index === 0;
+  next.disabled = index === S.length - 1;
+  byId("path").textContent = route(part);
+  byId("path").style.color = colors[part.a];
+  example(part);
+}
+
+function select(index) {
+  show(index);
+  if (narrow.matches) {
+    info.focus({preventScroll:true});
+  }
+  if (narrow.matches || info.getBoundingClientRect().top < 0) {
+    info.scrollIntoView({block:"start"});
+  }
+}
+function move(index) {
+  // A shorter step must not force a tall viewport back up the page.
+  document.body.style.minHeight = scrollY + innerHeight + "px";
+  show(index);
+  if (back.disabled) next.focus({preventScroll:true});
+  if (next.disabled) back.focus({preventScroll:true});
+}
+back.onclick = () => move(current - 1);
+next.onclick = () => move(current + 1);
+byId("return").onclick = () => rows[current].focus();
+document.querySelector(".cols").addEventListener("keydown", event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const delta = {ArrowRight:1, ArrowDown:1, ArrowLeft:-1, ArrowUp:-1}[event.key];
+  if (!delta) return;
+  const row = rows.indexOf(event.target);
+  if (row < 0 && (event.key === "ArrowUp" || event.key === "ArrowDown")) return;
+  event.preventDefault();
+  const index = Math.max(0, Math.min(S.length - 1, (row < 0 ? current : row) + delta));
+  if (row < 0) move(index);
+  else {
+    show(index);
+    rows[current].focus();
+  }
+});
+show(0);
+</script>
+</body>
+</html>

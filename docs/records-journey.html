@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Follow two chat messages through the queue and the turn history. See what LouiseLM saves and when it can be safe to send again.">
+<title>What survives a restart?</title>
+<style>
+:root{--bg:#f3f5f8;--card:#fff;--ink:#17202c;--soft:#566274;--line:#d3dae3;--p:#1f66d1;--c:#8a4bb8;--n:#1d7f4e;--a:#ae4d08;--sel:#e4ecf9;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#11161d;--card:#1a212b;--ink:#e7ecf3;--soft:#9eabbd;--line:#323d4b;--p:#74a9ff;--c:#cf9bf2;--n:#66cf98;--a:#f5a064;--sel:#233146;color-scheme:dark}}
+html{overflow-y:scroll;overflow-anchor:none}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:1180px;margin:auto;padding:28px 16px 60px}
+h1{font-size:clamp(1.5rem,4vw,2.1rem);line-height:1.2;margin:0 0 8px;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:0}
+.lead{max-width:70ch;margin:0 0 16px}
+a{color:var(--p)}
+button{cursor:pointer;background:none;color:inherit;font:inherit;border:0}
+:focus-visible{outline:3px solid var(--p);outline-offset:2px}
+.cols{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:20px;align-items:start}
+.map,.info{background:var(--card);border:1px solid var(--line);border-radius:10px}
+.info{padding:18px;scroll-margin-top:10px}
+.info p{margin:4px 0 0}
+.info h3{font-size:.88rem;margin:14px 0 0;color:var(--soft)}
+.info .path{font-size:.9rem;margin:0 0 4px;font-weight:650}
+.screen{border:2px solid var(--line);border-radius:14px;padding:10px 14px;margin-top:6px;background:var(--bg)}
+details{margin-top:14px}
+summary{cursor:pointer;font-weight:600;font-size:.92rem}
+.src{list-style:none;padding:0;margin:6px 0 0;font:.82rem/1.45 ui-monospace,monospace;overflow-wrap:anywhere}
+.src li{margin-top:8px}
+.src span{color:var(--soft);display:block}
+.nav{display:flex;gap:10px;margin-bottom:16px}
+.nav button{flex:1;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-weight:600}
+.nav button:disabled{opacity:.45;cursor:default}
+.nav button:enabled:hover{background:var(--sel)}
+#return{display:none}
+.quiz{margin-top:32px;max-width:70ch}
+.quiz details{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.quiz p{margin:6px 0 0}
+footer{margin-top:32px;color:var(--soft);font-size:.88rem;max-width:75ch}
+@media(max-width:820px){
+  main{padding:18px 12px 40px}
+  .cols{grid-template-columns:minmax(0,1fr);gap:14px}
+  .info{padding:14px}
+  #return{display:block}
+}
+.key{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:.9rem;margin:0 0 14px}
+.key span{display:flex;align-items:center;gap:8px}
+.key i{width:34px;border-top:5px solid var(--ink)}
+.key i.local{width:12px;height:12px;border:0;border-radius:50%;background:var(--ink)}
+.map{overflow:clip}
+.head,.row{display:grid;grid-template-columns:218px minmax(0,1fr);align-items:center}
+.head{position:sticky;top:0;background:var(--card);z-index:1;border-bottom:1px solid var(--line);font-size:.82rem;font-weight:650;padding:8px 0}
+.head>b{padding-left:12px}
+.lanes{display:grid;grid-template-columns:repeat(4,1fr);text-align:center}
+.part{padding:9px 12px 5px;font-size:.85rem;font-weight:650;color:var(--soft);border-top:1px solid var(--line)}
+.head+.part{border:0}
+.row{width:100%;text-align:left;padding:0;min-height:40px;scroll-margin-top:40px}
+.row:hover{background:var(--bg)}
+.row[aria-current]{background:var(--sel);box-shadow:inset 4px 0 var(--p)}
+.row:focus-visible{outline-offset:-3px}
+.name{display:flex;gap:8px;padding:4px 4px 4px 12px;font-size:.92rem;line-height:1.25}
+.name b{min-width:1.5em;text-align:right;font-variant-numeric:tabular-nums;color:var(--soft)}
+.track{position:relative;height:100%;background:linear-gradient(to right,transparent calc(50% - .5px),var(--line) 0 calc(50% + .5px),transparent 0) 0 0/25% 100%}
+.dot,.bar{position:absolute;top:50%;left:var(--start);background:currentColor;transform:translateY(-50%)}
+.dot{width:12px;height:12px;border-radius:50%;margin-left:-6px}
+.bar{height:5px;width:calc(var(--length) - 10px)}
+.bar::after{content:"";position:absolute;left:100%;top:50%;transform:translateY(-50%);border:7px solid transparent;border-left:11px solid;border-right:0}
+.bar.left{transform:translateY(-50%) rotate(180deg);transform-origin:left center}
+.screen{border-radius:3px}
+.screen small{display:block;color:var(--soft)}
+.screen pre{margin:6px 0 0;font: .94rem/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+code{overflow-wrap:anywhere}
+#try{min-height:36px;margin-top:8px;color:var(--p);text-decoration:underline;padding:0;font-size:.9rem}
+@media(max-width:820px){
+  .head,.row{grid-template-columns:42% minmax(0,1fr)}
+  .head{font-size:clamp(.65rem,2.4vw,.82rem)}
+  .head>b{padding-left:6px}
+  .name{padding-left:4px;font-size:.85rem;gap:5px}
+  .row{min-height:44px}
+}
+</style>
+</head>
+<body>
+<main>
+<h1>What survives a restart?</h1>
+<p class="lead">You ask an Agent to add pears and rice to a list. Then you ask it to sort the list. The power goes out. <b>Should you send again?</b> The <b>queue</b> keeps your instructions. The <b>turn records</b> show what LouiseLM could confirm.</p>
+<p class="lead">Pick a step or use the arrow keys. Try a failed save in step 4 and a resend in step 9.</p>
+<div class="key"><span><i></i>Pass information</span><span><i class="local"></i>Stay in one place</span></div>
+
+<div class="cols">
+<nav class="map" id="map" aria-label="Two messages before and after a restart">
+  <div class="head"><b>Step</b><div class="lanes" id="lanes"></div></div>
+</nav>
+<section class="info" id="info" aria-labelledby="title" tabindex="-1">
+  <div class="nav"><button id="back">Back</button><button id="return">Steps</button><button id="next">Next</button></div>
+  <div aria-live="polite" aria-atomic="true">
+    <p class="path" id="path"></p>
+    <h2 id="title"></h2>
+    <p id="story"></p>
+    <div class="screen">
+      <small id="caption"></small>
+      <pre id="sample"></pre>
+      <button id="try" hidden></button>
+    </div>
+    <h3>Why this way?</h3>
+    <p id="why"></p>
+    <h3>What it costs</h3>
+    <p id="cost"></p>
+  </div>
+  <details><summary>Show the code files</summary><ul class="src" id="files"></ul></details>
+</section>
+</div>
+
+<section class="quiz">
+<h2>Can you explain it now?</h2>
+<details><summary>Where are the two files?</summary>
+<p>By default, look in <code>$XDG_STATE_HOME/louiselm</code>. If that setting is empty or missing, use <code>~/.local/state/louiselm</code>. The queue is in <code>queues/queues.sqlite3</code>. Turn records are in <code>usage/turns.sqlite3</code>.</p></details>
+<details><summary>Does the queue save an unfinished draft?</summary>
+<p>No. It saves instructions you submit. A draft you are still typing can be lost when the editor closes. An Agent’s chat history cannot bring back words it never received.</p></details>
+<details><summary>Does Continue send an interrupted request again?</summary>
+<p>No. It can retry a request known to be unsent, with the original selection. If delivery is uncertain, check the work first. Only some interruptions offer a separate choice to resend.</p></details>
+<details><summary>Can I find my question in the turn records?</summary>
+<p>No. They can tell you when LouiseLM prepared a request and whether it saw a final result. The queue can hold the full question. An Agent or a message log can also keep a copy.</p></details>
+</section>
+<footer>
+<p><b>Session</b> means one conversation with one <b>Agent</b>. The <b>Provider</b> gives the Agent access to a <b>Model</b>. The <b>Turns</b> column shows the records of the work.</p>
+<p>The example is invented. It follows ordinary chat messages in Neovim with an Agent that supports resume.</p>
+<p>See <a href="map.html">the map of LouiseLM</a>, follow <a href="chat-journey.html">a chat in Neovim</a> or explore <a href="usage-recall-journey.html">Usage and Recall</a>.</p>
+</footer>
+</main>
+<script>
+const S=[
+{
+  "t": "Save the words",
+  "a": 0,
+  "b": 1,
+  "w": "The Agent is busy. You select two items in a note and ask the Agent to add them to your list. The queue saves the full request and your selection together. Then the chat clears your draft.",
+  "label": "On your computer in queues/queues.sqlite3",
+  "s": "Add these to the shopping list.\nSelection · pears, rice",
+  "y": "A queue kept only in memory would vanish with the editor. Once the queue saves a copy, you can start a new draft without changing the request.",
+  "cost": "The file holds your words before the Agent sees them. If the queue refuses a request, the draft stays in the chat.",
+  "f": [
+    ["lua/louiselm/ui/chat/init.lua", ["build_content", "queue_prompt"]],
+    ["lua/louiselm/ui/chat/draft.lua", ["Draft:content", "Draft:consume"]],
+    ["lua/louiselm/session/lifecycle.lua", ["Session:enqueue"]],
+    ["lua/louiselm/session/queue.lua", ["Queue:enqueue", "commit"]],
+    ["lua/louiselm/session/queue_store.lua", ["M.new", "Store:save"]]
+  ]
+},
+{
+  "t": "Keep the order",
+  "a": 1,
+  "b": 1,
+  "w": "You ask the Agent to sort the list in the same conversation, or Session. Each instruction gets its own ID. They wait in the order Neovim accepts them. Open :LouiselmQueue to review the waiting work.",
+  "label": "Two waiting instructions in this Session",
+  "s": "1  Add these to the shopping list.\n2  Sort the list.",
+  "y": "The old chat had room for one waiting message. A second one could replace the first. Separate entries let you move or cancel just one.",
+  "cost": "One instruction runs at a time in this Session. Up to 20 more can wait. If you choose “Replace”, the new entry has only the new text. It loses the old selection.",
+  "f": [
+    ["lua/louiselm/session/queue.lua", ["Queue:enqueue", "Queue:move", "Queue:cancel", "Queue:replace", "pump"]],
+    ["lua/louiselm/ui/chat/init.lua", ["Chat:manage_queue"]]
+  ]
+},
+{
+  "t": "Start a turn",
+  "a": 0,
+  "b": 2,
+  "w": "The Agent is free. The first request becomes active. One request and the Agent’s work on it make a turn. LouiseLM saves the start time, turn and Session IDs, Agent, Provider and settings. It includes the Model and running cost if known.",
+  "label": "A few facts in usage/turns.sqlite3",
+  "s": "Start  ·  10:04\nModel  ·  Cedar",
+  "y": "Settings can change between turns. Keeping only the latest ones could put yesterday’s work under today’s Model. The start record keeps the settings used for this turn.",
+  "cost": "Every Session keeps turn records indefinitely, even without an open chat. They reveal when you worked and which settings you used.",
+  "f": [
+    ["lua/louiselm/paths.lua", ["M.state"]],
+    ["lua/louiselm/session/registry.lua", ["M.new"]],
+    ["lua/louiselm/session/queue.lua", ["pump"]],
+    ["lua/louiselm/session/lifecycle.lua", ["Session:prompt", "prepare_prompt"]],
+    ["lua/louiselm/session/recording.lua", ["M.new", "Store:append"]]
+  ]
+},
+{
+  "t": "Wait for the save",
+  "a": 2,
+  "b": 0,
+  "w": "The Session waits for SQLite, the local database, to confirm this save and any earlier writes. It checks the settings again. This time the save works.",
+  "label": "Saving the start of the turn",
+  "s": "Start saved  ·  Ready to send",
+  "toggle": "What if the save fails?",
+  "expanded": "Prompt not sent\nAdd these…  ·  held with pears, rice\nSort the list.  ·  waiting",
+  "reset": "Show the successful save",
+  "y": "If the Session waited until the end to record the turn, it could miss interrupted work. If the save fails now, the chat says “Prompt not sent”. The first request stays in the queue as not_sent.",
+  "cost": "Sending takes an extra write. If it fails, fix the problem and choose “Continue queue” in :LouiselmQueue. This tries the unsent request once with its selection, ahead of the others.",
+  "f": [
+    ["lua/louiselm/session/lifecycle.lua", ["prepare_prompt", "reject_prompt"]],
+    ["lua/louiselm/session/recording.lua", ["Store:flush"]],
+    ["lua/louiselm/session/queue.lua", ["Queue:observe", "Queue:continue", "pump"]],
+    ["lua/louiselm/ui/chat/init.lua", ["handle_event", "Chat:manage_queue"]]
+  ]
+},
+{
+  "t": "Send the request",
+  "a": 0,
+  "b": 3,
+  "w": "The Session writes the request and selection to the Agent. When the local connection accepts that write, the Session adds a separate note to the turn record. This step is called dispatch.",
+  "label": "What the two notes tell you",
+  "s": "Start     ·  prepared the request\nDispatch  ·  wrote to the connection",
+  "y": "The Session can stop between preparing and sending. Treating every start as a send would count work that never left the queue.",
+  "cost": "Even a saved dispatch cannot tell you whether the Agent received the request, added the items or finished.",
+  "f": [
+    ["lua/louiselm/session/lifecycle.lua", ["prepare_prompt", "record_observation"]],
+    ["lua/louiselm/acp/init.lua", ["Client:prompt", "Client:request"]],
+    ["lua/louiselm/acp/transport.lua", ["Transport:send"]]
+  ]
+},
+{
+  "t": "Lose power",
+  "a": 2,
+  "b": 2,
+  "w": "The computer loses power. In this example both files already show that the request went out. No final result reached the disk. The sorting request was still waiting.",
+  "label": "The last saved facts",
+  "s": "Add   ·  sent, result unknown\nSort  ·  waiting",
+  "y": "A clean exit gives Neovim a chance to save final results. A sudden crash can skip that step. LouiseLM leaves the result unknown because silence proves neither success nor failure.",
+  "cost": "Only the changes SQLite finished saving survive. The Agent may already have changed the list. Sending the same request again could add everything twice.",
+  "f": [
+    ["lua/louiselm/session/registry.lua", ["M.abandon_all"]],
+    ["lua/louiselm/session/lifecycle.lua", ["Session:abandon", "Session:dispose"]],
+    ["lua/louiselm/session/recording.lua", ["Store:record_exit_outcomes", "Store:queue_reconciliation"]]
+  ]
+},
+{
+  "t": "Find the queue",
+  "a": 1,
+  "b": 0,
+  "w": "After the reboot, use :LouiselmResume to load the conversation. That needs an Agent that supports it. LouiseLM looks for the same Agent, Session ID and working folder. It checks who owns the queue.",
+  "label": "The conversation opens",
+  "s": "Conversation  ·  open\nQueue         ·  paused",
+  "y": "Opening a similar chat could send work to the wrong place. Two editors taking the same entry could send it twice. Only one can take over the saved queue.",
+  "cost": "A chat can open while sending stays blocked. For example, if you switch editors and the old one is still open, close it and try Send again. Neovim will recheck the queue.",
+  "f": [
+    ["lua/louiselm/session/lifecycle.lua", ["initialize_queue"]],
+    ["lua/louiselm/session/queue_store.lua", ["Store:load", "Store:owner_dead", "Store:save"]],
+    ["lua/louiselm/session/queue.lua", ["M.restore", "Queue:reconcile", "recheck_owner"]]
+  ]
+},
+{
+  "t": "Check the gap",
+  "a": 2,
+  "b": 0,
+  "w": "LouiseLM verifies that the old editor is gone and the computer restarted. The active turn has one saved dispatch. Only its result is missing. No Stop or replacement is pending.",
+  "label": "Can LouiseLM offer a choice?",
+  "s": "One interrupted instruction\nReview it in :LouiselmQueue",
+  "toggle": "What if only Neovim crashed?",
+  "expanded": "Same boot, no saved result\nSending stays blocked.\nNothing runs again on its own.",
+  "reset": "Go back to the reboot",
+  "y": "A missing result alone could mean the work is still running. Checking both files lets LouiseLM offer a choice about just this one interrupted request.",
+  "cost": "If a crash leaves too little evidence, sending stays blocked. A clean exit can also allow review if LouiseLM saved that the Session closed without a final reply.",
+  "f": [
+    ["lua/louiselm/session/queue_store.lua", ["Store:previous_boot"]],
+    ["lua/louiselm/session/queue.lua", ["Queue:reconcile"]],
+    ["lua/louiselm/session/recording.lua", ["Store:queue_reconciliation"]]
+  ]
+},
+{
+  "t": "Check the list",
+  "a": 0,
+  "b": 1,
+  "w": "You check the shopping list. The pears and rice are there. In :LouiselmQueue select the interrupted request and choose “Settled, drop it”. The queue removes the request. The list stays as it is.",
+  "label": "What could be on the shopping list",
+  "s": "Shopping list  ·  pears, rice, apples\nQueue          ·  Sort the list.",
+  "toggle": "What could Resend once do?",
+  "expanded": "If the Agent adds both items again\npears, rice, apples, pears, rice",
+  "reset": "Go back to dropping the request",
+  "y": "You could also choose “Resend once”. LouiseLM saves the choice and the queue change together. That way a later restart cannot repeat a resend on its own.",
+  "cost": "You have to check the work yourself. A resend can repeat a change. Neither choice fills the gap in the original turn record.",
+  "f": [
+    ["lua/louiselm/ui/chat/init.lua", ["Chat:manage_queue"]],
+    ["lua/louiselm/session/lifecycle.lua", ["Session:queue_resolve_active"]],
+    ["lua/louiselm/session/queue.lua", ["Queue:resolve_active", "pump"]],
+    ["lua/louiselm/session/queue_store.lua", ["Store:save"]]
+  ]
+},
+{
+  "t": "Continue the queue",
+  "a": 1,
+  "b": 0,
+  "w": "Review the remaining instruction. Choose “Continue queue” in :LouiselmQueue. The Session takes the sorting request and starts a fresh turn. It saves the start before sending, just as before.",
+  "label": "The only request left to send",
+  "s": "Sort the list.",
+  "y": "Starting all saved work as soon as the editor opens could run an old instruction on a changed file. A pause gives you time to cancel or replace the waiting work.",
+  "cost": "The sorting request waits for you even though the Agent is free. An empty queue with no uncertainty needs no such review.",
+  "f": [
+    ["lua/louiselm/ui/chat/init.lua", ["Chat:manage_queue"]],
+    ["lua/louiselm/session/lifecycle.lua", ["Session:queue_continue"]],
+    ["lua/louiselm/session/queue.lua", ["Queue:continue", "pump", "empty_and_certain"]]
+  ]
+},
+{
+  "t": "Keep the result",
+  "a": 3,
+  "b": 0,
+  "w": "The list now reads apples, pears, rice. The Agent reports success. LouiseLM records the outcome and any reported token counts. The queue removes the finished request. Open :LouiselmUsage to see the recorded turns.",
+  "label": "The two outcomes",
+  "s": "Add   ·  no result observed\nSort  ·  completed",
+  "y": "You can count turns without keeping a second copy of the chat in this file. The turn record leaves out messages, replies, tool inputs and results, environment variables and raw errors.",
+  "cost": "You cannot read the answer from these facts. If saving the outcome fails, you still get the answer. Later sends wait for the pending writes to succeed.",
+  "f": [
+    ["lua/louiselm/session/lifecycle.lua", ["handle_prompt_result", "record_observation", "complete_turn"]],
+    ["lua/louiselm/session/queue.lua", ["pump"]],
+    ["lua/louiselm/session/recording.lua", ["Store:append", "Store:usage_query"]],
+    ["lua/louiselm/ui/usage.lua", ["M.open", "View:refresh"]]
+  ]
+}
+];
+
+const byId = id => document.getElementById(id);
+const info = byId("info"), back = byId("back"), next = byId("next");
+const narrow = matchMedia("(max-width:820px)");
+let current = 0;
+
+function showCode(files) {
+  byId("files").replaceChildren(...files.map(([path, names]) => {
+    const item = document.createElement("li"), functions = document.createElement("span");
+    functions.textContent = names.join(", ");
+    for (const segment of path.split(/(?<=\/)/)) item.append(segment, document.createElement("wbr"));
+    item.append(functions);
+    return item;
+  }));
+}
+
+// Source files are siblings. The site puts each guide in its own directory.
+if (location.pathname.endsWith("/") || location.pathname.endsWith("/index.html")) {
+  for (const link of document.querySelectorAll("a[href$='.html']")) {
+    link.href = "../" + link.getAttribute("href").slice(0, -5) + "/" + (location.protocol === "file:" ? "index.html" : "");
+  }
+}
+
+const lanes = ["Session", "Queue", "Turns", "Agent"];
+const colors = ["var(--p)", "var(--n)", "var(--c)", "var(--a)"];
+const sections = {0:"Two requests in one queue", 2:"Before the Agent starts", 5:"What survives a power cut", 8:"Your decision after restart"};
+const map = byId("map");
+function element(tag, style, text) {
+  const node = document.createElement(tag);
+  node.className = style;
+  if (text) node.textContent = text;
+  return node;
+}
+lanes.forEach((lane, i) => {
+  const name = element("span", "", lane);
+  name.style.color = colors[i];
+  byId("lanes").append(name);
+});
+
+function route({a, b}) {
+  return a === b ? lanes[a] : lanes[a] + " → " + lanes[b];
+}
+const rows = S.map((step, index) => {
+  if (sections[index]) map.append(element("div", "part", sections[index]));
+  const row = element("button", "row");
+  row.tabIndex = -1;
+  row.setAttribute("aria-label", "Step " + (index + 1) + ". " + step.t + ". " + route(step));
+  const name = element("span", "name");
+  name.append(element("b", "", index + 1), element("span", "", step.t));
+  const track = element("span", "track");
+  track.style.color = colors[step.a];
+  track.style.setProperty("--start", 12.5 + 25 * step.a + "%");
+  track.append(element("span", "dot"));
+  if (step.a !== step.b) {
+    track.style.setProperty("--length", 25 * Math.abs(step.b - step.a) + "%");
+    track.append(element("span", step.b > step.a ? "bar" : "bar left"));
+  }
+  row.append(name, track);
+  row.onclick = () => select(index);
+  map.append(row);
+  return row;
+});
+
+function example(step) {
+  const sample = byId("sample"), toggle = byId("try");
+  byId("caption").textContent = step.label;
+  sample.textContent = step.s;
+  if (!step.expanded && document.activeElement === toggle) info.focus({preventScroll:true});
+  toggle.hidden = !step.expanded;
+  if (step.expanded) {
+    let open = false;
+    toggle.textContent = step.toggle;
+    toggle.onclick = () => {
+      open = !open;
+      sample.textContent = open ? step.expanded : step.s;
+      toggle.textContent = open ? step.reset : step.toggle;
+    };
+  }
+}
+
+function show(index) {
+  rows[current].removeAttribute("aria-current");
+  rows[current].tabIndex = -1;
+  current = index;
+  const part = S[index];
+  rows[index].tabIndex = 0;
+  rows[index].setAttribute("aria-current", "step");
+  byId("title").textContent = (index + 1) + ". " + part.t;
+  byId("story").textContent = part.w;
+  byId("why").textContent = part.y;
+  byId("cost").textContent = part.cost;
+  showCode(part.f);
+  back.disabled = index === 0;
+  next.disabled = index === S.length - 1;
+  byId("path").textContent = route(part);
+  byId("path").style.color = colors[part.a];
+  example(part);
+}
+
+function select(index) {
+  show(index);
+  if (narrow.matches) {
+    info.focus({preventScroll:true});
+  }
+  if (narrow.matches || info.getBoundingClientRect().top < 0) {
+    info.scrollIntoView({block:"start"});
+  }
+}
+function move(index) {
+  // A shorter step must not force a tall viewport back up the page.
+  document.body.style.minHeight = scrollY + innerHeight + "px";
+  show(index);
+  if (back.disabled) next.focus({preventScroll:true});
+  if (next.disabled) back.focus({preventScroll:true});
+}
+back.onclick = () => move(current - 1);
+next.onclick = () => move(current + 1);
+byId("return").onclick = () => rows[current].focus();
+document.querySelector(".cols").addEventListener("keydown", event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const delta = {ArrowRight:1, ArrowDown:1, ArrowLeft:-1, ArrowUp:-1}[event.key];
+  if (!delta) return;
+  const row = rows.indexOf(event.target);
+  if (row < 0 && (event.key === "ArrowUp" || event.key === "ArrowDown")) return;
+  event.preventDefault();
+  const index = Math.max(0, Math.min(S.length - 1, (row < 0 ? current : row) + delta));
+  if (row < 0) move(index);
+  else {
+    show(index);
+    rows[current].focus();
+  }
+});
+show(0);
+</script>
+</body>
+</html>
