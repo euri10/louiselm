@@ -64,13 +64,14 @@ For every command and setting, run `:help louiselm`.
   search finds an ignore file it cannot apply, enter the path manually.
 
   `<leader>le` captures the selection before asking for an instruction.
-  Inline replaces a characterwise or linewise selection only
+  Select text with `v` or whole lines with `V`. Inline refuses a block
+  selection (`Ctrl-V`) and changes nothing. It replaces the selection only
   when the Agent finishes its reply. Undo the whole replacement with one `u`.
   A cancelled, failed or incomplete reply leaves the selection alone.
   Inline follows the selection when you edit above it. If the selection
   changes or disappears, Inline warns you and skips the replacement.
-  Blockwise edits are unsupported. With no selection, Inline streams text at
-  the cursor. Cancelling leaves the text already inserted there.
+  With no selection, Inline streams text at the cursor. Cancelling leaves
+  the text already inserted there.
   Inline uses the same permission review as chat; `:LouiselmCancel` from its
   source buffer or permission review cancels that inline turn.
 - **Control side effects.** Permission requests require a human decision by

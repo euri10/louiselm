@@ -577,8 +577,9 @@ Context and skills                                          *louiselm-context*
   In Visual mode, <leader>ls queues the selected text for Chat. <leader>le
   captures the selection before asking for an Inline instruction. Both
   |:LouiselmSendSelection| and |:LouiselmInline| accept the Visual range that
-  Neovim supplies when you type a colon. Inline supports characterwise and
-  linewise edits and refuses blockwise selections.
+  Neovim supplies when you type a colon. For Inline, select text with v or
+  whole lines with V. Inline refuses a block selection (CTRL-V) and changes
+  nothing.
 
   Inline replaces the selection only when the Agent finishes its reply. Press
   u once to undo the whole replacement. A cancelled, failed or incomplete

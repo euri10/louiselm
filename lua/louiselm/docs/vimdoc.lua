@@ -694,7 +694,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "In Visual mode, <leader>ls queues the selected text for Chat. <leader>le captures the selection before asking for an Inline instruction. Both :LouiselmSendSelection and :LouiselmInline accept the Visual range that Neovim supplies when you type a colon. Inline supports characterwise and linewise edits and refuses blockwise selections.",
+        "In Visual mode, <leader>ls queues the selected text for Chat. <leader>le captures the selection before asking for an Inline instruction. Both :LouiselmSendSelection and :LouiselmInline accept the Visual range that Neovim supplies when you type a colon. For Inline, select text with v or whole lines with V. Inline refuses a block selection (CTRL-V) and changes nothing.",
         context
       )
       append_prose(
