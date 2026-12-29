@@ -1,5 +1,55 @@
 const { test, expect } = require('@playwright/test');
 
+for (const guide of ['map', 'chat-journey', 'phone-journey']) {
+  for (const [width, height] of [[320, 600], [820, 1180], [1280, 600]]) {
+    test(`${guide} keeps Back and Next in place at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.goto(`/docs/${guide}/`);
+      const count = await page.locator('nav button').count();
+      expect(count).toBeGreaterThan(1);
+      const back = page.getByRole('button', { name: 'Back', exact: true });
+      const next = page.getByRole('button', { name: 'Next', exact: true });
+      const boxes = () => Promise.all([back.boundingBox(), next.boundingBox()]);
+      const title = page.locator('.info h2');
+      await page.locator('nav [aria-current]').click();
+      // Start partway down the page. A forced scroll on every step would move the targets.
+      await page.locator('.info').evaluate(panel => {
+        panel.scrollIntoView({ block: 'start' });
+        window.scrollBy(0, -60);
+      });
+      const initial = await boxes();
+      const heading = await title.boundingBox();
+      for (const box of initial) {
+        expect(box.y).toBeGreaterThanOrEqual(0);
+        expect(box.y + box.height).toBeLessThanOrEqual(heading.y);
+      }
+      await expect(back).toBeDisabled();
+      for (const direction of [1, -1]) {
+        const target = direction === 1 ? initial[1] : initial[0];
+        for (let i = 1; i < count; i++) {
+          const before = await title.innerText();
+          // A locator click could find a button even after it moved.
+          await page.mouse.click(target.x + target.width / 2, target.y + target.height / 2);
+          await expect(title).not.toHaveText(before);
+          expect(await boxes(), await title.innerText()).toEqual(initial);
+        }
+        await expect(direction === 1 ? next : back).toBeDisabled();
+        await expect(direction === 1 ? back : next).toBeFocused();
+      }
+      await page.locator('.info summary').click();
+      await page.locator('.info').evaluate(panel => panel.scrollIntoView({ block: 'start' }));
+      const open = await boxes();
+      await next.focus();
+      for (let i = 1; i < count; i++) {
+        await page.keyboard.press('Enter');
+        expect(await boxes(), await title.innerText()).toEqual(open);
+      }
+      await expect(next).toBeDisabled();
+      await expect(page.locator('.src li').first()).toBeVisible();
+    });
+  }
+}
+
 for (const guide of ['map', 'chat-journey']) {
   test(`${guide} works on a narrow screen from the keyboard`, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 640 });
@@ -14,6 +64,12 @@ for (const guide of ['map', 'chat-journey']) {
     await page.keyboard.press('ArrowRight');
     await page.keyboard.press('Enter');
     await expect(title).not.toHaveText(first);
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#back')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#return')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#next')).toBeFocused();
     await page.keyboard.press('Tab');
     const code = page.getByText('Show the code files');
     await expect(code).toBeFocused();
