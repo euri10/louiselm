@@ -51,7 +51,8 @@ local function collect(root, listing, git)
         end,
       })
     do
-      if err then
+      -- Without a kind the root itself failed. Skip an unreadable subfolder.
+      if err and not kind then
         return nil, "could not scan file context root"
       end
       local base = name:match("[^/]+$")
@@ -100,7 +101,9 @@ function M.list(root, callback)
       if cancelled then
         return
       end
-      if result.code == 0 or (command[1] == "rg" and result.code == 1) then
+      -- ripgrep exits 2 for one unreadable subfolder but still lists the rest.
+      local partial = result.code == 2 and (result.stdout or "") ~= ""
+      if result.code == 0 or (command[1] == "rg" and (result.code == 1 or partial)) then
         work:queue(path, result.stdout or "", command[1] == "git")
       elseif command[1] == "git" and result.code == 128 then
         work:queue(path)

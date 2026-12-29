@@ -199,6 +199,22 @@ T["files"]["scans plain folders in a worker even without search tools"] = functi
   ]])
 end
 
+T["files"]["skips an unreadable folder and keeps the other files"] = function()
+  local root, path = nvim.fn.tempname(), nvim.env.PATH
+  local locked = root .. "/locked"
+  assert(nvim.fn.mkdir(locked, "p") == 1)
+  MiniTest.finally(function()
+    nvim.env.PATH = path
+    assert(nvim.uv.fs_chmod(locked, 448))
+    nvim.fn.delete(root, "rf")
+  end)
+  assert(nvim.fn.writefile({}, root .. "/plain") == 0)
+  assert(nvim.uv.fs_chmod(locked, 0))
+  MiniTest.expect.equality(listed(root), { root .. "/plain" })
+  nvim.env.PATH = root
+  MiniTest.expect.equality(listed(root), { root .. "/plain" })
+end
+
 T["files"]["keeps directory and file names literal in staged context"] = function()
   local root = nvim.fn.tempname()
   local cwd = nvim.fn.getcwd()
