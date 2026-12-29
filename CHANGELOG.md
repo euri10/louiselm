@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.5.0](https://github.com/euri10/louiselm/compare/plugin-v0.4.2...plugin-v0.5.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **usage:** scripts/preview-acp-usage, scripts/apply-acp-usage and louiselm.session.usage_import no longer exist. Usage queries refuse the attribution dimension. The database format does not change and needs no upgrade. A database that holds imported turns still records new turns, but usage reports refuse it with a clear error. No companion update is needed.
+
+### Features
+
+* **usage:** remove the import of old usage logs ([44fa0b1](https://github.com/euri10/louiselm/commit/44fa0b1166af38951e1de9298ea62ae35342a7a3))
+
+
+### Bug Fixes
+
+* bound shutdown of stalled wait readers ([6239b7a](https://github.com/euri10/louiselm/commit/6239b7aeacd5699ad60eada508b57581cf645a37))
+* **capture:** remove the cancelled managed phone setup ([c6bb48e](https://github.com/euri10/louiselm/commit/c6bb48e607384c4bbfa63e2ba6db48adb1d97cb1))
+* **chat:** keep Markdown visible across prompts ([04bfed8](https://github.com/euri10/louiselm/commit/04bfed89092c5c1d39365264984eb618c07c9fc7))
+* **docs:** fit phone diagram headings at 320px ([363cd56](https://github.com/euri10/louiselm/commit/363cd5680f7deab1569bd058dad4709b37ce8a07))
+* make quickstart profiles self-contained ([109a6e2](https://github.com/euri10/louiselm/commit/109a6e25619adb03bbf7418fcfea6e3a9b97cf15))
+* restore the OpenCode umask test patch ([7d6bb2a](https://github.com/euri10/louiselm/commit/7d6bb2afe8bc934fceecdcf5397659dc3f403f87))
+* **session-control:** keep waiting through worker permission requests ([467acc2](https://github.com/euri10/louiselm/commit/467acc28bfacad8320100d27e4aeaf1593cceb3f))
+* **usage:** refuse stores with imported turns ([aa79b03](https://github.com/euri10/louiselm/commit/aa79b033b60050a65d0bf6a13037545562d256ee))
+
+
+### Performance Improvements
+
+* **recall:** group winners by Session ([543bee4](https://github.com/euri10/louiselm/commit/543bee436f4f4e755df37685cc31b1849e5d96a9))
+* **recall:** index the usage alias join ([3075da6](https://github.com/euri10/louiselm/commit/3075da6121e7eb281b164414cf974f487d62185b))
+
 ## [0.4.2](https://github.com/euri10/louiselm/compare/plugin-v0.4.1...plugin-v0.4.2) (2026-12-28)
 
 
