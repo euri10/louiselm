@@ -14,8 +14,9 @@ For every command and setting, run `:help louiselm`.
 - **Chat in Neovim.** Stream replies, reasoning when supplied, tool activity,
   context usage, and cost when the Agent reports them. Agents advertising
   ACP quota can also show [Account limits](#account-limits).
-  In Insert mode, Enter shows a hint above the cursor if the prompt is empty
-  or history is loading. Your draft stays in place. Press Enter again when ready.
+  In Insert mode, Enter shows a hint above the cursor if the prompt is empty.
+  During Resume, an early Enter keeps your draft and shows a retry hint above
+  it until loading ends. When you see **Your turn**, press Enter again to send.
   To inspect a tool call, put the cursor on its row in the current Chat
   and run `:LouiselmInspectTool`.
   Agents supporting experimental ACP compaction updates also provide timeline

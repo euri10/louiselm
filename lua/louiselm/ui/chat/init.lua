@@ -1576,6 +1576,7 @@ local function handle_event(self, view, event, completed_state, cancelled)
   if view.replay_active and event.type == "state_changed" and event.data.status ~= "starting" then
     view.replay_active = false
     view.replay_user_open = false
+    clear_submit_hint(view)
     if self.markdown_highlighting then
       nvim.treesitter.start(view.renderer.buffer, "markdown")
     end
@@ -2299,7 +2300,9 @@ local function attach_session(self, session, background)
     markdown_highlighting = self.markdown_highlighting,
     replay_active = replay_active,
     on_prompt_edit = function()
-      clear_submit_hint(view)
+      if not view.replay_active then
+        clear_submit_hint(view)
+      end
       if not view.suppress_input_revision then
         view.input_revision = view.input_revision + 1
       end
@@ -2385,7 +2388,6 @@ local function attach_session(self, session, background)
         end
         return
       end
-      clear_submit_hint(view)
       if err ~= nil then
         view.renderer:failure("Recording error: " .. err.message)
       else
@@ -3514,7 +3516,7 @@ function Chat:submit(text)
     return nil, "no chat session is attached"
   end
   local from_buffer = text == nil
-  if view.replay_events ~= nil then
+  if view.replay_events ~= nil or (from_buffer and view.replay_active) then
     if from_buffer then
       submit_hint(view, "Loading history. Press Enter again when ready.")
     end

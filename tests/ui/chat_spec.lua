@@ -4280,6 +4280,7 @@ local function prompt_hints(buffer)
   local hints = {}
   for _, mark in ipairs(nvim.api.nvim_buf_get_extmarks(buffer, -1, 0, -1, { details = true })) do
     if mark[4].virt_lines_above then
+      MiniTest.expect.equality(mark[2] + 1, nvim.api.nvim_buf_line_count(buffer))
       for _, line in ipairs(mark[4].virt_lines) do
         hints[#hints + 1] = line[1][1]
       end
@@ -4306,6 +4307,9 @@ T["chat"]["Insert Enter during history shows one retry hint and waits for anothe
   MiniTest.expect.equality(nvim.fn.getline("$"), "> keep this")
   MiniTest.expect.equality(prompt_hints(chat:buffer()), { "Loading history. Press Enter again when ready." })
   finish_history({})
+  assert(nvim.wait(1000, function()
+    return nvim.fn.getline(2):find("status=ready", 1, true) ~= nil
+  end, 1))
   MiniTest.expect.equality(prompt_hints(chat:buffer()), {})
   MiniTest.expect.equality(session:queue_inspect().revision, 0)
   nvim.api.nvim_feedkeys(nvim.keycode("GA<CR><Esc>"), "mtx", false)
@@ -4313,6 +4317,60 @@ T["chat"]["Insert Enter during history shows one retry hint and waits for anothe
     return #session.prompts > 0
   end, 1))
   MiniTest.expect.equality(session.prompts, { "keep this" })
+end
+
+T["chat"]["slow Resume"] = MiniTest.new_set({
+  parametrize = { { "local history", "ready" }, { "Agent startup", "ready" }, { "old messages", "error" } },
+})
+T["chat"]["slow Resume"]["keeps one retry hint until loading ends and never sends on its own"] = function(stage, status)
+  local session = fake_session("slow", "mock")
+  session.state.source, session.state.status = "loaded", "starting"
+  local finish_history
+  session.usage_history = function(_, callback)
+    finish_history = callback
+  end
+  local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(session))
+  local buffer = assert(chat:buffer())
+  local hint = { "Loading history. Press Enter again when ready." }
+  local function try_send(at)
+    if stage == at then
+      nvim.api.nvim_feedkeys(nvim.keycode("GAabc<CR><CR><Esc>"), "mtx", false)
+      MiniTest.expect.equality(prompt_hints(buffer), hint)
+    end
+  end
+
+  try_send("local history")
+  finish_history({})
+  try_send("Agent startup")
+  session:emit({ type = "user_chunk", session_id = "slow", data = { text = "earlier" } })
+  assert(nvim.wait(1000, function()
+    return nvim.tbl_contains(buffer_lines(buffer), "> earlier")
+  end, 1))
+  try_send("old messages")
+  MiniTest.expect.equality(nvim.fn.getline("$"), "> abc")
+  MiniTest.expect.equality(prompt_hints(buffer), hint)
+  nvim.api.nvim_feedkeys(nvim.keycode("GAd<Esc>"), "mtx", false)
+  MiniTest.expect.equality(prompt_hints(buffer), hint)
+
+  session.state.status = status
+  session:emit({ type = "state_changed", session_id = "slow", data = { status = status } })
+  assert(nvim.wait(1000, function()
+    return nvim.fn.getline(2):find("status=" .. status, 1, true) ~= nil
+  end, 1))
+  MiniTest.expect.equality(prompt_hints(buffer), {})
+  MiniTest.expect.equality(nvim.fn.getline("$"), "> abcd")
+  MiniTest.expect.equality(session:queue_inspect().revision, 0)
+  if status == "ready" then
+    nvim.api.nvim_feedkeys(nvim.keycode("GA<CR><Esc>"), "mtx", false)
+    assert(nvim.wait(1000, function()
+      return #session.prompts > 0
+    end, 1))
+    MiniTest.expect.equality(session.prompts, { "abcd" })
+  end
 end
 
 T["chat"]["empty Insert Enter offers a hint until editing and accepts context alone"] = function()

@@ -177,7 +177,7 @@ local function emit_overview(lines, context)
   )
   append_prose(
     lines,
-    "Run :LouiselmChat and wait for Ready. In Session options, press Esc to keep the defaults. Use :LouiselmSessionOptions to reopen the menu. In Normal mode, Enter moves to >. In Insert mode, Enter sends. If the prompt is empty or history is loading, a hint appears above the cursor. An early send keeps the draft. Press Enter again when ready. Press Esc before :LouiselmSessionNew or :LouiselmSessionSwitch.",
+    "Run :LouiselmChat and wait for Ready. In Session options, press Esc to keep the defaults. Use :LouiselmSessionOptions to reopen the menu. In Normal mode, Enter moves to >. In Insert mode, Enter sends. If the prompt is empty, Enter shows a hint above the cursor. An early Enter keeps your draft. During Resume, it also shows a retry hint above the draft until loading ends. When you see Your turn, press Enter again to send. Press Esc before :LouiselmSessionNew or :LouiselmSessionSwitch.",
     context
   )
   append_prose(
