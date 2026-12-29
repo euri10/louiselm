@@ -340,7 +340,7 @@ T["rendering"]["renders buffer lines and line jump targets"] = function()
   MiniTest.expect.equality(joined:find("SESSION: Task A %(claude%)") ~= nil, true)
   MiniTest.expect.equality(joined:find("STATUS:  Your turn") ~= nil, true)
   MiniTest.expect.equality(joined:find("▾ src/auth.lua %(%+15 %-2%)") ~= nil, true)
-  MiniTest.expect.equality(joined:find("⚠️  CONFLICT: also modified in: session%-2") ~= nil, true)
+  MiniTest.expect.equality(joined:find("⚠️  CONFLICT: also reported in: session%-2") ~= nil, true)
   MiniTest.expect.equality(joined:find("• L42%-55 %(%+14 %-2%)") ~= nil, true)
   MiniTest.expect.equality(joined:find("• L100 %(%+1 %-0%)") ~= nil, true)
 
@@ -364,6 +364,275 @@ T["sidebar"] = MiniTest.new_set({
     end,
   },
 })
+
+-- Synthetic ACP sequence from louiselm-pun4i. The Session records each
+-- notification before Chat receives it, including during load.
+local function tool(session, id, fields, result)
+  local finished = fields.status == "completed" or fields.status == "failed" or fields.status == "cancelled"
+  session:emit({
+    type = finished and "tool_call_finished" or "tool_call_started",
+    session_id = session.state.id,
+    data = nvim.tbl_extend("force", { sessionUpdate = "tool_call", toolCallId = id }, fields),
+    tool_result = result,
+  })
+end
+
+local function reported_paths(session)
+  local paths = {}
+  for _, file in ipairs(SessionOverview.collect_session_summary(session).files) do
+    paths[#paths + 1] = file.path
+  end
+  return paths
+end
+
+T["sidebar"]["only completed edits count, including a path cleared at completion"] = function()
+  local session = fake_session("reports", "mock", "/workspace")
+  tool(session, "failed", {
+    kind = "edit",
+    status = "failed",
+    rawInput = { path = "failed", oldText = "old", newText = "new" },
+  })
+  tool(session, "read", { kind = "read", status = "completed", rawInput = { path = "read", line = 2 } })
+  tool(session, "cancel", { kind = "edit", status = "cancelled", rawInput = { path = "cancel", content = "new" } })
+  tool(session, "control", {
+    kind = "edit",
+    status = "completed",
+    rawInput = { path = "control", oldText = "old", newText = "new" },
+  })
+  tool(session, "early", { kind = "edit", status = "in_progress", locations = { { path = "early" } } })
+  tool(session, "early", { sessionUpdate = "tool_call_update", status = "completed", locations = {} })
+  MiniTest.expect.equality(reported_paths(session), { "/workspace/control", "/workspace/early" })
+  MiniTest.expect.equality(session.transcript:snapshot()[5].raw.locations, {})
+  local lines = SessionOverview.render_session_buffer(SessionOverview.collect_session_summary(session))
+  assert(lines[3]:find("2 reported by Agent", 1, true), lines[3])
+end
+
+T["sidebar"]["keeps omitted and empty locations per Session and counts duplicate finishes once"] = function()
+  local first = fake_session("first", "mock", "/one")
+  local second = fake_session("second", "mock", "/two")
+  for _, session in ipairs({ first, second }) do
+    tool(session, "shared", { kind = "edit", status = "in_progress", locations = { { path = session.state.id } } })
+  end
+  tool(second, "shared", { sessionUpdate = "tool_call_update", status = "completed", locations = {} })
+  tool(first, "shared", { sessionUpdate = "tool_call_update", status = "completed" })
+  for _ = 1, 2 do
+    tool(first, "twice", {
+      kind = "edit",
+      status = "completed",
+      content = { { type = "diff", path = "typed", oldText = "old\n", newText = "new\n" } },
+    })
+  end
+  MiniTest.expect.equality(reported_paths(first), { "/one/first", "/one/typed" })
+  MiniTest.expect.equality(reported_paths(second), { "/two/second" })
+  MiniTest.expect.equality(SessionOverview.collect_session_summary(first).total_added, 1)
+end
+
+T["sidebar"]["requires successful mutation evidence for typed and raw reports"] = function()
+  local session = fake_session("evidence", "mock")
+  local raw = { path = "text", oldText = "old", newText = "new" }
+  local typed = { { type = "diff", path = "typed", oldText = "old\n", newText = "new\n" } }
+  tool(session, "read", { kind = "read", status = "completed", content = typed })
+  tool(session, "pending", { kind = "edit", status = "in_progress", rawInput = raw })
+  tool(session, "unknown", { status = "completed", rawInput = { path = "other", line = 1 } })
+  tool(session, "empty", { status = "completed", rawInput = { path = "empty", patch = "" } })
+  tool(session, nil, { kind = "edit", status = "completed", rawInput = raw })
+  tool(
+    session,
+    "exit",
+    { kind = "edit", status = "completed", rawInput = raw },
+    { outcome = "completed", exit_code = 1 }
+  )
+  tool(
+    session,
+    "deny",
+    { kind = "edit", status = "completed", content = typed },
+    { outcome = "denied", executed = false }
+  )
+  tool(session, "same", {
+    kind = "edit",
+    status = "completed",
+    rawInput = { path = "same", oldText = "same", newText = "same" },
+  })
+  MiniTest.expect.equality(reported_paths(session), {})
+end
+
+T["sidebar"]["combines relative spellings of the same Session file"] = function()
+  local session = fake_session("spelling", "mock", "/workspace")
+  for _, path in ipairs({ "file", "./file" }) do
+    tool(session, path, { kind = "edit", status = "completed", rawInput = { path = path, line = 1 } })
+  end
+  MiniTest.expect.equality(reported_paths(session), { "/workspace/file" })
+end
+
+T["sidebar"]["untyped patches need a changed line inside a hunk"] = function()
+  local session = fake_session("patch", "mock", "/workspace")
+  tool(session, "changed", {
+    status = "completed",
+    rawInput = { path = "changed", diff = "@@ -1 +1 @@\n---old\n+++new\n" },
+  })
+  tool(session, "context", {
+    status = "completed",
+    rawInput = { path = "context", diff = "--- a/path\n+++ b/path\n@@ -1 +1 @@\n same\n" },
+  })
+  MiniTest.expect.equality(reported_paths(session), { "/workspace/changed" })
+end
+
+local function loaded_file()
+  local path = nvim.fn.tempname()
+  assert(nvim.fn.writefile({ "before" }, path) == 0)
+  local buffer = nvim.fn.bufadd(path)
+  nvim.fn.bufload(buffer)
+  nvim.bo[buffer].autoread = true
+  MiniTest.finally(function()
+    nvim.api.nvim_buf_delete(buffer, { force = true })
+    nvim.fn.delete(path)
+  end)
+  return path, buffer
+end
+
+local function lines(buffer)
+  return nvim.api.nvim_buf_get_lines(buffer, 0, -1, false)
+end
+
+T["sidebar"]["checks only the clean live target after a fast event even with the sidebar closed"] = function()
+  local path, buffer = loaded_file()
+  local other, unrelated = loaded_file()
+  local chat, session = new_chat(), fake_session("clean", "mock", nvim.fs.dirname(path))
+  assert(chat:attach(session))
+  local current = nvim.api.nvim_get_current_buf()
+  assert(nvim.fn.writefile({ "after saved externally" }, path) == 0)
+  assert(nvim.fn.writefile({ "unrelated change" }, other) == 0)
+  local timer = assert(nvim.uv.new_timer())
+  MiniTest.finally(function()
+    if not timer:is_closing() then
+      timer:close()
+    end
+  end)
+  timer:start(0, 0, function()
+    timer:close()
+    assert(nvim.in_fast_event())
+    tool(session, "read", { kind = "read", status = "completed", rawInput = { path = other, line = 1 } })
+    tool(session, "edit", { kind = "edit", status = "in_progress", locations = { { path = nvim.fs.basename(path) } } })
+    tool(session, "edit", { sessionUpdate = "tool_call_update", status = "completed", locations = {} })
+  end)
+  assert(
+    nvim.wait(1000, function()
+      return lines(buffer)[1] == "after saved externally"
+    end, 5),
+    "clean file stayed stale"
+  )
+  MiniTest.expect.equality(lines(unrelated), { "before" })
+  MiniTest.expect.equality(nvim.api.nvim_get_current_buf(), current)
+  MiniTest.expect.equality(reported_paths(session), { path })
+end
+
+T["sidebar"]["preserves unsaved changes and warns once per live call"] = function()
+  local path, buffer = loaded_file()
+  local chat, session = new_chat(), fake_session("dirty", "mock")
+  assert(chat:attach(session))
+  nvim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "user typed here" })
+  assert(nvim.fn.writefile({ "after saved externally" }, path) == 0)
+  for _, status in ipairs({ "failed", "cancelled", "completed", "completed" }) do
+    tool(
+      session,
+      status,
+      { kind = "edit", status = status, rawInput = { path = path, content = "after saved externally\n" } }
+    )
+  end
+  local function warnings()
+    local _, count = table.concat(lines(chat:buffer()), "\n"):gsub("unsaved changes", "")
+    return count
+  end
+  assert(
+    nvim.wait(1000, function()
+      return warnings() > 0
+    end, 5),
+    "missing unsaved changes warning"
+  )
+  MiniTest.expect.equality(warnings(), 1)
+  MiniTest.expect.equality(lines(buffer), { "user typed here" })
+  MiniTest.expect.equality(nvim.bo[buffer].modified, true)
+  MiniTest.expect.equality(nvim.fn.readfile(path), { "after saved externally" })
+  MiniTest.expect.equality(reported_paths(session), { path })
+end
+
+T["sidebar"]["a queued status-only duplicate cannot hide or repeat a multi-file edit"] = function()
+  local first, clean = loaded_file()
+  local second, dirty = loaded_file()
+  local chat, session = new_chat(), fake_session("duplicate", "mock")
+  assert(chat:attach(session))
+  nvim.api.nvim_buf_set_lines(dirty, 0, -1, false, { "mine" })
+  assert(nvim.fn.writefile({ "external edit" }, first) == 0)
+  tool(session, "both", {
+    kind = "edit",
+    status = "completed",
+    content = {
+      { type = "diff", path = first, oldText = "before", newText = "external edit" },
+      { type = "diff", path = second, oldText = "before", newText = "other" },
+    },
+  })
+  tool(session, "both", { sessionUpdate = "tool_call_update", status = "completed" })
+  assert(
+    nvim.wait(1000, function()
+      return lines(clean)[1] == "external edit"
+    end, 5),
+    "the first finish lost its paths"
+  )
+  local _, warnings = table.concat(lines(chat:buffer()), "\n"):gsub("unsaved changes", "")
+  MiniTest.expect.equality(warnings, 1)
+  MiniTest.expect.equality(lines(dirty), { "mine" })
+  MiniTest.expect.equality(reported_paths(session), { first, second })
+end
+
+T["sidebar"]["replay lists edits without touching buffers, then the next live edit refreshes"] = function()
+  local path, buffer = loaded_file()
+  local other, dirty = loaded_file()
+  local chat, session = new_chat(), fake_session("history", "mock")
+  session.state.source, session.state.status = "loaded", "starting"
+  assert(chat:attach(session))
+  nvim.api.nvim_buf_set_lines(dirty, 0, -1, false, { "mine" })
+  assert(nvim.fn.writefile({ "later disk change" }, path) == 0)
+  local fields = {
+    kind = "edit",
+    status = "completed",
+    content = { { type = "diff", path = path, oldText = "older", newText = "old" } },
+  }
+  tool(session, "history", fields)
+  tool(session, "other", { kind = "edit", status = "completed", rawInput = { path = other, line = 1 } })
+  session.state.status = "ready"
+  session:emit({ type = "state_changed", session_id = session.state.id, data = { status = "ready" } })
+  assert(nvim.wait(1000, function()
+    return not chat.views.history.replay_active
+  end, 5))
+  MiniTest.expect.equality(reported_paths(session), { path, other })
+  MiniTest.expect.equality(lines(buffer), { "before" })
+  MiniTest.expect.equality(lines(dirty), { "mine" })
+  MiniTest.expect.equality(table.concat(lines(chat:buffer()), "\n"):find("unsaved changes", 1, true), nil)
+  tool(session, "live", fields)
+  assert(
+    nvim.wait(1000, function()
+      return lines(buffer)[1] == "later disk change"
+    end, 5),
+    "live edit after replay did not check the file"
+  )
+end
+
+T["sidebar"]["disposal before a queued completion leaves the file alone"] = function()
+  local path, buffer = loaded_file()
+  local chat, session = new_chat(), fake_session("disposed", "mock")
+  assert(chat:attach(session))
+  assert(nvim.fn.writefile({ "later disk change" }, path) == 0)
+  tool(session, "late", { kind = "edit", status = "completed", rawInput = { path = path, line = 1 } })
+  chat:dispose()
+  local drained = false
+  nvim.schedule(function()
+    drained = true
+  end)
+  assert(nvim.wait(1000, function()
+    return drained
+  end, 5))
+  MiniTest.expect.equality(lines(buffer), { "before" })
+end
 
 T["sidebar"]["overview and active winbar follow the phone status table"] = function()
   local chat = new_chat()
@@ -406,7 +675,7 @@ T["sidebar"]["completed Codex multi-file diffs populate and refresh the overview
   local function text()
     return table.concat(nvim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
   end
-  MiniTest.expect.equality(text():find("(no files modified yet)", 1, true) ~= nil, true)
+  MiniTest.expect.equality(text():find("(no edits reported yet)", 1, true) ~= nil, true)
   local started = {
     toolCallId = "edit-1",
     kind = "edit",
@@ -418,7 +687,7 @@ T["sidebar"]["completed Codex multi-file diffs populate and refresh the overview
   }
   session:emit({ type = "tool_call_started", session_id = "codex-edits", data = started })
   SessionOverview.refresh(chat)
-  MiniTest.expect.equality(text():find("(no files modified yet)", 1, true) ~= nil, true)
+  MiniTest.expect.equality(text():find("(no edits reported yet)", 1, true) ~= nil, true)
   session:emit({
     type = "tool_call_finished",
     session_id = "codex-edits",
@@ -426,7 +695,7 @@ T["sidebar"]["completed Codex multi-file diffs populate and refresh the overview
   })
   MiniTest.expect.equality(
     nvim.wait(200, function()
-      return text():find("2 modified (+3 -1)", 1, true) ~= nil
+      return text():find("2 reported by Agent (+3 -1)", 1, true) ~= nil
     end),
     true
   )
@@ -435,7 +704,7 @@ T["sidebar"]["completed Codex multi-file diffs populate and refresh the overview
   assert(SessionOverview.close(chat))
   assert(chat:session_overview())
   buf = nvim.api.nvim_get_current_buf()
-  MiniTest.expect.equality(text():find("2 modified (+3 -1)", 1, true) ~= nil, true)
+  MiniTest.expect.equality(text():find("2 reported by Agent (+3 -1)", 1, true) ~= nil, true)
   -- Failed calls, malformed blocks and unchanged text must not create file entries.
   for index, block in ipairs({
     { type = "diff", path = "/workspace/failed.lua", oldText = "old\n", newText = "new\n" },
@@ -449,7 +718,7 @@ T["sidebar"]["completed Codex multi-file diffs populate and refresh the overview
     })
   end
   SessionOverview.refresh(chat)
-  MiniTest.expect.equality(text():find("2 modified (+3 -1)", 1, true) ~= nil, true)
+  MiniTest.expect.equality(text():find("2 reported by Agent (+3 -1)", 1, true) ~= nil, true)
   chat:dispose()
 end
 
@@ -534,7 +803,7 @@ T["sidebar"]["chat:session_overview opens and refreshes live on events"] = funct
   -- Initial state: no files modified
   local buf1 = nvim.api.nvim_win_get_buf(wins[1])
   local text1 = table.concat(nvim.api.nvim_buf_get_lines(buf1, 0, -1, false), "\n")
-  MiniTest.expect.equality(text1:find("%(no files modified yet%)") ~= nil, true)
+  MiniTest.expect.equality(text1:find("%(no edits reported yet%)") ~= nil, true)
 
   -- Emit tool call finished modifying a file on s1
   s1.edits = {

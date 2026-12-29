@@ -153,23 +153,14 @@ end
 ---@return string normalized
 ---@return string display
 local function normalize_and_display_path(path, cwd)
-  local normalized = nvim.fs.normalize(nvim.fn.fnamemodify(path, ":p"), { plain = true })
   local base = cwd or nvim.fn.getcwd()
-  local normalized_base = nvim.fs.normalize(nvim.fn.fnamemodify(base, ":p"), { plain = true })
-  if normalized:sub(1, #normalized_base) == normalized_base then
-    local rel = normalized:sub(#normalized_base + 1)
-    if rel:sub(1, 1) == "/" then
-      rel = rel:sub(2)
-    end
-    if rel ~= "" then
-      return normalized, rel
-    end
+  local absolute = nvim.fn.simplify(nvim.fs.abspath(path, { cwd = base, plain = true }))
+  -- fs.relpath expands variables such as a literal $HOME in a file name.
+  local prefix = base:gsub("/+$", "") .. "/"
+  if nvim.startswith(absolute, prefix) then
+    return absolute, absolute:sub(#prefix + 1)
   end
-  local home = nvim.fs.normalize(nvim.fn.expand("~"))
-  if home ~= "" and normalized:sub(1, #home) == home then
-    return normalized, "~" .. normalized:sub(#home + 1)
-  end
-  return normalized, normalized
+  return absolute, nvim.fn.fnamemodify(absolute, ":~")
 end
 
 ---Extract candidate file path from raw input or tool call fields.
@@ -210,23 +201,16 @@ local function extract_path_from_raw(raw)
       return from_nested
     end
   end
-  if type(raw.content) == "table" then
-    for _, block in ipairs(raw.content) do
-      if type(block) == "table" and type(block.path) == "string" and block.path ~= "" then
-        return block.path
-      end
-    end
-  end
-  if type(raw.title) == "string" then
-    local matched = raw.title:match("[eE]dit(?:ing)?%s+([%w_%-./\\]+)")
-      or raw.title:match("[wW]rite(?:%s+file)?%s+([%w_%-./\\]+)")
-      or raw.title:match("[cC]reat(?:e|ing)%s+([%w_%-./\\]+)")
-      or raw.title:match("[uU]pdate%s+([%w_%-./\\]+)")
-    if matched ~= nil and matched ~= "" then
-      return matched
-    end
-  end
   return nil
+end
+
+local function replacement_text(input)
+  local replacement = input.replacement
+  if type(replacement) == "table" and type(replacement.old) == "string" then
+    return replacement.old, replacement.new or ""
+  end
+  return input.oldText or input.old_text or input.old_str or input.old_string or input.old,
+    input.newText or input.new_text or input.new_str or input.new_string or input.new
 end
 
 ---Extract file edit details from one ACP tool call payload or permission request.
@@ -244,9 +228,15 @@ function M.extract_file_edit(raw, cwd)
 
   local normalized_path, display_path = normalize_and_display_path(path_candidate, cwd)
   local tool_input = raw.rawInput or raw.raw_input or raw.input or raw
+  if type(tool_input) ~= "table" then
+    return nil
+  end
 
   -- 1. Check for diff or patch
-  local diff_text = tool_input.diff or tool_input.patch or raw.diff or (raw.operation and raw.operation.diff)
+  local diff_text = tool_input.diff
+    or tool_input.patch
+    or raw.diff
+    or (type(raw.operation) == "table" and raw.operation.diff)
   if type(diff_text) == "string" and diff_text ~= "" then
     local hunks, added, deleted = M.parse_diff_hunks(diff_text)
     if #hunks > 0 then
@@ -263,18 +253,12 @@ function M.extract_file_edit(raw, cwd)
   end
 
   -- 2. Check for replacement (oldText/newText, old_str/new_str)
-  local replacement = tool_input.replacement
-  local old_text = tool_input.oldText or tool_input.old_text or tool_input.old_str or tool_input.old
-  local new_text = tool_input.newText or tool_input.new_text or tool_input.new_str or tool_input.new
-  if type(replacement) == "table" and type(replacement.old) == "string" then
-    old_text = replacement.old
-    new_text = replacement.new or ""
-  end
+  local old_text, new_text = replacement_text(tool_input)
 
   if type(old_text) == "string" and type(new_text) == "string" then
     local old_lines = count_lines(old_text)
     local new_lines = count_lines(new_text)
-    local existing_content = Apply.read(normalized_path)
+    local existing_content = raw.status ~= "completed" and Apply.read(normalized_path)
     local start_line = find_line_for_text(existing_content or "", old_text)
       or tonumber(tool_input.start_line)
       or tonumber(tool_input.line)
@@ -288,7 +272,7 @@ function M.extract_file_edit(raw, cwd)
       new_count = new_lines,
       added = new_lines,
       deleted = old_lines,
-      diff = nvim.diff(old_text, new_text, { result_type = "unified", ctxlen = 3 }),
+      diff = nvim.text.diff(old_text, new_text, { result_type = "unified", ctxlen = 3 }),
     }
     return {
       path = normalized_path,
@@ -303,7 +287,8 @@ function M.extract_file_edit(raw, cwd)
 
   -- 3. Check for full content
   local content = tool_input.content or tool_input.newText or tool_input.file_text
-  if type(content) == "string" then
+  -- The current disk contents cannot supply the before image of a completed write.
+  if type(content) == "string" and raw.status ~= "completed" then
     local original = Apply.read(normalized_path)
     if original ~= nil and original ~= "" then
       local diff = nvim.diff(original, content, { result_type = "unified", ctxlen = 0 })
@@ -387,7 +372,135 @@ local function merge_file_edits(existing, incoming)
   end
 end
 
----Collect all modified files and edition line numbers for a single session.
+local mutation = { edit = true, file_edit = true, write = true, delete = true, move = true }
+
+local function valid_path(path)
+  return type(path) == "string" and path ~= "" and not path:find("[%c]") and not path:match("^%a[%w+.-]*://")
+end
+
+local function has_patch_changes(diff)
+  -- Inside a hunk even +++ and --- can be changed lines, unlike file headers.
+  for _, hunk in ipairs(M.parse_diff_hunks(diff)) do
+    if hunk.diff and hunk.diff:find("\n[+-]") then
+      return true
+    end
+  end
+  return false
+end
+
+-- Use the same evidence for the historical list and the live file check.
+-- A location alone can also describe a read, search or proposed operation.
+---@param entry louiselm.session.TranscriptEntry
+---@param report fun(path: string, raw?: table, block?: table)
+local function reported_files(entry, report)
+  local raw, result = entry.raw, entry.tool_result
+  if type(raw) ~= "table" or raw.status ~= "completed" then
+    return
+  end
+  if result and (result.outcome ~= "completed" or result.executed == false or (result.exit_code or 0) ~= 0) then
+    return
+  end
+  local kind = raw.kind or (type(raw.operation) == "table" and raw.operation.kind or nil)
+  if kind ~= nil and not mutation[kind] then
+    return
+  end
+
+  local has_diff = false
+  if type(raw.content) == "table" then
+    for _, block in ipairs(raw.content) do
+      if type(block) == "table" and block.type == "diff" then
+        has_diff = true
+        if
+          valid_path(block.path)
+          and type(block.newText) == "string"
+          and (type(block.oldText) == "string" or block.oldText == nil or block.oldText == nvim.NIL)
+          and block.oldText ~= block.newText
+        then
+          report(block.path, nil, block)
+        end
+      end
+    end
+  end
+  if has_diff then
+    return
+  end
+
+  local input = raw.rawInput or raw.raw_input or raw.input or raw
+  if type(input) ~= "table" then
+    return
+  end
+  local old, new = replacement_text(input)
+  if type(old) == "string" and old == new then
+    return
+  end
+  if
+    not mutation[kind]
+    and not (type(old) == "string" and type(new) == "string")
+    and not has_patch_changes(input.diff or input.patch)
+  then
+    return
+  end
+  local path = extract_path_from_raw(raw)
+  if path and valid_path(path) then
+    report(path, raw)
+    return
+  end
+  local locations = entry.reported_locations or raw.locations
+  if type(locations) == "table" then
+    for _, location in ipairs(locations) do
+      if type(location) == "table" and valid_path(location.path) then
+        report(location.path)
+      end
+    end
+  end
+end
+
+---Check only loaded files named by a live, successful edit. Called on Chat's scheduled UI path.
+---@param view louiselm.ui.ChatView Owner of the Session and its replay state.
+---@param data unknown Terminal tool notification. Missing or duplicate IDs are ignored.
+function M.check_files(view, data)
+  local id = type(data) == "table" and (data.toolCallId or data.tool_call_id)
+  if type(id) ~= "string" or id == "" then
+    return
+  end
+  local entry = view.transcript.finished_tool_calls[id]
+  if not entry or (view.checked_edits and view.checked_edits[id]) then
+    return
+  end
+  view.checked_edits = view.checked_edits or {}
+  view.checked_edits[id] = true
+  if view.replay_active or view.closing then
+    return
+  end
+  local checked = {}
+  reported_files(entry, function(path)
+    local state = view.session:inspect()
+    if state.status == "disposed" then
+      return
+    end
+    local absolute, display = normalize_and_display_path(path, state.working_dir)
+    for _, buffer in ipairs(Apply.loaded_buffers(absolute)) do
+      if not checked[buffer] and nvim.api.nvim_buf_is_loaded(buffer) then
+        checked[buffer] = true
+        if nvim.bo[buffer].modified then
+          view.renderer:append({
+            "Warning: " .. display .. " has unsaved changes. Check the file on disk before saving.",
+          })
+        elseif nvim.bo[buffer].buftype == "" then
+          local ok, err = pcall(nvim.api.nvim_cmd, { cmd = "checktime", args = { tostring(buffer) } }, {})
+          if not ok then
+            local code = tostring(err):match("E%d+")
+            view.renderer:append({
+              "Warning: Could not check " .. display .. " for changes." .. (code and " " .. code or ""),
+            })
+          end
+        end
+      end
+    end
+  end)
+end
+
+---Collect files and edition lines reported by successful tools in a single Session.
 ---@param session_or_view louiselm.session.Session|louiselm.ui.ChatView
 ---@param cwd? string
 ---@return louiselm.ui.SessionSummary
@@ -412,40 +525,32 @@ function M.collect_session_summary(session_or_view, cwd)
     end
   end
 
-  -- Inspect view transcript if available
+  local function record_report(path, raw, block)
+    local edit
+    if block then
+      local original = type(block.oldText) == "string" and block.oldText or ""
+      local diff = nvim.text.diff(original, block.newText, { result_type = "unified", ctxlen = 3 })
+      edit = M.extract_file_edit({ path = path, diff = diff }, working_dir)
+      if edit then
+        edit.is_new = block.oldText == nil or block.oldText == nvim.NIL
+      end
+    elseif raw then
+      edit = M.extract_file_edit(raw, working_dir)
+    end
+    if not edit then
+      local absolute, display = normalize_and_display_path(path, working_dir)
+      edit = { path = absolute, display_path = display, hunks = {}, total_added = 0, total_deleted = 0, is_new = false }
+    end
+    record_edit(edit)
+  end
+
   local transcript = session_or_view.transcript
   if transcript ~= nil and type(transcript.snapshot) == "function" then
+    local seen = {}
     for _, entry in ipairs(transcript:snapshot()) do
-      local raw = entry.raw
-      if entry.kind == "tool_call" and type(raw) == "table" then
-        local has_diff = false
-        if type(raw.content) == "table" then
-          for _, block in ipairs(raw.content) do
-            if type(block) == "table" and block.type == "diff" then
-              has_diff = true
-              if
-                raw.status == "completed"
-                and type(block.path) == "string"
-                and block.path ~= ""
-                and type(block.newText) == "string"
-                and (type(block.oldText) == "string" or block.oldText == nil or block.oldText == nvim.NIL)
-              then
-                -- ACP carries the before/after text, even after the file has been written.
-                -- One tool call can edit several files; do not collapse it to its first path.
-                local original = type(block.oldText) == "string" and block.oldText or ""
-                local diff = nvim.diff(original, block.newText, { result_type = "unified", ctxlen = 3 })
-                local edit = M.extract_file_edit({ path = block.path, diff = diff }, working_dir)
-                if edit ~= nil then
-                  edit.is_new = block.oldText == nil or block.oldText == nvim.NIL
-                  record_edit(edit)
-                end
-              end
-            end
-          end
-        end
-        if not has_diff then
-          record_edit(M.extract_file_edit(raw, working_dir))
-        end
+      if entry.kind == "tool_call" and entry.id and not seen[entry.id] then
+        seen[entry.id] = true
+        reported_files(entry, record_report)
       end
     end
   end
@@ -454,7 +559,11 @@ function M.collect_session_summary(session_or_view, cwd)
   local extra_edits = rawget(session_or_view, "edits") or (type(session) == "table" and rawget(session, "edits") or nil)
   if type(extra_edits) == "table" then
     for _, item in ipairs(extra_edits) do
-      record_edit(M.extract_file_edit(item, working_dir))
+      if type(item) == "table" and (item.status or item.kind) then
+        reported_files({ kind = "tool_call", raw = item }, record_report)
+      else
+        record_edit(M.extract_file_edit(item, working_dir))
+      end
     end
   end
 
@@ -528,13 +637,18 @@ function M.render_session_buffer(summary)
   add_line(string.format("SESSION: %s (%s)", summary.name, summary.agent))
   add_line(string.format("STATUS:  %s", summary.status_text))
   add_line(
-    string.format("FILES:   %d modified (+%d -%d)", summary.total_files, summary.total_added, summary.total_deleted)
+    string.format(
+      "FILES:   %d reported by Agent (+%d -%d)",
+      summary.total_files,
+      summary.total_added,
+      summary.total_deleted
+    )
   )
   add_line("CWD:     " .. summary.working_dir)
   add_line("")
 
   if #summary.files == 0 then
-    add_line("  (no files modified yet)")
+    add_line("  (no edits reported yet)")
     add_line("")
   else
     for _, file in ipairs(summary.files) do
@@ -546,11 +660,11 @@ function M.render_session_buffer(summary)
       add_line(file_header, { path = file.path, line = default_line, diff = file.diff })
 
       if file.conflicts ~= nil and #file.conflicts > 0 then
-        add_line(string.format("  ⚠️  CONFLICT: also modified in: %s", table.concat(file.conflicts, ", ")))
+        add_line(string.format("  ⚠️  CONFLICT: also reported in: %s", table.concat(file.conflicts, ", ")))
       end
 
       if #file.hunks == 0 then
-        add_line("    • (entire file touched)", { path = file.path, line = default_line, diff = file.diff })
+        add_line("    • (no line details)", { path = file.path, line = default_line })
       else
         for _, hunk in ipairs(file.hunks) do
           local range_desc

@@ -44,6 +44,7 @@
 ---@field id? string ACP tool call id for a "tool_call" entry.
 ---@field tool_result? louiselm.session.ToolResult Observed outcome, separate from the raw ACP payload.
 ---@field raw? table Every field seen across this tool call's ACP notifications.
+---@field reported_locations? table[] Last non-empty tool locations, even if a later update cleared them.
 ---@field compaction? louiselm.session.Compaction Complete compaction snapshot at its first-seen position.
 ---@field retain_from? integer Earliest entry retained alongside this summary; fixed on first sight.
 
@@ -120,9 +121,12 @@ local function merge_tool_call(self, data)
     return
   end
   local entry = self.open_tool_calls[id]
-  -- A late title or output must not reopen a terminal tool for cancellation.
-  if not entry and type(data) == "table" and data.sessionUpdate == "tool_call_update" and data.status == nil then
-    entry = self.finished_tool_calls[id]
+  -- A late title, output or repeated completion still belongs to the finished call.
+  if not entry and type(data) == "table" and data.sessionUpdate == "tool_call_update" then
+    local finished = self.finished_tool_calls[id]
+    if finished and (data.status == nil or data.status == finished.raw.status) then
+      entry = finished
+    end
   end
   if entry == nil then
     entry = { kind = "tool_call", id = id, raw = {} }
@@ -133,6 +137,9 @@ local function merge_tool_call(self, data)
   for key, value in pairs(fields) do
     if key ~= "sessionUpdate" then
       entry.raw[key] = nvim.deepcopy(value)
+      if key == "locations" and type(value) == "table" and #value > 0 then
+        entry.reported_locations = entry.raw.locations
+      end
     end
   end
 end
@@ -233,9 +240,9 @@ function Transcript:record(event)
         local entry = self.open_tool_calls[id]
         if entry then
           entry.tool_result = nvim.deepcopy(event.tool_result)
+          self.finished_tool_calls[id] = entry
+          self.open_tool_calls[id] = nil
         end
-        self.finished_tool_calls[id] = self.open_tool_calls[id]
-        self.open_tool_calls[id] = nil
       end
     end
   end

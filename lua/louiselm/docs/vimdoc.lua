@@ -566,6 +566,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "Use :LouiselmSessionOverview to see successful edits reported by the Agent for this Session. The list includes restored history. Check the file on disk to confirm its current contents. After a live edit, Chat checks the affected open file. With 'autoread' enabled, Neovim refreshes a clean buffer. Chat warns you about unsaved changes and leaves them alone. Restoring history skips these checks.",
+        context
+      )
+      append_prose(
+        lines,
         "With Markdown highlighting enabled, tool rows start with four spaces so Markdown treats commands as literal code. Yanking a whole row includes those spaces. Tool rows show the first 100 characters of a long caption followed by an ellipsis. Chat and transcript captions display embedded NUL bytes as ␀. Use :LouiselmInspectTool on a row to see the full payload. For a single folded tool, za also reveals the full title. Transcript exports retain full titles.",
         context
       )

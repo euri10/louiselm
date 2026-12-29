@@ -288,27 +288,35 @@ function M.preview(edit)
   }
 end
 
----Check loaded buffers, including hidden files and aliases, without opening the target.
+---Find loaded file buffers, including hidden files and aliases, without opening the target.
 ---@param path string Absolute file path.
----@return boolean dirty True when a matching buffer has unsaved changes.
-function M.has_unsaved_changes(path)
+---@param modified_only? boolean Restrict the search to buffers with unsaved changes.
+---@return integer[] buffers Empty when there are no matches.
+function M.loaded_buffers(path, modified_only)
   local target = nvim.uv.fs_stat(path)
   local missing = not target and Path.resolve(path)
-  for _, info in ipairs(nvim.fn.getbufinfo({ bufloaded = 1, bufmodified = 1 })) do
+  local buffers = {}
+  for _, info in ipairs(nvim.fn.getbufinfo({ bufloaded = 1, bufmodified = modified_only and 1 or 0 })) do
     if info.name == path then
-      return true
-    end
-    if info.name ~= "" and nvim.bo[info.bufnr].buftype == "" then
+      buffers[#buffers + 1] = info.bufnr
+    elseif info.name ~= "" and nvim.bo[info.bufnr].buftype == "" then
       local file = target and nvim.uv.fs_stat(info.name)
-      if target and file and file.dev == target.dev and file.ino == target.ino then
-        return true
-      end
-      if missing and Path.resolve(info.name) == missing then
-        return true
+      if
+        (target and file and file.dev == target.dev and file.ino == target.ino)
+        or (missing and Path.resolve(info.name) == missing)
+      then
+        buffers[#buffers + 1] = info.bufnr
       end
     end
   end
-  return false
+  return buffers
+end
+
+---Check loaded buffers for unsaved work before reviewing or applying a proposal.
+---@param path string Absolute file path.
+---@return boolean dirty True when a matching buffer has unsaved changes.
+function M.has_unsaved_changes(path)
+  return #M.loaded_buffers(path, true) > 0
 end
 
 ---Write a standalone proposal only if the source is unchanged and no buffer has unsaved work.

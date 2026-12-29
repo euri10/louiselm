@@ -70,6 +70,7 @@ local nvim = vim
 ---@field failure_timer? louiselm.ui.LimitsTimer Redraw this Session when retry becomes available.
 ---@field rendered_turn_id? string Completion already rendered in this buffer, for exact focus acknowledgement.
 ---@field replay_active boolean Whether session/load history is still arriving.
+---@field checked_edits? table<string, boolean> Tool completions already handled by this view.
 ---@field replay_message_id? string Distinguish adjacent replayed prompts from chunks of one prompt.
 ---@field replay_user_open boolean Whether consecutive replayed user chunks belong to the current historical turn.
 ---@field replay_turn integer Number of historical user turns replayed into this view.
@@ -1552,6 +1553,9 @@ local function handle_event(self, view, event, completed_state, cancelled)
   then
     view.replay_user_open = false
     view.renderer:render(event)
+    if event.type == "tool_call_finished" then
+      require("louiselm.ui.session_overview").check_files(view, event.data)
+    end
   elseif event.type == "prompt_dispatched" and event.data.queue_entry ~= nil then
     view.workflow_phase = event.data.queue_entry.metadata and event.data.queue_entry.metadata.phase or nil
     view.renderer:queued_prompt(event.data.queue_entry.display_text, event.data.queue_entry.contexts)

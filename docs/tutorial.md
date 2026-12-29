@@ -85,7 +85,14 @@ type `:` and keep Neovim's `'<,'>` range.
 ## Review a change
 
 Run `:LouiselmSessionOverview` (`<leader>lsO`) from the chat. The left
-sidebar tracks files, change totals and individual edits for this Session.
+sidebar lists successful edits the Agent reported for this Session, including
+restored history. The totals use the edit details the Agent supplied.
+Check the file on disk to confirm its current contents.
+
+After a live edit, Chat asks Neovim to check the affected open file.
+With `autoread` enabled, a clean buffer picks up the new text. If you have
+unsaved changes, Chat warns you and leaves your buffer alone. Compare your
+text with the file on disk before saving. Restoring history skips these checks.
 
 - Press Enter on a file or edit to jump there. Jumps reuse the numbered
   window below the sidebar. The chat stays on the right.

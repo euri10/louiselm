@@ -644,6 +644,7 @@ louiselm.session.TranscriptEntryKind:
 - `kind: "assistant"|"compaction"|"plan"|"reasoning"|"tool_call"...(+1)`
 - `markdown_text: string?` -- Dispatched prompt including context when it differs from the visible text.
 - `raw: table?` -- Every field seen across this tool call's ACP notifications.
+- `reported_locations: table[]?` -- Last non-empty tool locations, even if a later update cleared them.
 - `retain_from: integer?` -- Earliest entry retained alongside this summary; fixed on first sight.
 - `text: string?` -- Visible text for a user, assistant, reasoning or plan entry.
 - `tool_result: (louiselm.session.ToolResult)?` -- Observed outcome, separate from the raw ACP payload.
