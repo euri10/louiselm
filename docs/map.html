@@ -129,6 +129,18 @@ footer{margin-top:32px;color:var(--soft);font-size:.88rem;max-width:75ch}
     <p id="why"></p>
     <h3>What it costs</h3>
     <p id="cost"></p>
+    <h3>Read the full story</h3>
+    <div id="stories">
+      <p data-parts="1"><a href="chat-journey.html">How a chat takes shape in Neovim</a></p>
+      <p data-parts="1"><a href="sessions-journey.html">Sessions and Agents in Neovim</a></p>
+      <p data-parts="1"><a href="records-journey.html">What survives a restart?</a></p>
+      <p data-parts="2"><a href="permissions-journey.html">Who can say yes to a tool?</a></p>
+      <p data-parts="3"><a href="coordination-journey.html">How one Session coordinates two others</a></p>
+      <p data-parts="4"><a href="capture-journey.html">How a voice note reaches your laptop</a></p>
+      <p data-parts="5"><a href="android-journey.html">How Android saves a note offline</a></p>
+      <p data-parts="5"><a href="phone-journey.html">From your phone to the Agent and back</a></p>
+      <p data-parts="6 7"><a href="usage-recall-journey.html">What did the Agent do? What did we say?</a></p>
+    </div>
   </div>
   <details><summary>Show the code files</summary><ul class="src" id="files"></ul></details>
 </section>
@@ -277,6 +289,7 @@ if (location.pathname.endsWith("/") || location.pathname.endsWith("/index.html")
   }
 }
 
+const stories = byId("stories"), storyLinks = [...stories.children];
 const rows = S.map((part, index) => {
   const button = document.querySelector('[data-part="' + (index + 1) + '"]');
   button.tabIndex = -1;
@@ -296,6 +309,9 @@ function show(index) {
   byId("story").textContent = part.w;
   byId("why").textContent = part.y;
   byId("cost").textContent = part.cost;
+  if (stories.contains(document.activeElement)) info.focus({preventScroll:true});
+  const number = rows[index].dataset.part;
+  stories.replaceChildren(...storyLinks.filter(link => link.dataset.parts.split(" ").includes(number)));
   showCode(part.f);
   back.disabled = index === 0;
   next.disabled = index === S.length - 1;

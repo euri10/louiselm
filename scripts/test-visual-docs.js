@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { pathToFileURL } = require('node:url');
 
 for (const guide of ['map', 'chat-journey', 'phone-journey', 'records-journey', 'usage-recall-journey', 'capture-journey', 'android-journey', 'sessions-journey', 'permissions-journey', 'coordination-journey']) {
   for (const [width, height] of [[320, 600], [820, 1180], [1280, 600]]) {
@@ -9,7 +10,9 @@ for (const guide of ['map', 'chat-journey', 'phone-journey', 'records-journey', 
       expect(count).toBeGreaterThan(1);
       const back = page.getByRole('button', { name: 'Back', exact: true });
       const next = page.getByRole('button', { name: 'Next', exact: true });
-      const boxes = () => Promise.all([back.boundingBox(), next.boundingBox()]);
+      const controls = [back, next];
+      if (guide === 'map' && width <= 820) controls.push(page.getByRole('button', { name: 'Map', exact: true }));
+      const boxes = () => Promise.all(controls.map(button => button.boundingBox()));
       const title = page.locator('.info h2');
       await page.locator('nav [aria-current]').click();
       // Start partway down the page. A forced scroll on every step would move the targets.
@@ -71,6 +74,10 @@ for (const guide of ['map', 'chat-journey', 'records-journey', 'usage-recall-jou
     await page.keyboard.press('Tab');
     await expect(page.locator('#next')).toBeFocused();
     await page.keyboard.press('Tab');
+    if (guide === 'map') {
+      await expect(page.getByRole('link', { name: 'Who can say yes to a tool?' })).toBeFocused();
+      await page.keyboard.press('Tab');
+    }
     const code = page.getByText('Show the code files');
     await expect(code).toBeFocused();
     await page.keyboard.press('Enter');
@@ -81,12 +88,64 @@ for (const guide of ['map', 'chat-journey', 'records-journey', 'usage-recall-jou
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
     expect(requests).toEqual([page.url()]);
     const other = guide === 'map' ? 'chat-journey' : 'map';
-    await page.locator(`a[href="../${other}/"]`).click();
+    await page.locator(`footer a[href="../${other}/"]`).click();
     await expect(page).toHaveURL(`/docs/${other}/`);
     await page.locator('a[href="../phone-journey/"]').click();
     await expect(page).toHaveURL('/docs/phone-journey/');
   });
 }
+
+const stories = {
+  'Neovim plugin': ['chat', 'sessions', 'records'],
+  'Agents': ['permissions'],
+  'session-control': ['coordination'],
+  'Capture service': ['capture'],
+  'Android app': ['android', 'phone'],
+  'Usage': ['usage-recall'],
+  'Recall': ['usage-recall'],
+};
+const artifact = process.env.LOUISELM_SITE_ARTIFACT || '_build/html';
+for (const [layout, url] of [
+  ['source', guide => pathToFileURL(`docs/${guide}.html`).href],
+  ['built file', guide => pathToFileURL(`${artifact}/docs/${guide}/index.html`).href],
+  ['served', guide => `/docs/${guide}/`],
+]) {
+  for (const [width, colorScheme] of [[320, 'dark'], [1280, 'light']]) {
+    test(`map panel opens each story by keyboard from ${layout} at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 620 });
+      await page.emulateMedia({ colorScheme });
+      const panel = page.locator('.info');
+      const links = panel.getByRole('link');
+      for (const [part, guides] of Object.entries(stories)) {
+        for (const [i, guide] of guides.entries()) {
+          await page.goto(url('map'));
+          await page.getByRole('button', { name: part }).click();
+          await expect(panel.locator('h2')).toHaveText(part);
+          await expect(links, part).toHaveCount(guides.length);
+          await expect(panel.getByText('Read the full story')).toBeVisible();
+          await panel.getByRole('button', { disabled: false }).last().focus();
+          for (let tab = 0; tab <= i; tab++) await page.keyboard.press('Tab');
+          await expect(links.nth(i)).toBeFocused();
+          const title = await links.nth(i).innerText();
+          await page.keyboard.press('Enter');
+          await expect(page).toHaveURL(url(`${guide}-journey`));
+          await expect(page.locator('h1')).toHaveText(title);
+        }
+      }
+    });
+  }
+}
+
+test('map arrows keep working when a focused story link disappears', async ({ page }) => {
+  await page.goto('/docs/map/');
+  const links = page.locator('.info').getByRole('link');
+  const first = await links.allTextContents();
+  await links.first().focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(links).toHaveText(['Who can say yes to a tool?']);
+  await page.keyboard.press('ArrowLeft');
+  await expect(links).toHaveText(first);
+});
 
 test('a fold opens and Markdown colors leave every character in place', async ({ page }) => {
   await page.goto('/docs/chat-journey/');
@@ -136,7 +195,7 @@ for (const [guide, step, action, kept, changed] of [
 ]) {
   test(`${guide} example changes and resets by keyboard`, async ({ page }) => {
     await page.goto('/docs/map/');
-    await page.locator(`a[href="../${guide}/"]`).click();
+    await page.locator(`footer a[href="../${guide}/"]`).click();
     await expect(page).toHaveURL(`/docs/${guide}/`);
     await page.locator('nav button').nth(step - 1).click();
     const sample = page.locator('#sample');
