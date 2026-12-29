@@ -222,6 +222,21 @@ T["extract_file_edit"]["replacement lines"]["count only real lines on each side"
   MiniTest.expect.equality({ hunk.start_line, hunk.end_line }, { 7, math.max(7, 6 + added) })
 end
 
+T["extract_file_edit"]["inserting or removing a line keeps the reported range and preview"] = function()
+  local short, long = "red\nblue", "red\ngreen\nblue"
+  for _, insert in ipairs({ true, false }) do
+    local old, new = insert and short or long, insert and long or short
+    local edit = assert(SessionOverview.extract_file_edit({
+      status = "completed",
+      rawInput = { path = "sample", oldText = old, newText = new, start_line = 7 },
+    }))
+    local hunk = edit.hunks[1]
+    MiniTest.expect.equality({ hunk.start_line, hunk.end_line }, { 7, insert and 9 or 8 })
+    MiniTest.expect.equality({ hunk.added, hunk.deleted }, insert and { 1, 0 } or { 0, 1 })
+    assert(hunk.diff:find(insert and "+green" or "-green", 1, true))
+  end
+end
+
 T["extract_file_edit"]["extracts from diff payload"] = function()
   local raw = {
     title = "Edit file",
@@ -561,6 +576,30 @@ T["sidebar"]["only real header-like edits in either section trigger a file repor
   MiniTest.expect.equality(reported_paths(session), { "/workspace/one", "/workspace/two" })
   local summary = SessionOverview.collect_session_summary(session)
   MiniTest.expect.equality({ summary.total_added, summary.total_deleted }, { 1, 1 })
+end
+
+T["sidebar"]["raw replacements and ACP diff blocks count only the changed line"] = function()
+  local session = fake_session("lines", "mock", "/workspace")
+  local old, new = "red\ngreen\nblue\n", "red\nyellow\nblue\n"
+  tool(session, "raw", {
+    kind = "edit",
+    status = "completed",
+    rawInput = { path = "raw", oldText = old, newText = new },
+  })
+  tool(session, "block", {
+    kind = "edit",
+    status = "completed",
+    content = { { type = "diff", path = "block", oldText = old, newText = new } },
+  })
+  local lines = SessionOverview.render_session_buffer(SessionOverview.collect_session_summary(session))
+  MiniTest.expect.equality(lines[3], "FILES:   2 reported by Agent (+2 -2)")
+  MiniTest.expect.equality(nvim.list_slice(lines, 6, 10), {
+    "▾ raw (+1 -1)",
+    "    • L1-3 (+1 -1)",
+    "",
+    "▾ block (+1 -1)",
+    "    • L1-3 (+1 -1)",
+  })
 end
 
 T["sidebar"]["counts each reported edit while listing each file once"] = function()

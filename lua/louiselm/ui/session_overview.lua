@@ -265,6 +265,8 @@ function M.extract_file_edit(raw, cwd)
   local old_text, new_text = replacement_text(tool_input)
 
   if type(old_text) == "string" and type(new_text) == "string" then
+    local diff = nvim.text.diff(old_text, new_text, { result_type = "unified", ctxlen = 3 })
+    local _, added, deleted = M.parse_diff_hunks(diff)
     local old_lines = count_lines(old_text)
     local new_lines = count_lines(new_text)
     local existing_content = raw.status ~= "completed" and Apply.read(normalized_path)
@@ -279,16 +281,16 @@ function M.extract_file_edit(raw, cwd)
       old_start = start_line,
       old_count = old_lines,
       new_count = new_lines,
-      added = new_lines,
-      deleted = old_lines,
-      diff = nvim.text.diff(old_text, new_text, { result_type = "unified", ctxlen = 3 }),
+      added = added,
+      deleted = deleted,
+      diff = diff,
     }
     return {
       path = normalized_path,
       display_path = display_path,
       hunks = { hunk },
-      total_added = new_lines,
-      total_deleted = old_lines,
+      total_added = added,
+      total_deleted = deleted,
       is_new = false,
       diff = hunk.diff,
     }

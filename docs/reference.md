@@ -206,6 +206,7 @@ Run `:LouiselmSessionOverview` (`<leader>lsO`) from the chat. The left
 sidebar lists successful edits the Agent reported for this Session, including
 restored history. The totals use the edit details the Agent supplied.
 Replacing one line shows `+1 -1`, with or without a final newline.
+Unchanged lines in the preview do not count toward the totals.
 If a patch has no changed lines, Chat skips the file and gives no warning.
 A successful edit reported with just a path still appears. Check
 the file on disk to confirm its current contents.
