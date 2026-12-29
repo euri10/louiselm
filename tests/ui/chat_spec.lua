@@ -7165,15 +7165,24 @@ end
 T["chat"]["keeps unsent context in its queue entry without creating a submitted fold"] = function()
   local first = fake_session("session-1", "claude")
   local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
   assert(chat:attach(first))
   assert(chat:queue_context({ label = "file", text = "file body" }))
   first.prompt_error = "write failed"
 
-  local request_id = submit(chat, "draft")
+  local view = chat.views["session-1"].renderer
+  view:replace_prompt("draft\ncontinued")
+  nvim.api.nvim_feedkeys("Gza", "mx", false)
+  MiniTest.expect.equality(nvim.fn.foldlevel(6), 0)
+  local request_id = submit(chat)
 
   MiniTest.expect.equality(request_id, true)
+  nvim.api.nvim_feedkeys("Gza", "mx", false)
   MiniTest.expect.equality(table.concat(buffer_lines(chat:buffer()), "\n"):find("[contexts:", 1, true), nil)
   MiniTest.expect.equality(fold_range(6), -1)
+  MiniTest.expect.equality(nvim.fn.foldlevel(nvim.fn.line("$")), 0)
   local unsent = first:queue_inspect().active
   MiniTest.expect.equality(unsent.contexts, { { label = "file", text = "file body" } })
   first.prompt_error = nil
@@ -7192,7 +7201,6 @@ T["chat"]["keeps unsent context in its queue entry without creating a submitted 
   end
   assert(context_line ~= nil)
   MiniTest.expect.equality({ fold_range(context_line) }, { context_line, context_line + 2 })
-  chat:dispose()
 end
 
 T["chat"]["applies a queued context fold when its hidden session buffer is focused"] = function()
@@ -10122,6 +10130,12 @@ T["chat"]["navigates replayed prompts by rendered origin"] = function()
     true
   )
 
+  MiniTest.expect.equality(nvim.fn.foldlevel(first), 0)
+  nvim.api.nvim_win_set_cursor(0, { attached, 0 })
+  nvim.api.nvim_feedkeys("za", "mx", false)
+  MiniTest.expect.equality({ fold_range(first) }, { first, attached })
+  nvim.api.nvim_feedkeys("za", "mx", false)
+  MiniTest.expect.equality(nvim.fn.foldclosed(first), -1)
   nvim.api.nvim_win_set_cursor(0, { first, 0 })
   nvim.api.nvim_buf_call(buffer, next_user)
   MiniTest.expect.equality(nvim.api.nvim_win_get_cursor(0), { second, 0 })
@@ -10157,6 +10171,71 @@ T["chat"]["unfinished prose"]["never becomes an answer"] = function(outcome)
   nvim.api.nvim_win_set_cursor(0, { 1, 0 })
   nvim.api.nvim_feedkeys("]r", "mx", false)
   MiniTest.expect.equality(nvim.api.nvim_win_get_cursor(0), { 1, 0 })
+end
+
+T["chat"]["za follows dispatch, keeps the draft intact and leaves reply and prompt keys usable"] = function()
+  local session = fake_session("fold", "mock")
+  local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(session))
+  local view = chat.views.fold.renderer
+  local function emit(kind, data)
+    session:emit({ type = kind, session_id = "fold", data = data })
+  end
+  local first, queued = "first\ncontinued", "queued\ncontinued"
+  view:replace_prompt(first)
+  assert(chat:submit())
+  nvim.api.nvim_feedkeys("Gza", "mx", false)
+  MiniTest.expect.equality(nvim.fn.foldlevel(6), 0)
+  assert(nvim.wait(1000, function()
+    return nvim.tbl_contains(buffer_lines(view.buffer), "> first") and view:prompt_text() == ""
+  end))
+  MiniTest.expect.equality(nvim.fn.foldlevel(6), 0)
+  nvim.api.nvim_feedkeys("G[uza", "mx", false)
+  MiniTest.expect.equality(nvim.fn.foldclosedend(6), 7)
+  session.state.status = "prompting"
+  assert(submit(chat, queued))
+  view:replace_prompt("draft\nnext")
+  nvim.api.nvim_feedkeys("Gza", "mx", false)
+  MiniTest.expect.equality(nvim.fn.foldlevel(nvim.fn.line("$")), 0)
+  MiniTest.expect.equality(nvim.tbl_contains(buffer_lines(view.buffer), "> queued"), false)
+  emit("chunk", { text = "First answer" })
+  session.state.status = "ready"
+  emit("turn_done", { stopReason = "end_turn" })
+  assert(nvim.wait(1000, function()
+    return nvim.tbl_contains(buffer_lines(view.buffer), "> queued")
+  end))
+  local second = line_of(view.buffer, "> queued")
+  MiniTest.expect.equality(nvim.fn.foldlevel(second), 0)
+  nvim.api.nvim_feedkeys("G[uza", "mx", false)
+  MiniTest.expect.equality(nvim.fn.foldclosedend(second), second + 1)
+  local quote = "> " .. ("quoted "):rep(30)
+  emit("chunk", { text = "Second " })
+  emit("chunk", { text = "answer\n" .. quote })
+  emit("turn_done", { stopReason = "end_turn" })
+  assert(nvim.wait(1000, function()
+    return session:queue_inspect().active == nil and nvim.tbl_contains(buffer_lines(view.buffer), quote)
+  end))
+  nvim.api.nvim_win_set_cursor(0, { line_of(view.buffer, quote), 0 })
+  nvim.api.nvim_feedkeys("za", "mx", false)
+  MiniTest.expect.equality(nvim.fn.foldlevel(nvim.fn.line(".")), 0)
+  for _, step in ipairs({
+    { "[u", "> queued" },
+    { "[u", "> first" },
+    { "]u", "> queued" },
+    { "]r", "Second answer" },
+    { "[r", "First answer" },
+  }) do
+    nvim.api.nvim_feedkeys(step[1], "mx", false)
+    MiniTest.expect.equality(nvim.api.nvim_get_current_line(), step[2])
+  end
+  nvim.api.nvim_feedkeys(nvim.keycode("<CR>"), "mx", false)
+  MiniTest.expect.equality(nvim.api.nvim_get_current_line(), "> draft")
+  MiniTest.expect.equality(view:prompt_text(), "draft\nnext")
+  MiniTest.expect.equality(session.prompts, { first, queued })
+  MiniTest.expect.equality({ nvim.fn.foldclosedend(6), nvim.fn.foldclosedend(second) }, { 7, second + 1 })
 end
 
 T["chat"]["honors counts on navigation motions"] = function()

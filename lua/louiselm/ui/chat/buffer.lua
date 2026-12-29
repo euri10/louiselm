@@ -41,6 +41,7 @@ local nvim = vim
 ---@field tool_success table<string, boolean> Plain completions eligible for compact display and folding.
 ---@field package tool_titles table<string, string> Tool titles by ID.
 ---@field package context_folds louiselm.ui.ContextFold[] Submitted context fold ranges in this live buffer.
+---@field package prompt_folds table<integer, boolean> Submitted range IDs folded on request.
 ---@field package rewind_lines table<integer, integer> First stale manual fold row per window.
 ---@field package fold_counts table<integer, integer> Number of context folds installed in each window.
 ---@field tool_folds louiselm.ui.ToolFold[] Completed tool-call fold ranges in this live buffer.
@@ -361,9 +362,7 @@ local function apply_thought_folds(view, win)
 end
 
 ---Close the current reasoning paragraph: fold the `[thinking]` header together
----with its content lines. Neovim cannot close a fold spanning a single line, so
----the header is folded along with the content rather than left outside it;
----Neovim's default foldtext then renders the fold's first line, `[thinking]`,
+---with its content lines. Neovim's default foldtext renders the first line, `[thinking]`,
 ---as the closed summary. A paragraph with no content lines yet has nothing to
 ---fold.
 ---@param view louiselm.ui.ChatBuffer
@@ -379,15 +378,6 @@ local function close_thought_fold_run(view)
     apply_thought_folds(view, view.window)
   end
   view.thought_run = nil
-end
-
----@param view louiselm.ui.ChatBuffer
-local function toggle_chat_fold(view)
-  local line = nvim.api.nvim_win_get_cursor(view.window)[1] - 1
-  if nvim.fn.foldlevel(line + 1) == 0 then
-    return
-  end
-  nvim.cmd("normal! za")
 end
 
 ---@param view louiselm.ui.ChatBuffer
@@ -497,6 +487,57 @@ end
 local function current_prompt_line(view)
   view:reconcile()
   return view.prompt_line
+end
+
+---@param view louiselm.ui.ChatBuffer
+local function toggle_chat_fold(view)
+  local row = nvim.api.nvim_win_get_cursor(0)[1] - 1
+  if nvim.fn.foldlevel(row + 1) > 0 then
+    nvim.cmd("normal! za")
+    return
+  end
+  local draft = current_prompt_line(view)
+  if row >= draft or nvim.wo.foldmethod ~= "manual" or not nvim.wo.foldenable then
+    return
+  end
+  -- Only a submitted range can create a fold. A single line can wrap.
+  local pos = { row, 0 }
+  local opts = { details = true, overlap = true }
+  for _, mark in ipairs(nvim.api.nvim_buf_get_extmarks(view.buffer, view.prompt_namespace, pos, pos, opts)) do
+    local first, stop = mark[2], mark[4].end_row
+    if not mark[4].invalid and stop and row < stop and stop <= draft then
+      local range = { start_row = first, end_row = first, start_vcol = 0 }
+      if stop > first + 1 or nvim.api.nvim_win_text_height(0, range).all > 1 then
+        nvim.api.nvim_cmd({ cmd = "fold", range = { first + 1, stop } }, {})
+        view.prompt_folds[mark[1]] = true
+      end
+      return
+    end
+  end
+end
+
+-- Native manual folds outlive undo and hidden buffers. Only retire folds
+-- created by this trial, leaving ordinary context and activity folds alone.
+---@param view louiselm.ui.ChatBuffer
+---@param win integer
+---@param reopening boolean
+local function reset_prompt_folds(view, win, reopening)
+  if not next(view.prompt_folds) or nvim.wo[win].foldmethod ~= "manual" then
+    return
+  end
+  local draft = current_prompt_line(view)
+  nvim.api.nvim_win_call(win, function()
+    local saved = nvim.fn.winsaveview()
+    for id in pairs(view.prompt_folds) do
+      local pos = nvim.api.nvim_buf_get_extmark_by_id(view.buffer, view.prompt_namespace, id, { details = true })
+      if #pos == 0 then
+        view.prompt_folds[id] = nil
+      elseif (pos[1] >= draft or (reopening and not pos[3].invalid)) and nvim.fn.foldlevel(pos[1] + 1) > 0 then
+        nvim.cmd.normal({ args = { "zd" }, bang = true, range = { pos[1] + 1 } })
+      end
+    end
+    nvim.fn.winrestview(saved)
+  end)
 end
 
 ---Reconcile Lua-side indexes after undo moved the prompt marker.
@@ -1402,6 +1443,7 @@ function M.new(state, options)
     tool_success = {},
     tool_titles = {},
     context_folds = {},
+    prompt_folds = {},
     fold_counts = {},
     rewind_lines = {},
     tool_folds = {},
@@ -1435,6 +1477,14 @@ function M.new(state, options)
     options.decorations:attach(view, state.agent)
   end
   nvim.api.nvim_buf_attach(buffer, false, {
+    -- Undo restores the extmarks under textlock. Wait before changing folds.
+    on_changedtick = nvim.schedule_wrap(function()
+      if next(view.prompt_folds) and nvim.api.nvim_buf_is_valid(buffer) then
+        for _, win in ipairs(nvim.fn.win_findbuf(buffer)) do
+          reset_prompt_folds(view, win, false)
+        end
+      end
+    end),
     on_lines = function(_, _, _, _, last_line)
       if last_line > view.prompt_line then
         options.on_prompt_edit()
@@ -1485,7 +1535,9 @@ function M.new(state, options)
   nvim.api.nvim_create_autocmd("BufWinEnter", {
     buffer = buffer,
     callback = function()
-      restore_folds(view, nvim.api.nvim_get_current_win())
+      local win = nvim.api.nvim_get_current_win()
+      restore_folds(view, win)
+      reset_prompt_folds(view, win, true)
     end,
   })
   nvim.api.nvim_create_autocmd({ "BufEnter", "WinEnter" }, {
