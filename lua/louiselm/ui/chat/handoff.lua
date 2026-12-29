@@ -122,6 +122,13 @@ function Handoffs:open(target_session, source_state, entries)
     "",
   }, "\n")
   nvim.api.nvim_buf_set_lines(buffer, 0, -1, false, nvim.split(brief, "\n", { plain = true }))
+  nvim.api.nvim_buf_set_extmark(buffer, nvim.api.nvim_create_namespace("louiselm.handoff"), 0, 0, {
+    right_gravity = false,
+    virt_lines = {
+      { { "Ctrl-S  Send (Insert or Normal)", "Comment" } },
+      { { "q or Esc  Cancel (Normal)", "Comment" } },
+    },
+  })
   self.reviews[buffer] = {
     target_session = target_session,
     target_session_id = target_state.id,
@@ -136,9 +143,17 @@ function Handoffs:open(target_session, source_state, entries)
     end,
   })
   nvim.api.nvim_set_current_buf(buffer)
-  nvim.keymap.set("n", "<C-s>", function()
-    self:submit(buffer)
-  end, { buffer = buffer, silent = true, desc = "Submit louiselm handoff" })
+  local function submit()
+    local started, err = self:submit(buffer)
+    if not started and err and self.reviews[buffer] then
+      nvim.notify("louiselm: " .. err, nvim.log.levels.WARN)
+    end
+  end
+  local opts = { buffer = buffer, silent = true, desc = "Submit louiselm handoff" }
+  nvim.keymap.set("n", "<C-s>", submit, opts)
+  -- Leave Insert before reporting errors so 'showmode' cannot hide them.
+  nvim.keymap.set("n", "<Plug>(LouiselmHandoffSubmit)", submit, opts)
+  nvim.keymap.set("i", "<C-s>", "<Esc><Plug>(LouiselmHandoffSubmit)", opts)
   nvim.keymap.set("n", "q", function()
     self:abandon(buffer)
   end, { buffer = buffer, silent = true, desc = "Abandon louiselm handoff" })
@@ -270,7 +285,7 @@ function Handoffs:submit(buffer)
   end
   local valid, context_line = parse_handoff(lines)
   if not valid then
-    return false, "handoff takeover task must be filled in before submitting"
+    return false, "Fill in exactly one '- takeover task:' line under '## Handoff'."
   end
   ---@type string|table[]
   local content = text

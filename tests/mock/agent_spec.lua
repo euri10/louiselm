@@ -562,7 +562,7 @@ T["mock agent"]["an old task in the source turn cannot authorize a Handoff"] = f
       echo = event.data.content.text
     end
   end)
-  local refusal = { false, "handoff takeover task must be filled in before submitting" }
+  local refusal = { false, "Fill in exactly one '- takeover task:' line under '## Handoff'." }
   MiniTest.expect.equality({ chat:submit_handoff(buffer) }, refusal)
   nvim.api.nvim_buf_set_lines(buffer, 3, 4, false, {})
   MiniTest.expect.equality({ chat:submit_handoff(buffer) }, refusal)

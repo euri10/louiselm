@@ -29,8 +29,10 @@ use the [install guide](onboarding.md). For every command and setting, run
   Erase an attachment label from the target prompt to leave it out of the
   Handoff. If two labels match and you erase one, choose which attachment
   to remove, then submit the review again.
-  Press `<C-s>` to submit. The review stays locked until admission settles
-  and closes on dispatch. If the prompt was never sent, the edited review
+  Press `<C-s>` in Insert or Normal mode to submit. If the task is invalid,
+  you stay in the review in Normal mode with a warning and all your edits.
+  To cancel, press `q` or `Esc` in Normal mode. The review stays locked until
+  admission settles and closes on dispatch. If the prompt was never sent, the edited review
   unlocks for an explicit retry. If delivery is uncertain, check the target
   Session first. LouiseLM keeps the text but blocks resubmission from that review.
 - **Send editor context.** Queue the current buffer, a file, a Visual selection,

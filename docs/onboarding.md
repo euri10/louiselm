@@ -358,8 +358,10 @@ when the Agent reports it. With both Codex and Claude configured, wait for
 the turn to end and the queue to empty. Run `:LouiselmHandOff` and
 [choose Claude](../assets/louiselm-handoff.webp).
 
-Write what Claude should do next on the `- takeover task:` line.
-Review the conversation text and press Ctrl-S to send it to the new Session.
+Replace the placeholder on the `- takeover task:` line with what Claude
+should do next. Keep exactly one such line. Review the conversation and
+press Ctrl-S in Insert or Normal mode to send it to the new Session.
+To cancel, press `q` in Normal mode.
 You can still switch back to the original Codex Session.
 
 ### Let one Session lead

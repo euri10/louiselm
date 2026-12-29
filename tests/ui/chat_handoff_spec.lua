@@ -57,6 +57,74 @@ local function pending_review()
   return f
 end
 
+local function messages()
+  return nvim.api.nvim_exec2("messages", { output = true }).output
+end
+
+T["the review shows the send and cancel keys outside the editable text"] = function()
+  local f = fixture()
+  local hints = {}
+  for _, mark in ipairs(nvim.api.nvim_buf_get_extmarks(f.buffer, -1, 0, -1, { details = true })) do
+    for _, line in ipairs(mark[4].virt_lines or {}) do
+      hints[#hints + 1] = line[1][1]
+    end
+  end
+  MiniTest.expect.equality(hints, { "Ctrl-S  Send (Insert or Normal)", "q or Esc  Cancel (Normal)" })
+end
+
+T["invalid review"] = MiniTest.new_set({
+  parametrize = {
+    { "placeholder", {} },
+    { "blank", { "- takeover task:  " } },
+    { "duplicate", { "- takeover task: first", "- takeover task: second" } },
+  },
+})
+
+T["invalid review"]["Ctrl-S explains the task rule without sending or losing edits"] = function(_, tasks)
+  local f = fixture()
+  if #tasks > 0 then
+    nvim.api.nvim_buf_set_lines(f.buffer, 3, 4, false, tasks)
+  end
+  local before = nvim.api.nvim_buf_get_lines(f.buffer, 0, -1, false)
+  local previous = messages()
+  nvim.api.nvim_feedkeys(nvim.keycode("<C-s>"), "mx", false)
+  MiniTest.expect.equality(f.sent, {})
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(f.buffer, 0, -1, false), before)
+  MiniTest.expect.equality(nvim.bo[f.buffer].modifiable, true)
+  assert(messages():sub(#previous + 1):find("Fill in exactly one '- takeover task:' line", 1, true))
+end
+
+T["Insert Ctrl-S returns to Normal mode so the validation warning stays visible"] = function()
+  local f = fixture()
+  local previous = messages()
+  local mode
+  nvim.keymap.set({ "n", "i" }, "<F12>", function()
+    mode = nvim.fn.mode()
+  end, { buffer = f.buffer })
+  nvim.api.nvim_feedkeys(nvim.keycode("i<C-s><F12>"), "mx", false)
+  MiniTest.expect.equality(mode, "n")
+  MiniTest.expect.equality(f.sent, {})
+  assert(messages():sub(#previous + 1):find("Fill in exactly one '- takeover task:' line", 1, true))
+end
+
+T["submit keys"] = MiniTest.new_set({ parametrize = { { "4GAcontinue<C-s>" }, { "4GAcontinue<Esc><C-s>" } } })
+
+T["submit keys"]["send the edit once and explain why a pending review cannot send again"] = function(keys)
+  local f = fixture()
+  f.delay = true
+  nvim.api.nvim_buf_set_lines(f.buffer, 3, 4, false, { "- takeover task: " })
+  nvim.api.nvim_feedkeys(nvim.keycode(keys), "mx", false)
+  MiniTest.expect.equality(#f.sent, 1)
+  local reviewed = table.concat(nvim.api.nvim_buf_get_lines(f.buffer, 0, -1, false), "\n")
+  assert(reviewed:find("- takeover task: continue", 1, true))
+  MiniTest.expect.equality(reviewed:find("Ctrl-S", 1, true), nil)
+  MiniTest.expect.equality(f.sent[1].content, reviewed)
+  local previous = messages()
+  nvim.api.nvim_feedkeys(nvim.keycode("<C-s>"), "mx", false)
+  MiniTest.expect.equality(#f.sent, 1)
+  assert(messages():sub(#previous + 1):find("Handoff admission is pending", 1, true))
+end
+
 T["only the matching admission unlocks or closes a pending review"] = function()
   local f = pending_review()
   local pending = { false, "Handoff admission is pending" }
@@ -157,7 +225,7 @@ T["only one filled task in the opening Handoff can authorize either transport"] 
       local before = read()
       MiniTest.expect.equality(
         { f.owner:submit(buffer) },
-        { false, "handoff takeover task must be filled in before submitting" }
+        { false, "Fill in exactly one '- takeover task:' line under '## Handoff'." }
       )
       MiniTest.expect.equality(#f.sent, 0)
       MiniTest.expect.equality(read() == before, true)
@@ -199,7 +267,7 @@ T["quoted examples, nested headings and Source metadata cannot replace the task"
     nvim.api.nvim_buf_set_lines(f.buffer, 0, -1, false, lines)
     MiniTest.expect.equality(
       { f.owner:submit(f.buffer) },
-      { false, "handoff takeover task must be filled in before submitting" }
+      { false, "Fill in exactly one '- takeover task:' line under '## Handoff'." }
     )
   end
   MiniTest.expect.equality(#f.sent, 0)
@@ -220,7 +288,7 @@ T["a multiline source identity cannot insert a task into the brief"] = function(
   nvim.api.nvim_buf_set_lines(f.buffer, 3, 4, false, {})
   MiniTest.expect.equality(
     { f.owner:submit(f.buffer) },
-    { false, "handoff takeover task must be filled in before submitting" }
+    { false, "Fill in exactly one '- takeover task:' line under '## Handoff'." }
   )
 end
 
@@ -281,7 +349,7 @@ T["refuses empty and blank-task reviews without closing them"] = function()
   nvim.api.nvim_buf_set_lines(f.buffer, 0, -1, false, { "- takeover task: " })
   MiniTest.expect.equality(
     { f.owner:submit(f.buffer) },
-    { false, "handoff takeover task must be filled in before submitting" }
+    { false, "Fill in exactly one '- takeover task:' line under '## Handoff'." }
   )
   MiniTest.expect.equality(f.sent, {})
   MiniTest.expect.equality(nvim.api.nvim_buf_is_valid(f.buffer), true)

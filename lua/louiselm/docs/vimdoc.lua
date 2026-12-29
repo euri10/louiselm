@@ -494,7 +494,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Press <C-s> to submit. The review stays locked during admission and closes on dispatch. If the prompt was never sent, edit the same review and press <C-s> to retry. LouiseLM never retries automatically. If delivery is uncertain, the review remains available to copy but cannot be submitted again. Check the target Session before sending another prompt.",
+        "Press <C-s> in Insert or Normal mode to submit. If the task is invalid, you stay in the review in Normal mode with a warning and all your edits. To cancel, press q or <Esc> in Normal mode. The review stays locked during admission and closes on dispatch. If the prompt was never sent, edit the same review and press <C-s> to retry. LouiseLM never retries automatically. If delivery is uncertain, the review remains available to copy but cannot be submitted again. Check the target Session before sending another prompt.",
         context
       )
       append_prose(

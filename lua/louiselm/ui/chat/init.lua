@@ -996,9 +996,7 @@ local function dispatch_prompt(self, view, text, content, contexts, metadata, so
   local request_id, prompt_error = view.session:prompt(content, nil, metadata, text)
   if request_id == nil then
     view.pending_admission = nil
-    local message = prompt_error or "prompt failed"
-    self.notify_error(message)
-    return nil, message
+    return nil, prompt_error or "prompt failed"
   end
   pending.turn_id = request_id
   if not self.disposed and self.views[state.id] == view and pending.settlement ~= nil then

@@ -300,11 +300,13 @@ Sessions                                                   *louiselm-sessions*
   Handoff. If two labels match and you erase one, choose which attachment to
   remove, then submit the review again.
 
-  Press <C-s> to submit. The review stays locked during admission and closes
-  on dispatch. If the prompt was never sent, edit the same review and press
-  <C-s> to retry. LouiseLM never retries automatically. If delivery is
-  uncertain, the review remains available to copy but cannot be submitted
-  again. Check the target Session before sending another prompt.
+  Press <C-s> in Insert or Normal mode to submit. If the task is invalid, you
+  stay in the review in Normal mode with a warning and all your edits. To
+  cancel, press q or <Esc> in Normal mode. The review stays locked during
+  admission and closes on dispatch. If the prompt was never sent, edit the
+  same review and press <C-s> to retry. LouiseLM never retries automatically.
+  If delivery is uncertain, the review remains available to copy but cannot be
+  submitted again. Check the target Session before sending another prompt.
 
   Review the context before sending. LouiseLM uses the latest usable completed
   ACP compaction summary plus recent conversation when available, including

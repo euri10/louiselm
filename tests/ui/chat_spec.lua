@@ -890,7 +890,7 @@ T["chat"]["opens a takeover brief and submits the reviewed edit"] = function()
   -- The untouched template refuses to send and keeps the review buffer open.
   local sent, error_message = chat:submit_handoff(buffer)
   MiniTest.expect.equality(sent, false)
-  MiniTest.expect.equality(error_message, "handoff takeover task must be filled in before submitting")
+  MiniTest.expect.equality(error_message, "Fill in exactly one '- takeover task:' line under '## Handoff'.")
   MiniTest.expect.equality(target.prompts, {})
   MiniTest.expect.equality(nvim.api.nvim_buf_is_valid(buffer), true)
 
