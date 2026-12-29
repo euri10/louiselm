@@ -2,6 +2,7 @@
 local nvim = vim
 local Agent = require("louiselm.agent")
 local Beads = require("louiselm.ui.beads")
+local BugReport = require("louiselm.ui.bug_report")
 local ForensicsStore = require("louiselm.forensics.store")
 local ForensicsView = require("louiselm.forensics.view")
 local EvidenceExport = require("louiselm.forensics.export")
@@ -357,8 +358,9 @@ _G.__louiselm_winbar_click = function(...)
 end
 
 ---Register the interactive chat command.
+---@param open_form? fun(url: string): table?, string? Open the empty bug form or return a launch error.
 ---@return boolean registered Always true after the command is registered.
-function M.register()
+function M.register(open_form)
   if dispose_registered ~= nil then
     dispose_registered()
     dispose_registered = nil
@@ -414,11 +416,17 @@ function M.register()
   local restore_mousemove ---@type boolean?
   local mousemove_observer ---@type integer?
 
+  local notify_error = BugReport.error_notifier()
   ---@param message string?
   local function report_error(message)
-    if message ~= nil then
-      nvim.notify("louiselm: " .. message, nvim.log.levels.ERROR)
+    if disposed or message == nil then
+      return
     end
+    local view = chat and chat.current_id and chat.views[chat.current_id]
+    if view then
+      view.renderer.failed_send_tick = nil
+    end
+    notify_error(message)
   end
 
   local decisions = Decisions.new({
@@ -449,7 +457,7 @@ function M.register()
     report_error = function(session, message)
       local view = chat and chat.views[session:inspect().id]
       if view ~= nil and view.session == session then
-        view.renderer:append({ "Error: " .. message })
+        view.renderer:failure("Error: " .. message)
       else
         report_error(message)
       end
@@ -514,19 +522,19 @@ function M.register()
     check_agent_staleness(definitions)
     local default_policy, policy_error = configured_skill_policy(configured or {})
     if default_policy == nil then
-      nvim.notify("louiselm: " .. (policy_error or "invalid skills policy"), nvim.log.levels.ERROR)
+      report_error(policy_error or "invalid skills policy")
       return nil
     end
     local sessions, session_errors = session_module().new(definitions, default_policy, {
       mcp = configured and configured.mcp,
     })
     if sessions == nil then
-      nvim.notify("louiselm: invalid agent configuration (" .. #session_errors .. " errors)", nvim.log.levels.ERROR)
+      report_error("invalid agent configuration (" .. #session_errors .. " errors)")
       return nil
     end
     local workflow, workflow_error = configured_workflow(definitions)
     if workflow == nil then
-      nvim.notify("louiselm: " .. (workflow_error or "could not initialize workflow routing"), nvim.log.levels.ERROR)
+      report_error(workflow_error or "could not initialize workflow routing")
       return nil
     end
     local new_chat, chat_error = require("louiselm.ui.chat").new(sessions, {
@@ -773,10 +781,21 @@ function M.register()
   end, { desc = "Open the louiselm chat buffer", force = true })
 
   nvim.api.nvim_create_user_command("LouiselmBugReport", function()
+    local view = chat and chat.current_id and chat.views[chat.current_id]
+    local action
+    if
+      view
+      and not view.closing
+      and view.renderer.buffer == nvim.api.nvim_get_current_buf()
+      and view.renderer.failed_send_tick == nvim.api.nvim_buf_get_changedtick(0)
+      and view.session:inspect().status ~= "disposed"
+    then
+      action = "Send message"
+    end
     if dispose_report then
       dispose_report()
     end
-    dispose_report = require("louiselm.ui.bug_report").open()
+    dispose_report = BugReport.open(action, nil, open_form)
   end, {
     desc = "Prepare a local Markdown bug report with or without a chat. Press i to type, Esc then Enter to review, Esc to edit or q in Normal mode to cancel.",
     force = true,
@@ -1314,14 +1333,14 @@ function M.register()
       local names = sorted_agent_names(definitions)
       local default_policy, policy_error = configured_skill_policy(configured or {})
       if default_policy == nil then
-        nvim.notify("louiselm: " .. (policy_error or "invalid skills policy"), nvim.log.levels.ERROR)
+        report_error(policy_error or "invalid skills policy")
         return
       end
       local sessions, session_errors = session_module().new(definitions, default_policy, {
         mcp = configured and configured.mcp,
       })
       if sessions == nil then
-        nvim.notify("louiselm: invalid agent configuration (" .. #session_errors .. " errors)", nvim.log.levels.ERROR)
+        report_error("invalid agent configuration (" .. #session_errors .. " errors)")
         return
       end
       inline = assert(require("louiselm.ui.inline").new(sessions, {

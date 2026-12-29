@@ -326,6 +326,18 @@ local function buffer_lines(buffer)
   return nvim.api.nvim_buf_get_lines(buffer, 0, -1, false)
 end
 
+local function report_hints(buffer)
+  local rows = {}
+  for _, mark in ipairs(nvim.api.nvim_buf_get_extmarks(buffer, -1, 0, -1, { details = true })) do
+    for _, line in ipairs(mark[4].virt_lines or {}) do
+      if line[1][1] == "Prepare a bug report with :LouiselmBugReport" and not mark[4].invalid then
+        rows[#rows + 1] = mark[2] + 1
+      end
+    end
+  end
+  return rows
+end
+
 local function decision_mapping(buffer, key, mode)
   for _, mapping in ipairs(nvim.api.nvim_buf_get_keymap(buffer, mode or "n")) do
     if mapping.lhs == key then
@@ -3465,10 +3477,12 @@ T["chat"]["notifies and preserves the prompt and chip when the advertised comman
   MiniTest.expect.equality(request_id, nil)
   MiniTest.expect.equality(submit_error, "no advertised command matches skill 'grill-me'")
   MiniTest.expect.equality(first.prompts, {})
-  MiniTest.expect.equality(
-    notifications,
-    { { message = "louiselm: no advertised command matches skill 'grill-me'", level = nvim.log.levels.ERROR } }
-  )
+  MiniTest.expect.equality(notifications, {
+    {
+      message = "louiselm: no advertised command matches skill 'grill-me'  Prepare a bug report with :LouiselmBugReport",
+      level = nvim.log.levels.ERROR,
+    },
+  })
   MiniTest.expect.equality(buffer_lines(chat:buffer())[6], "> [context: skill: grill-me] stress-test this")
   chat:dispose()
   nvim.fn.delete(workspace, "rf")
@@ -4124,6 +4138,10 @@ T["chat"]["retains failed admission outside transcript history"] = function()
   MiniTest.expect.equality(queue.active.display_text, "draft")
   MiniTest.expect.equality(queue.paused, true)
   MiniTest.expect.equality(chat.views.starting.transcript:snapshot(), {})
+  local buffer = chat:buffer()
+  local row = nvim.fn.index(buffer_lines(buffer), "Queue: write failed") + 1
+  assert(row > 0)
+  MiniTest.expect.equality(report_hints(buffer), { row })
 end
 
 T["chat"]["retains waiting work after Session failure and fences it on Disposal"] = function()
@@ -4375,6 +4393,87 @@ T["chat"]["keeps multiline tool titles on one buffer line"] = function()
   )
 
   chat:dispose()
+end
+
+T["chat"]["one quiet report hint follows the latest failure in its own Session"] = function()
+  local chat = assert(Chat.new(fake_api(), { markdown_highlighting = false }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  local first, other = fake_session("first", "demo"), fake_session("other", "demo")
+  assert(chat:attach(first))
+  local buffer = chat:buffer()
+  assert(chat:queue_context({ label = "notes", text = "invented context" }))
+  first.state.status = "prompting"
+  assert(submit(chat, "invented queue entry"))
+  assert(chat:queue_context({ label = "next", text = "invented pending" }))
+  local draft = buffer_lines(buffer)[#buffer_lines(buffer)]
+  assert(chat:attach(other))
+  local focus, windows = nvim.api.nvim_get_current_buf(), nvim.api.nvim_list_wins()
+  local timer = assert(nvim.uv.new_timer())
+  MiniTest.finally(function()
+    if not timer:is_closing() then
+      timer:close()
+    end
+  end)
+  timer:start(0, 0, function()
+    assert(nvim.in_fast_event())
+    for _ = 1, 3 do
+      first:emit({ type = "error", session_id = "first", data = { message = "Demo failed\nTry again" } })
+    end
+    timer:close()
+  end)
+  assert(nvim.wait(1000, function()
+    return nvim.fn.count(buffer_lines(buffer), "Try again") == 3
+  end))
+  local eq = MiniTest.expect.equality
+  local lines = buffer_lines(buffer)
+  eq(report_hints(buffer), { #lines - 1 })
+  eq(report_hints(focus), {})
+  eq(lines[#lines], draft)
+  eq(nvim.api.nvim_get_current_buf(), focus)
+  eq(nvim.api.nvim_list_wins(), windows)
+  eq(first:queue_inspect().entries[1].display_text, "invented queue entry")
+  eq(first.transcript:snapshot(), {})
+  first.state.routing_recovery = {}
+  first:emit({ type = "prompt_rejected", session_id = "first", data = { turn_id = "a", message = "Demo offline" } })
+  assert(nvim.wait(1000, function()
+    return table.concat(buffer_lines(buffer)):find("restore the baseline", 1, true) ~= nil
+  end))
+  lines = buffer_lines(buffer)
+  eq(report_hints(buffer), { nvim.fn.index(lines, "Prompt not sent: Demo offline") + 1 })
+  assert(not table.concat(lines):find("LouiselmBugReport"))
+  eq(first.prompts, {})
+  eq(other.prompts, {})
+end
+
+T["chat"]["success, normal cancellation and cancelled admission have no report hint"] = function()
+  local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  local session = fake_session("demo", "mock")
+  assert(chat:attach(session))
+  local function emit(kind, data)
+    session:emit({ type = kind, session_id = "demo", data = data })
+  end
+  emit("turn_done", { stopReason = "end_turn" })
+  emit("turn_done", { stopReason = "cancelled" })
+  -- Session:cancel rejects the admission before settlement, even if a request is still in flight.
+  for _, id in ipairs({ "a", "b" }) do
+    session.admission = { id = id, cancelled = true }
+    emit("prompt_rejected", { turn_id = id, message = "Admission cancelled; prompt was not sent" })
+    emit("admission_settled", { turn_id = id, result = "cancelled" })
+    session.admission = nil
+    emit("queue_changed", { entries = {}, active_turn_id = id, active_status = "not_sent", reason = "cancelled" })
+  end
+  settle_decision_focus()
+  local lines = table.concat(buffer_lines(chat:buffer()), "\n")
+  assert(lines:find("Admission cancelled") and lines:find("Queue: cancelled"))
+  MiniTest.expect.equality(report_hints(chat:buffer()), {})
+  emit("error", { message = "Too late" })
+  chat:dispose()
+  settle_decision_focus()
 end
 
 T["chat"]["splits multiline error messages before inserting them"] = function()
@@ -4742,6 +4841,7 @@ T["chat"]["reports history read errors and ignores late history after Disposal"]
       MiniTest.expect.equality(nvim.treesitter.highlighter.active[buffer] ~= nil, true)
       local lines = buffer_lines(buffer)
       MiniTest.expect.equality(nvim.tbl_contains(lines, "Recording error: database locked"), true)
+      MiniTest.expect.equality(report_hints(buffer), { nvim.fn.index(lines, "Recording error: database locked") + 1 })
       MiniTest.expect.equality(nvim.tbl_contains(lines, "history survives"), true)
     end
   end

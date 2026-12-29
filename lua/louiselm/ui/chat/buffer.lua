@@ -1,4 +1,5 @@
 local Status = require("louiselm.ui.chat.status")
+local BugReport = require("louiselm.ui.bug_report")
 
 ---@diagnostic disable-next-line: undefined-global -- Neovim injects its runtime API.
 local nvim = vim
@@ -15,6 +16,7 @@ local nvim = vim
 ---@class louiselm.ui.ChatBuffer
 ---@field buffer integer Scratch buffer for the session.
 ---@field window integer Window displaying the session.
+---@field failed_send_tick? integer Unchanged failed send in the continuously focused buffer.
 ---@field package decorations? louiselm.ui.ChatDecorations Optional window decorations.
 ---@field package prompt_line integer Zero-based prompt line.
 ---@field package prompt_mark integer Extmark tracking the prompt boundary through buffer edits.
@@ -71,6 +73,7 @@ local nvim = vim
 ---@field finish_turn fun(self: louiselm.ui.ChatBuffer, cancelled?: boolean)
 ---@field reset_response fun(self: louiselm.ui.ChatBuffer)
 ---@field error fun(self: louiselm.ui.ChatBuffer, message: string)
+---@field failure fun(self: louiselm.ui.ChatBuffer, message: string, send?: boolean): integer
 ---@field tool_at_cursor fun(self: louiselm.ui.ChatBuffer): string?
 ---@field compaction_at_cursor fun(self: louiselm.ui.ChatBuffer): string?
 ---@field show fun(self: louiselm.ui.ChatBuffer, window: integer, start_insert: boolean)
@@ -1253,6 +1256,7 @@ end
 ---@param self louiselm.ui.ChatBuffer
 ---@param cancelled? boolean A cancelled turn cannot promote unlabelled progress.
 function Buffer:finish_turn(cancelled)
+  self.failed_send_tick = nil
   close_tool_fold_run(self)
   close_thought_fold_run(self)
   local terminal_completion = self.pending_terminal_completion
@@ -1274,6 +1278,28 @@ function Buffer:reset_response()
   self.last_block_kind = nil
 end
 
+---Keep a single display-only hint below the final line, outside the editable text.
+---@param self louiselm.ui.ChatBuffer
+---@param message string Existing diagnostic including its prefix.
+---@param send? boolean Whether this is a known failed send.
+---@return integer first Zero-based first row of the message.
+function Buffer:failure(message, send)
+  local first = insert_transcript(self, { message })
+  local last = self.transcript_tail
+  nvim.api.nvim_buf_set_extmark(self.buffer, nvim.api.nvim_create_namespace("louiselm.chat.bug_report"), last, 0, {
+    id = 1,
+    end_row = last + 1,
+    end_right_gravity = false,
+    invalidate = true,
+    undo_restore = false,
+    virt_lines = { { { BugReport.HINT, "Comment" } } },
+  })
+  if send and self.buffer == nvim.api.nvim_get_current_buf() then
+    self.failed_send_tick = nvim.api.nvim_buf_get_changedtick(self.buffer)
+  end
+  return first
+end
+
 ---Render a Session error and stop the current streaming paragraph.
 ---@param self louiselm.ui.ChatBuffer
 ---@param message string
@@ -1281,7 +1307,7 @@ function Buffer:error(message)
   self.pending_terminal_completion = nil
   self.reply = nil
   close_thought_fold_run(self)
-  local line = insert_transcript(self, { "Error: " .. message })
+  local line = self:failure("Error: " .. message)
   nvim.api.nvim_buf_set_extmark(self.buffer, nvim.api.nvim_create_namespace("louiselm.chat.errors"), line, 0, {
     end_row = self.transcript_tail + 1,
     end_col = 0,
@@ -1429,6 +1455,12 @@ function M.new(state, options)
     })
   end
   mark_prompt(view, view.prompt_line)
+  nvim.api.nvim_create_autocmd({ "BufLeave", "WinLeave", "FocusLost" }, {
+    buffer = buffer,
+    callback = function()
+      view.failed_send_tick = nil
+    end,
+  })
   if options.decorations then
     view.decorations = options.decorations
     options.decorations:attach(view, state.agent)

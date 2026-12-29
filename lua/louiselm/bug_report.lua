@@ -7,7 +7,7 @@ end
 ---Build editable Markdown. Omit unknown actions and malformed versions.
 ---@param plugin? unknown LouiseLM release number.
 ---@param editor? unknown Neovim version fields.
----@param action? string Fixed command name, never an error message.
+---@param action? string Fixed action label, never an error message.
 ---@return string[] lines
 function M.draft(plugin, editor, action)
   local lines = { "## Steps", "", "", "## Expected result", "", "", "## Actual result", "" }
@@ -23,7 +23,12 @@ function M.draft(plugin, editor, action)
   then
     details[#details + 1] = ("- Neovim %d.%d.%d"):format(editor.major, editor.minor, editor.patch)
   end
-  if action == "LouiselmChat" or action == "LouiselmSessionNew" or action == "LouiselmResume" then
+  if
+    action == "LouiselmChat"
+    or action == "LouiselmSessionNew"
+    or action == "LouiselmResume"
+    or action == "Send message"
+  then
     details[#details + 1] = "- Action: " .. action
   end
   if #details > 0 then

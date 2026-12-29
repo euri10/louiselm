@@ -283,6 +283,61 @@ T["command"]["minimal init exposes the canonical chat command"] = function()
   MiniTest.expect.equality(nvim.api.nvim_get_commands({ builtin = false }).LuiseLmChat, nil)
 end
 
+local report_hint = "Prepare a bug report with :LouiselmBugReport"
+
+local function expect_command_error(notification, message)
+  MiniTest.expect.equality(notification.level, nvim.log.levels.ERROR)
+  assert(
+    notification.message == "louiselm: " .. message .. "  " .. report_hint
+      or notification.message == message .. " " .. report_hint,
+    notification.message
+  )
+end
+
+T["command"]["the no-chat error and hint fit the default 80-column command line"] = function()
+  local columns = nvim.o.columns
+  MiniTest.finally(function()
+    nvim.o.columns = columns
+    Command.register()
+  end)
+  nvim.o.columns = 80
+  Command.register()
+  local ok, err = pcall(nvim.cmd, "LouiselmSessionId")
+  assert(not ok and err:find("no chat session is open", 1, true) and err:find(report_hint, 1, true))
+  local text = assert(err:match("Vim:(.*)"))
+  assert(nvim.fn.strdisplaywidth(text) <= nvim.v.echospace, text)
+end
+
+T["command"]["a command failure keeps its message and hints once without a chat"] = function()
+  MiniTest.finally(Command.register)
+  local columns = nvim.o.columns
+  MiniTest.finally(function()
+    nvim.o.columns = columns
+  end)
+  nvim.o.columns = 120
+  local buf, windows = nvim.api.nvim_get_current_buf(), nvim.api.nvim_list_wins()
+  local function run(command)
+    local ok, err = pcall(nvim.cmd, command)
+    assert(not ok, "expected command failure")
+    return assert(err:match("louiselm: .*"))
+  end
+  for _ = 1, 2 do
+    Command.register()
+    local message = "louiselm: no chat session is open"
+    MiniTest.expect.equality(run("LouiselmSessionId"), message .. "  " .. report_hint)
+    MiniTest.expect.equality(run("LouiselmSessionId"), message)
+    MiniTest.expect.equality(run("LouiselmSessionId"), message)
+    local different = run("LouiselmSessionNew invalid")
+    assert(different:find("use :LouiselmSessionNew [temporary]", 1, true) and different:find(report_hint, 1, true))
+    MiniTest.expect.equality(nvim.api.nvim_get_current_buf(), buf)
+    MiniTest.expect.equality(nvim.api.nvim_list_wins(), windows)
+    nvim.cmd("LouiselmBugReport")
+    assert(buffer_contains(0, "## Steps") and not buffer_contains(0, "Action:"))
+    assert(not buffer_contains(0, "no chat session") and not buffer_contains(0, "invalid"))
+    nvim.api.nvim_feedkeys("q", "mx", false)
+  end
+end
+
 T["command"]["bug report needs no chat and setup retires the previous draft"] = function()
   local config = { agents = { demo = { provider = "demo", command = "absent-demo-agent" } } }
   MiniTest.finally(function()
@@ -302,6 +357,84 @@ T["command"]["bug report needs no chat and setup retires the previous draft"] = 
   assert(not nvim.api.nvim_buf_is_valid(buf))
   nvim.cmd("LouiselmBugReport")
   assert(buffer_contains(0, "## Steps"))
+end
+
+T["command"]["only a current failed send can add a fixed action to the reviewed report"] = function()
+  local urls = {}
+  MiniTest.finally(function()
+    Command.configure(nil)
+    Command.register()
+  end)
+  Command.configure({ agents = { invented = mock_definition() }, skills = { paths = {} } })
+  Command.register(function(url)
+    urls[#urls + 1] = url
+    return {}
+  end)
+  nvim.cmd("LouiselmChat")
+  assert(nvim.wait(5000, function()
+    local entry = Session.exit_verdict()[1]
+    return entry and entry.session:inspect().status == "ready"
+  end))
+  local session = Session.exit_verdict()[1].session
+  local chat = nvim.api.nvim_get_current_buf()
+  nvim.cmd("LouiselmMentionBuffer")
+  local function emit(kind)
+    session.emitter:emit({
+      type = kind,
+      session_id = session:inspect().id,
+      data = { turn_id = "invented-id", message = "invented error /private/demo" },
+    })
+    local done = false
+    nvim.schedule(function()
+      done = true
+    end)
+    assert(nvim.wait(1000, function()
+      return done
+    end))
+  end
+  local function report(action)
+    local lines = nvim.api.nvim_buf_get_lines(chat, 0, -1, false)
+    local queue, transcript = session:queue_inspect(), session.transcript:snapshot()
+    nvim.cmd("LouiselmBugReport")
+    MiniTest.expect.equality(buffer_contains(0, "- Action:"), action)
+    assert(not buffer_contains(0, "invented") and not buffer_contains(0, "/private"))
+    if action then
+      assert(buffer_contains(0, "- Action: Send message"))
+      nvim.api.nvim_feedkeys(nvim.keycode("iTry Tab<Esc><CR><CR>"), "mx", false)
+      MiniTest.expect.equality(urls, { "https://github.com/euri10/louiselm/issues/new?template=bug_report.yml" })
+      MiniTest.expect.equality(nvim.fn.getreg("+"), table.concat(nvim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"))
+    end
+    nvim.api.nvim_feedkeys("q", "mx", false)
+    MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(chat, 0, -1, false), lines)
+    MiniTest.expect.equality(session:queue_inspect(), queue)
+    MiniTest.expect.equality(session.transcript:snapshot(), transcript)
+  end
+  emit("prompt_rejected")
+  assert(buffer_contains(chat, "Prompt not sent: invented error"))
+  report(true)
+  report(false)
+  emit("prompt_rejected")
+  nvim.api.nvim_buf_set_lines(chat, -2, -1, false, { "> invented unsent edit" })
+  report(false)
+  emit("prompt_rejected")
+  nvim.cmd("enew")
+  report(false)
+  nvim.api.nvim_set_current_buf(chat)
+  report(false)
+  emit("prompt_rejected")
+  emit("error")
+  report(false)
+  emit("prompt_rejected")
+  emit("turn_done")
+  report(false)
+  emit("prompt_rejected")
+  local ok, err = pcall(nvim.cmd, "LouiselmSessionNew invalid")
+  assert(not ok and err:find(report_hint, 1, true))
+  report(false)
+  emit("prompt_rejected")
+  Command.register()
+  nvim.cmd("LouiselmBugReport")
+  assert(not buffer_contains(0, "Action:"))
 end
 
 T["command"]["bug report leaves chat input and queued context alone"] = function()
@@ -369,17 +502,19 @@ T["command"]["tells a new user which Agent command is missing"] = function()
 
   local reason =
     "command 'louiselm-missing-agent' was not found; install it or fix PATH, then run :checkhealth louiselm"
-  for command, prefix in pairs({
-    LouiselmChat = "louiselm: could not start Agent 'codex': ",
-    LouiselmSessionNew = "louiselm: could not start Agent 'codex': ",
-    LouiselmResume = "louiselm: session discovery: codex: ",
+  local launch = "louiselm: could not start Agent 'codex': " .. reason
+  local discovery = "louiselm: session discovery: codex: " .. reason
+  for _, case in ipairs({
+    { "LouiselmChat", launch .. "  " .. report_hint },
+    { "LouiselmSessionNew", launch },
+    { "LouiselmResume", discovery .. "  " .. report_hint },
   }) do
     notifications = {}
-    nvim.cmd(command)
+    nvim.cmd(case[1])
     assert(nvim.wait(1000, function()
       return #notifications > 0
     end))
-    MiniTest.expect.equality(notifications, { { prefix .. reason, nvim.log.levels.ERROR } })
+    MiniTest.expect.equality(notifications, { { case[2], nvim.log.levels.ERROR } })
   end
 end
 
@@ -1135,10 +1270,7 @@ T["command"]["reports when no session id is available"] = function()
   nvim.api.nvim_cmd({ cmd = "LouiselmSessionId", args = {} }, {})
 
   rawset(nvim, "notify", original_notify)
-  MiniTest.expect.equality(notification, {
-    message = "louiselm: no chat session is open",
-    level = nvim.log.levels.ERROR,
-  })
+  expect_command_error(notification, "no chat session is open")
 end
 
 T["command"]["copies and reports the current ACP session id"] = function()
@@ -1200,10 +1332,7 @@ T["command"]["reports when no chat session is open for LouiselmToMarkdown"] = fu
   nvim.api.nvim_cmd({ cmd = "LouiselmToMarkdown", args = {} }, {})
 
   rawset(nvim, "notify", original_notify)
-  MiniTest.expect.equality(notification, {
-    message = "louiselm: no chat session is open",
-    level = nvim.log.levels.ERROR,
-  })
+  expect_command_error(notification, "no chat session is open")
 end
 
 T["command"]["reports when no chat session is open for the context-picker commands"] = function()
@@ -1225,10 +1354,7 @@ T["command"]["reports when no chat session is open for the context-picker comman
     nvim.api.nvim_cmd({ cmd = name, args = {} }, {})
 
     rawset(nvim, "notify", original_notify)
-    MiniTest.expect.equality(notification, {
-      message = "louiselm: no chat session is open",
-      level = nvim.log.levels.ERROR,
-    })
+    expect_command_error(notification, "no chat session is open")
   end
 end
 
@@ -1327,10 +1453,7 @@ T["command"]["passes an explicit session id argument to LouiselmToMarkdown"] = f
   rawset(nvim, "system", original_system)
   Command.configure(nil)
 
-  MiniTest.expect.equality(notification, {
-    message = "louiselm: session is not attached",
-    level = nvim.log.levels.ERROR,
-  })
+  expect_command_error(notification, "session is not attached")
   delete_chat_buffers()
 end
 
@@ -1370,10 +1493,7 @@ T["command"]["rejects an unknown session id without prompting for a path"] = fun
   delete_chat_buffers()
 
   MiniTest.expect.equality(input_calls, 0)
-  MiniTest.expect.equality(notification, {
-    message = "louiselm: session is not attached",
-    level = nvim.log.levels.ERROR,
-  })
+  expect_command_error(notification, "session is not attached")
 end
 
 T["command"]["still prompts for a path when an explicit session id is attached"] = function()

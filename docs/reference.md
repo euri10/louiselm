@@ -115,7 +115,10 @@ use the [install guide](onboarding.md). For every command and setting, run
 
 ## Report a bug
 
-Run `:LouiselmBugReport` after setup, even without a chat.
+Run `:LouiselmBugReport` after setup, even without a chat. Chat shows
+**Prepare a bug report with `:LouiselmBugReport`** below the latest error.
+The hint stays out of the conversation. Repeated command errors show
+the hint only once.
 
 1. **Edit.** Press `i` to type. Describe the steps, the expected result
    and what happened. Enter adds a line while you type. Press Esc to
@@ -136,7 +139,9 @@ If you cannot run the command, choose **Issues → New issue → Bug report**
 on GitHub and write the three parts there.
 
 The draft starts with only the headings, known version numbers and a
-known action when available. It collects no evidence. Keep secrets,
+known action when available. A failed send can add **Send message** while
+the same chat stays focused and unchanged. LouiseLM never inserts the
+error text or collects evidence for a report. Keep secrets,
 paths, IDs, chats, prompts, raw logs and private Forensics records out.
 Use a reviewed, redacted Evidence export only if requested later.
 

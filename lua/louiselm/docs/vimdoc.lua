@@ -723,7 +723,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Use :LouiselmBugReport to write the steps, expected result and actual result. In review, Enter copies the displayed Markdown and opens the empty GitHub bug form. Press y to copy only or Esc to edit. After correcting a flagged line, review again. Pasting shares the text with GitHub. Create publishes the title and report.",
+        "Use :LouiselmBugReport to write the steps, expected result and actual result. Chat shows one hint below the latest error. A failed send can add the action Send message while the same chat stays focused and unchanged. No error text is added. The command also works without a chat. In review, Enter copies the displayed Markdown and opens the empty GitHub bug form. Press y to copy only or Esc to edit. After correcting a flagged line, review again. Pasting shares the text with GitHub. Create publishes the title and report.",
         context
       )
       append_prose(

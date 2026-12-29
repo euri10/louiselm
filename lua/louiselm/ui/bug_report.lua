@@ -3,9 +3,29 @@ local Release = require("louiselm.version")
 ---@diagnostic disable-next-line: undefined-global -- Neovim runtime.
 local nvim = vim
 local api = nvim.api
-local M = {}
+local M = { HINT = "Prepare a bug report with :LouiselmBugReport" }
 
 local FORM = "https://github.com/euri10/louiselm/issues/new?template=bug_report.yml"
+
+---Keep the original error notification. Only the first in a run gets the hint.
+---@return fun(message: string) notify Retains only a digest for this owner.
+function M.error_notifier()
+  local previous
+  return function(message)
+    local key = nvim.fn.sha256(message)
+    local text = "louiselm: " .. message
+    if key ~= previous then
+      previous = key
+      text = text .. "  " .. M.HINT
+      -- Drop the redundant prefix if that saves a hit-enter prompt.
+      local compact = message .. " " .. M.HINT
+      if nvim.fn.strdisplaywidth(text) > nvim.v.echospace and nvim.fn.strdisplaywidth(compact) <= nvim.v.echospace then
+        text = compact
+      end
+    end
+    nvim.notify(text, nvim.log.levels.ERROR)
+  end
+end
 
 local function clipboard(text)
   if nvim.fn.has("clipboard") ~= 1 then
@@ -43,7 +63,7 @@ local function layout()
 end
 
 ---Open a local draft. Closing the window discards it without saving.
----@param action? string Only a recognized command is included.
+---@param action? string Only a recognized action is included.
 ---@param copy? fun(text: string): integer? Clipboard write. Zero means success, nil means unavailable.
 ---@param opener? fun(url: string): table?, string? Launch the form or return a launch error.
 ---@return fun() dispose Close the draft if it is still open.

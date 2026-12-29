@@ -9,6 +9,7 @@ local Limits = require("louiselm.ui.limits")
 local Status = require("louiselm.ui.chat.status")
 local Decorations = require("louiselm.ui.chat.decorations")
 local ChatBuffer = require("louiselm.ui.chat.buffer")
+local BugReport = require("louiselm.ui.bug_report")
 local Draft = require("louiselm.ui.chat.draft")
 local Handoffs = require("louiselm.ui.chat.handoff")
 local Edit = require("louiselm.ui.chat.edit")
@@ -73,7 +74,7 @@ local nvim = vim
 ---@field replay_user_open boolean Whether consecutive replayed user chunks belong to the current historical turn.
 ---@field replay_turn integer Number of historical user turns replayed into this view.
 ---@field restored_usage table<integer, louiselm.session.TurnUsage> Persisted presentation usage by historical turn.
----@field replay_events? { event: louiselm.session.Event, state: louiselm.session.State? }[] UI events waiting for asynchronous usage history.
+---@field replay_events? { event: louiselm.session.Event, state: louiselm.session.State?, cancelled?: boolean }[] UI events waiting for asynchronous usage history.
 ---@field transcript louiselm.session.Transcript Full, untruncated record of this session's turns.
 ---@field input_revision integer Revision of the editable input, including staged-context changes.
 ---@field suppress_input_revision? boolean A Chat-owned buffer update is not a new operator edit.
@@ -88,6 +89,7 @@ local nvim = vim
 
 ---@class louiselm.ui.Chat
 ---@field api louiselm.session.Api Session API used to create sessions.
+---@field notify_error fun(message: string) Error notification scoped to this Chat.
 ---@field agents string[] Agent names for the picker.
 ---@field skills louiselm.skills.Skill[] Skills for the invocation picker.
 ---@field skill_paths string[] Skill roots resolved for each new inject Session and when its picker opens.
@@ -852,11 +854,6 @@ local function set_prompt_line(view, text)
   view.suppress_input_revision = false
 end
 
----@param message string
-local function notify_prompt_error(message)
-  nvim.notify("louiselm: " .. message, nvim.log.levels.ERROR)
-end
-
 ---@param self louiselm.ui.Chat
 ---@param view louiselm.ui.ChatView
 ---@param pending louiselm.ui.PendingPrompt
@@ -926,7 +923,7 @@ local function dispatch_prompt(self, view, text, content, contexts, metadata, so
   if request_id == nil then
     view.pending_admission = nil
     local message = prompt_error or "prompt failed"
-    notify_prompt_error(message)
+    self.notify_error(message)
     return nil, message
   end
   pending.turn_id = request_id
@@ -946,8 +943,7 @@ end
 local function queue_prompt(self, view, text, target_turn_id)
   local content, resolve_error, contexts = build_content(view, text)
   if content == nil then
-    notify_prompt_error(resolve_error or "prompt could not be resolved")
-    return nil, resolve_error
+    return nil, resolve_error or "prompt could not be resolved"
   end
   local draft, revision = view.draft:snapshot(), view.input_revision
   local metadata = text:sub(1, 1) ~= "/" and view.draft:submission_metadata() or nil
@@ -960,7 +956,7 @@ local function queue_prompt(self, view, text, target_turn_id)
       return
     end
     if id == nil then
-      notify_prompt_error(queue_error or "queue admission failed")
+      self.notify_error(queue_error or "queue admission failed")
       return
     end
     local edited = view.input_revision ~= revision
@@ -980,8 +976,7 @@ local function queue_prompt(self, view, text, target_turn_id)
     if view.session:queue_inspect().recovery_review then
       err = "Review the interrupted instruction in :LouiselmQueue before sending."
     end
-    notify_prompt_error(err or "queue admission failed")
-    return nil, err
+    return nil, err or "queue admission failed"
   end
   return true
 end
@@ -1097,7 +1092,7 @@ open_session_options = function(self, view, initial)
         return
       end
       if callback_error ~= nil then
-        view.renderer:append({ "Error: " .. callback_error })
+        view.renderer:failure("Error: " .. callback_error)
       else
         view.renderer:header(view.session:inspect())
       end
@@ -1139,7 +1134,7 @@ open_session_options = function(self, view, initial)
     if option == routing then
       local _, err = self:set_auto(state.auto_mode ~= "auto", changed)
       if err ~= nil then
-        view.renderer:append({ "Error: " .. err })
+        view.renderer:failure("Error: " .. err)
       end
       return
     end
@@ -1179,7 +1174,7 @@ open_session_options = function(self, view, initial)
           changed(callback_error)
         end)
         if set_error ~= nil then
-          view.renderer:append({ "Error: " .. set_error })
+          view.renderer:failure("Error: " .. set_error)
         end
       end)
     end)
@@ -1235,7 +1230,7 @@ local function present_workflow_feedback(self, view, phase, state, callback)
     if rating ~= nil then
       local recorded, error_message = self.workflow:feedback(phase, state, rating, context)
       if not recorded then
-        view.renderer:append({ "Error: " .. (error_message or "could not record workflow feedback") })
+        view.renderer:failure("Error: " .. (error_message or "could not record workflow feedback"))
       end
     end
     callback()
@@ -1283,7 +1278,7 @@ local function apply_recommendation(self, view, candidate)
               return
             end
             if error_message ~= nil then
-              view.renderer:append({ "Error: " .. error_message })
+              view.renderer:failure("Error: " .. error_message)
             else
               view.renderer:append({ "[workflow] approved Model: " .. candidate.model })
               view.renderer:header(view.session:inspect())
@@ -1336,18 +1331,18 @@ local function present_recommendations(self, view, phase, pending)
       if action == "Reject" then
         local rejected, rejection_error = self.workflow:reject(candidate)
         if not rejected then
-          view.renderer:append({ "Error: " .. (rejection_error or "recommendation could not be rejected") })
+          view.renderer:failure("Error: " .. (rejection_error or "recommendation could not be rejected"))
         end
         return
       end
       local approved, approval_error = self.workflow:approve(candidate)
       if approved == nil then
-        view.renderer:append({ "Error: " .. (approval_error or "recommendation could not be approved") })
+        view.renderer:failure("Error: " .. (approval_error or "recommendation could not be approved"))
         return
       end
       local applied, apply_error = apply_recommendation(self, view, approved)
       if not applied then
-        view.renderer:append({ "Error: " .. (apply_error or "recommendation could not be applied") })
+        view.renderer:failure("Error: " .. (apply_error or "recommendation could not be applied"))
       end
     end)
   end)
@@ -1366,7 +1361,8 @@ end
 ---@param view louiselm.ui.ChatView
 ---@param event louiselm.session.Event
 ---@param completed_state? louiselm.session.State Immutable completion snapshot captured before queued UI work.
-local function handle_event(self, view, event, completed_state)
+---@param cancelled? boolean The rejected admission was cancelled by the operator.
+local function handle_event(self, view, event, completed_state, cancelled)
   if self.disposed or self.views[event.session_id] ~= view or not nvim.api.nvim_buf_is_valid(view.renderer.buffer) then
     return
   end
@@ -1499,7 +1495,12 @@ local function handle_event(self, view, event, completed_state)
   elseif event.type == "admission_settled" then
     settle_prompt(self, view, event)
   elseif event.type == "prompt_rejected" then
-    view.renderer:append({ "Prompt not sent: " .. event.data.message })
+    local message = "Prompt not sent: " .. event.data.message
+    if cancelled then
+      view.renderer:append({ message })
+    else
+      view.renderer:failure(message, true)
+    end
     if view.session:inspect().routing_recovery ~= nil then
       view.renderer:append({
         "Continuation remains a draft; restore the baseline or choose a manual pin, then submit it explicitly.",
@@ -1507,7 +1508,7 @@ local function handle_event(self, view, event, completed_state)
     end
   elseif event.type == "recording_changed" then
     if event.data.error ~= nil then
-      view.renderer:append({ "Recording error: " .. event.data.error.message })
+      view.renderer:failure("Recording error: " .. event.data.error.message)
     end
   elseif event.type == "error" then
     view.replay_user_open = false
@@ -1568,7 +1569,7 @@ local function handle_event(self, view, event, completed_state)
         or "completed"
       local observed, observe_error = self.workflow:observe(view.workflow_phase, state, outcome)
       if not observed then
-        view.renderer:append({ "Error: " .. (observe_error or "could not record workflow evidence") })
+        view.renderer:failure("Error: " .. (observe_error or "could not record workflow evidence"))
       end
       present_workflow_feedback(self, view, view.workflow_phase, state, function()
         if self.disposed or self.views[state.id] ~= view then
@@ -1578,7 +1579,7 @@ local function handle_event(self, view, event, completed_state)
         if pending ~= nil then
           present_recommendations(self, view, view.workflow_phase, pending)
         elseif recommend_error ~= nil and recommend_error ~= "phase already has an approved choice" then
-          view.renderer:append({ "Error: " .. recommend_error })
+          view.renderer:failure("Error: " .. recommend_error)
         end
       end)
     end
@@ -1593,7 +1594,12 @@ local function handle_event(self, view, event, completed_state)
       and queue.reason ~= view.last_queue_error
     then
       view.last_queue_error = queue.reason
-      view.renderer:append({ "Queue: " .. queue.reason })
+      -- A turn with an ID already reports its own error, rejection or cancellation.
+      if queue.active_status == "not_sent" and queue.active_turn_id == nil then
+        view.renderer:failure("Queue: " .. queue.reason, true)
+      else
+        view.renderer:append({ "Queue: " .. queue.reason })
+      end
     end
     if #queue.entries > 0 or queue.paused or queue.uncertain then
       view.renderer:queue_indicator(#queue.entries, queue.paused or queue.uncertain)
@@ -1661,12 +1667,15 @@ local function observe_view_event(self, view, event)
     view.pending_admission.settlement = event
   end
   local state = event.type == "turn_done" and nvim.deepcopy(view.session:inspect()) or nil
+  -- Session:cancel can reject before settlement. Snapshot before a later turn replaces admission.
+  local admission = event.type == "prompt_rejected" and view.session.admission
+  local cancelled = admission and admission.id == event.data.turn_id and admission.cancelled or false
   -- ACP stdout callbacks run in a fast event; buffer APIs must run later.
   nvim.schedule(function()
     if view.replay_events ~= nil and not self.disposed and self.views[event.session_id] == view then
-      view.replay_events[#view.replay_events + 1] = { event = event, state = state }
+      view.replay_events[#view.replay_events + 1] = { event = event, state = state, cancelled = cancelled }
     else
-      handle_event(self, view, event, state)
+      handle_event(self, view, event, state, cancelled)
     end
   end)
   -- Queue authority synchronously, including requests cancelled before their first presentation.
@@ -1827,6 +1836,7 @@ function M.new(api, options)
   setup_highlights()
   local chat = setmetatable({
     api = api,
+    notify_error = BugReport.error_notifier(),
     agents = agents,
     skills = skills,
     skill_paths = skill_paths,
@@ -1913,7 +1923,7 @@ function M.new(api, options)
       report_error = function(session, message)
         local _, view = decision_host(session, false)
         if view ~= nil then
-          view.renderer:append({ "Error: " .. message })
+          view.renderer:failure("Error: " .. message)
         end
       end,
     })
@@ -2144,7 +2154,7 @@ local function attach_session(self, session, background)
     refresh_limits(self, state.agent)
   end
   if restore_error ~= nil then
-    view.renderer:append({ "Error: " .. restore_error })
+    view.renderer:failure("Error: " .. restore_error)
   end
   if replay_active then
     session:usage_history(function(records, err)
@@ -2152,12 +2162,12 @@ local function attach_session(self, session, background)
         local events = view.replay_events or {}
         view.replay_events = nil
         for _, queued in ipairs(events) do
-          handle_event(self, view, queued.event, queued.state)
+          handle_event(self, view, queued.event, queued.state, queued.cancelled)
         end
         return
       end
       if err ~= nil then
-        view.renderer:append({ "Recording error: " .. err.message })
+        view.renderer:failure("Recording error: " .. err.message)
       else
         local seen = {}
         for _, record in ipairs(records or {}) do
@@ -2170,7 +2180,7 @@ local function attach_session(self, session, background)
       local events = view.replay_events or {}
       view.replay_events = nil
       for _, queued in ipairs(events) do
-        handle_event(self, view, queued.event, queued.state)
+        handle_event(self, view, queued.event, queued.state, queued.cancelled)
       end
     end)
   end
@@ -3275,10 +3285,15 @@ function Chat:submit(text)
     set_prompt_line(view, text)
   end
   if status ~= "ready" and not ACTIVE_TURN_STATUS[status] then
-    notify_prompt_error("session is not ready")
+    self.notify_error("session is not ready")
     return nil, "session is not ready"
   end
-  return queue_prompt(self, view, text)
+  -- Stop and Send reports its own immediate refusal through the command.
+  local started, err = queue_prompt(self, view, text)
+  if err then
+    self.notify_error(err)
+  end
+  return started, err
 end
 
 ---Queue a context item for the current chat prompt.
@@ -3711,7 +3726,7 @@ resume_current_session = function(self, resume_mode)
           return
         end
         local message = ready_error or "could not resume Session"
-        view.renderer:append({ "Resume failed: " .. message .. ". Use :LouiselmResume to retry." })
+        view.renderer:failure("Resume failed: " .. message .. ". Use :LouiselmResume to retry.")
         nvim.notify("louiselm: " .. message, nvim.log.levels.ERROR)
         return
       end
@@ -3877,8 +3892,12 @@ local function discover_for_resume(self, all_workspaces, target)
         return
       end
       if not target and #errors > 0 then
-        local level = #sessions == 0 and nvim.log.levels.ERROR or nvim.log.levels.WARN
-        nvim.notify("louiselm: session discovery: " .. discovery_error_summary(errors), level)
+        local message = "session discovery: " .. discovery_error_summary(errors)
+        if #sessions == 0 then
+          self.notify_error(message)
+        else
+          nvim.notify("louiselm: " .. message, nvim.log.levels.WARN)
+        end
       end
       if not target and #sessions == 0 then
         self.resume_discovery = nil

@@ -272,10 +272,13 @@ T["Enter and y share the guard, correction needs a new review, cancelled keys ex
     return {}
   end)
   local bare = "sk-" .. ("example9"):rep(3)
+  local messages = api.nvim_exec2("messages", { output = true }).output
   for _, invalid in ipairs({ "password=invented-berry42", bare, "a\0b", string.rep("a", 65537) }) do
     api.nvim_buf_set_lines(0, 0, -1, false, { "steps", invalid })
     key("<CR><CR>y")
     assert(nvim.wo.winbar:find("Line 2") or nvim.wo.winbar:find("64 KiB"))
+    assert(not nvim.wo.winbar:find("LouiselmBugReport"))
+    eq(api.nvim_exec2("messages", { output = true }).output, messages)
     private_diagnostics("invented-berry42")
     private_diagnostics(bare)
     key("<Esc>")
