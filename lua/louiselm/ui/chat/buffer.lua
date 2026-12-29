@@ -842,7 +842,7 @@ end
 ---@param count integer
 local function navigate_transcript(view, kind, direction, count)
   local targets = navigation_targets(view, kind)
-  local cursor_line = nvim.api.nvim_win_get_cursor(view.window)[1] - 1
+  local cursor_line = nvim.api.nvim_win_get_cursor(0)[1] - 1
   local remaining = count
   local selected
   if direction > 0 then
@@ -871,7 +871,7 @@ local function navigate_transcript(view, kind, direction, count)
     return
   end
   local line = nvim.api.nvim_buf_get_lines(view.buffer, selected, selected + 1, false)[1] or ""
-  nvim.api.nvim_win_set_cursor(view.window, { selected + 1, #(line:match("^%s*")) })
+  nvim.api.nvim_win_set_cursor(0, { selected + 1, #(line:match("^%s*")) })
 end
 
 ---Append diagnostic or transcript rows, preserving the editable prompt.
@@ -1530,7 +1530,7 @@ function M.new(state, options)
       nvim.cmd.startinsert()
     end
     -- Insert mode permits the position just past an empty prompt's prefix.
-    nvim.api.nvim_win_set_cursor(view.window, { prompt_line + 1, 2 + #options.prompt_prefix() })
+    nvim.api.nvim_win_set_cursor(0, { prompt_line + 1, 2 + #options.prompt_prefix() })
   end, { buffer = buffer, silent = true, desc = "Jump to the louiselm prompt" })
   nvim.api.nvim_create_autocmd("BufWinEnter", {
     buffer = buffer,

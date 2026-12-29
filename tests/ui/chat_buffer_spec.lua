@@ -301,6 +301,53 @@ local function reply_keys(keys, line, col)
   MiniTest.expect.equality(nvim.api.nvim_get_mode().mode, "n")
 end
 
+T["transcript jumps use only the cursor of the invoking split"] = function()
+  local view = new_buffer()
+  view:accept_prompt("First", {}, "", false)
+  view:accept_prompt("Second", {}, "", false)
+  view:render({ type = "chunk", session_id = "buffer-test", data = { text = "Checking" } })
+  view:render({
+    type = "tool_call_finished",
+    session_id = "buffer-test",
+    data = { toolCallId = "read", title = "Read", status = "completed" },
+  })
+  view:render({ type = "chunk", session_id = "buffer-test", data = { text = "  Answer" } })
+  view:finish_turn()
+  view:usage("[usage] tokens")
+  view:append({ "  Warning: sample" })
+  view:replace_prompt("draft")
+  local original = nvim.api.nvim_get_current_win()
+  local draft = { nvim.api.nvim_buf_line_count(view.buffer), 3 }
+  nvim.api.nvim_win_set_cursor(original, draft)
+  nvim.cmd.vsplit()
+  local split = nvim.api.nvim_get_current_win()
+  MiniTest.finally(function()
+    if nvim.api.nvim_win_is_valid(split) then
+      nvim.api.nvim_win_close(split, true)
+    end
+  end)
+
+  local function jump(keys, line, col)
+    reply_keys(keys, line, col)
+    MiniTest.expect.equality(nvim.api.nvim_get_current_win(), split)
+    MiniTest.expect.equality(nvim.api.nvim_win_get_cursor(original), draft)
+  end
+  jump("[u", "> Second")
+  jump("]r", "  Answer", 2)
+  jump("]e", "[usage] tokens")
+  jump("]E", "  Warning: sample", 2)
+  jump("]u", "  Warning: sample", 2)
+  jump(nvim.keycode("<CR>"), "> draft", 2)
+  jump("[E", "  Warning: sample", 2)
+  jump("[e", "[usage] tokens")
+  jump("[r", "  Answer", 2)
+  jump("[x", "Read  Completed")
+  jump("2[u", "> First")
+  jump("]u", "> Second")
+  jump("]x", "Read  Completed")
+  MiniTest.expect.equality(view:prompt_text(), "draft")
+end
+
 T["marked answers start at their first visible text even without intervening activity"] = function()
   local view = new_buffer()
   view:accept_prompt("Question", {}, "", false)
