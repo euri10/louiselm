@@ -175,6 +175,7 @@ impl Refresh<'_> {
                         &e.session,
                         &e.project,
                         &e.parent,
+                        e.line,
                         e.time,
                         e.kind(),
                         &e.body,
@@ -184,6 +185,7 @@ impl Refresh<'_> {
                 .collect::<Vec<_>>(),
         )?);
         if self.force.is_none()
+            && old.newest == data.newest
             && old.position.as_ref().is_some_and(|p| p.digest == digest)
             && old.state == "indexed"
         {

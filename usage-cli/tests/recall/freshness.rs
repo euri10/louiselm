@@ -23,6 +23,57 @@ fn events(f: &Fixture) -> Value {
     f.recall(&["show", "session", "acp:demo"], 0)["rows"].clone()
 }
 
+fn opencode(f: &Fixture) -> Connection {
+    let dir = f.0.join(".local/share/opencode");
+    fs::create_dir_all(&dir).unwrap();
+    let db = Connection::open(dir.join("opencode.db")).unwrap();
+    db.execute_batch(
+        r#"
+        CREATE TABLE session(id TEXT,directory TEXT,parent_id TEXT);
+        CREATE TABLE message(id TEXT,session_id TEXT,data TEXT);
+        CREATE TABLE part(id TEXT,message_id TEXT,session_id TEXT,data TEXT,time_created INTEGER);
+        INSERT INTO session VALUES('s','/demo',NULL);
+        INSERT INTO message VALUES('m','s','{"role":"assistant"}');
+        INSERT INTO part VALUES('p1','m','s','{"type":"step-start"}',1),
+            ('p2','m','s','{"type":"text","text":"gardenpeas"}',2),
+            ('p3','m','s','{"type":"text","text":"cherries"}',3);
+    "#,
+    )
+    .unwrap();
+    db
+}
+
+#[test]
+fn opencode_refresh_tracks_silent_parts_in_citations_and_newest() {
+    let f = Fixture::new();
+    let db = opencode(&f);
+    let index = ["index", "--all"];
+    f.recall(&index, 0);
+    let sources = f.recall(&["sources"], 0);
+    let id = sources["rows"][0]["id"].as_str().unwrap();
+    for (change, count, line) in [
+        ("DELETE FROM part WHERE id='p1'", 2, 1),
+        (
+            r#"INSERT INTO part VALUES('p1','m','s','{"type":"step-start"}',1)"#,
+            3,
+            2,
+        ),
+        ("UPDATE part SET time_created=4 WHERE id='p1'", 3, 1),
+        ("DELETE FROM part WHERE id='p1'", 2, 1),
+    ] {
+        db.execute(change, []).unwrap();
+        let refresh = f.recall(&index, 0);
+        let search = ["search", "gardenpeas"];
+        let hit = f.recall(&search, 0);
+        let rebuilt = f.recall(&["index", "--rebuild"], 0);
+        assert_eq!(hit["rows"], f.recall(&search, 0)["rows"], "{change}");
+        assert_eq!(hit["rows"][0]["citation"]["line"], line);
+        assert_eq!(refresh["newest"], rebuilt["newest"]);
+        assert_eq!(refresh["newest"][id], count);
+        assert_eq!(f.recall(&index, 0)["generation"], rebuilt["generation"]);
+    }
+}
+
 #[test]
 fn one_body_serves_both_search_indexes() {
     let f = Fixture::new();

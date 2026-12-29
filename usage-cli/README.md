@@ -366,7 +366,8 @@ Recall could read it. The mask breaks the message and stays out of search.
 `newest` gives the last complete record number per source ID.
 Large inventories use an array in source order, or refer to the same generation
 of paged `sources` when even the array exceeds the response budget.
-OpenCode citations count parts ordered by creation time and ID. Search and
+OpenCode citations count parts ordered by creation time and ID. Refreshing
+updates positions and `newest` even when only a step marker changed. Search and
 show never refresh histories. Pass `next_cursor` as `--cursor` with otherwise
 identical arguments. Restart from the first page if you switch engines,
 switch or replace either database, or either index generation changes.
