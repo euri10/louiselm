@@ -1,6 +1,6 @@
 const { test, expect } = require('@playwright/test');
 
-for (const guide of ['map', 'chat-journey', 'phone-journey']) {
+for (const guide of ['map', 'chat-journey', 'phone-journey', 'records-journey', 'usage-recall-journey']) {
   for (const [width, height] of [[320, 600], [820, 1180], [1280, 600]]) {
     test(`${guide} keeps Back and Next in place at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height });
@@ -50,7 +50,7 @@ for (const guide of ['map', 'chat-journey', 'phone-journey']) {
   }
 }
 
-for (const guide of ['map', 'chat-journey']) {
+for (const guide of ['map', 'chat-journey', 'records-journey', 'usage-recall-journey']) {
   test(`${guide} works on a narrow screen from the keyboard`, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 640 });
     const requests = [];

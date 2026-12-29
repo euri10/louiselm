@@ -27,7 +27,7 @@ make_safe_artifact() {
 	# no description.
 	: >"$root/demo/index.html"
 	: >"$root/demo/runtime/nvim.data"
-	for guide in phone-journey map chat-journey; do
+	for guide in phone-journey map chat-journey records-journey usage-recall-journey; do
 		mkdir -p "$root/docs/$guide"
 		printf '%s\n' "$guide" >"$source/docs/$guide.html"
 		cp "$source/docs/$guide.html" "$root/docs/$guide/index.html"
@@ -75,7 +75,7 @@ for file in index.html film.mp4 poster.webp; do
 	cp "$work_dir/film-file" "$safe/docs/film/$file"
 done
 
-for guide in phone-journey map chat-journey; do
+for guide in phone-journey map chat-journey records-journey usage-recall-journey; do
 	page="$safe/docs/$guide/index.html"
 	for problem in changed missing; do
 		if [ "$problem" = changed ]; then

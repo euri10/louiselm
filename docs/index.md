@@ -16,6 +16,10 @@ title: Documentation
   a typed question reaches the Agent and how Neovim colors the reply.
 - [Follow one phone message to the Agent and back](https://louiselm.com/docs/phone-journey/)
   in 18 steps you can click.
+- [See what survives a restart](https://louiselm.com/docs/records-journey/). Follow
+  two messages through the queue and the turn records after a power cut.
+- [Compare Usage and Recall](https://louiselm.com/docs/usage-recall-journey/).
+  Count tool calls, find an old reply and see what each index keeps.
 - [Watch the 27-second film](https://louiselm.com/docs/film/) to see two Sessions, Neovim and a phone
   work on one task.
 

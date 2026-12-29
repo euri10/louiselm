@@ -50,7 +50,7 @@ for route in index.html docs/index.html blog/index.html demo/index.html docs/fil
 	fi
 done
 
-for guide in phone-journey map chat-journey; do
+for guide in phone-journey map chat-journey records-journey usage-recall-journey; do
 	route="docs/$guide/index.html"
 	if [ ! -f "$artifact/$route" ]; then
 		reject "missing /docs/$guide/ route ($route)"
