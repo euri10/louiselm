@@ -5,9 +5,22 @@ use crate::model::{Call, Evidence, Parsed, Request, Session, output, text, times
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+// A fork copies its ancestors' headers directly after its own. Only follow
+// consecutive links so an unrelated header can still start a new Session.
+pub(crate) fn copied_header(event: &Value, forked_from: &mut Option<String>) -> bool {
+    let ancestor = forked_from.take();
+    if event["type"] != "session_meta" {
+        return false;
+    }
+    let payload = &event["payload"];
+    *forked_from = text(&payload["forked_from_id"]);
+    ancestor.is_some_and(|id| payload["id"] == id)
+}
+
 #[derive(Default)]
 pub(super) struct State {
     native_id: Option<String>,
+    forked_from: Option<String>,
     project: Option<String>,
     turn: Option<String>,
     model: Option<String>,
@@ -17,6 +30,9 @@ pub(super) struct State {
 
 impl State {
     pub fn consume(&mut self, event: &Value, source: &str, line: u64, parsed: &mut Parsed) {
+        if copied_header(event, &mut self.forked_from) {
+            return;
+        }
         let p = &event["payload"];
         match event["type"].as_str() {
             Some("session_meta") => self.session(p, parsed),

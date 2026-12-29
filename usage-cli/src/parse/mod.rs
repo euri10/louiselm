@@ -3,7 +3,7 @@
 mod acp;
 mod adapter;
 mod claude;
-mod codex;
+pub(crate) mod codex;
 mod copilot;
 mod gemini;
 mod louiselm;

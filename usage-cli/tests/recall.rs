@@ -646,6 +646,48 @@ fn offline_model_contract() {
 }
 
 #[test]
+fn codex_fork_calls_and_tokens_match_the_recall_citation() {
+    let f = Fixture::new();
+    let source = f.log("codex", "fork.jsonl", &[
+        json!({"type":"session_meta","payload":{"id":"child","forked_from_id":"parent","cwd":"/child"}}),
+        json!({"type":"session_meta","payload":{"id":"parent","forked_from_id":"root","cwd":"/parent"}}),
+        json!({"type":"session_meta","payload":{"id":"root","cwd":"/root"}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"childonly"}]}}),
+        json!({"type":"response_item","payload":{"type":"function_call","call_id":"c","name":"exec_command","arguments":r#"{"cmd":"git status"}"#}}),
+        json!({"type":"token_usage_record","payload":{"session_id":"child","thread_id":"child","response_id":"r","usage":{"total_tokens":9}}}),
+        json!({"type":"session_meta","payload":{"id":"other","cwd":"/other"}}),
+        json!({"type":"response_item","payload":{"type":"function_call","call_id":"c","name":"other"}}),
+    ]);
+    let index = ["index", "--source", &source];
+    f.recall(&index, 0);
+    f.ok(&index);
+    let hit = &f.recall(&["search", "childonly"], 0)["rows"][0];
+    assert_eq!(hit["event_id"], "codex:child:1");
+    let calls = f.ok(&[
+        "calls",
+        "--sort",
+        "session_id:asc",
+        "--fields",
+        "session_id,project",
+    ]);
+    let tokens = f.ok(&[
+        "stats",
+        "requests",
+        "--group-by",
+        "session_id",
+        "--fields",
+        "session_id,reported_total_tokens",
+    ]);
+    assert_eq!(
+        (&calls["rows"], &tokens["rows"]),
+        (
+            &json!([{"session_id":hit["session_id"],"project":"/child"},{"session_id":"codex:other","project":"/other"}]),
+            &json!([{"session_id":hit["session_id"],"reported_total_tokens":9}])
+        )
+    );
+}
+
+#[test]
 fn codex_fork_headers_keep_the_rollout_owner_across_refreshes() {
     // Observed rollout order: child metadata, copied ancestor metadata, history.
     // Synthetic nested fork, append split and matching proxy.

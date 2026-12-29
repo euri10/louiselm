@@ -103,17 +103,12 @@ impl History {
         }
     }
     fn codex(&mut self, v: &Value) {
+        if crate::parse::codex::copied_header(v, &mut self.forked_from) {
+            return;
+        }
         let p = &v["payload"];
-        let ancestor = self.forked_from.take();
         match v["type"].as_str() {
-            Some("session_meta") => {
-                // Forks copy ancestor headers immediately after the rollout's
-                // own header. Follow the links without changing the owner.
-                if !ancestor.is_some_and(|id| p["id"] == id) {
-                    self.bind("codex", &p["id"], &p["cwd"]);
-                }
-                self.forked_from = text(&p["forked_from_id"]);
-            }
+            Some("session_meta") => self.bind("codex", &p["id"], &p["cwd"]),
             Some("turn_context") => self.bind("codex", &Value::Null, &p["cwd"]),
             Some("response_item") => match p["type"].as_str() {
                 Some("message") => self.message(&p["role"], &p["content"]),

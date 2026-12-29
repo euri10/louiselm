@@ -121,6 +121,9 @@ sources are reported; other usable sources can commit. Mutable SQLite sources
 are always read through a consistent read-only transaction. An atomic index
 transaction publishes canonical calls after joining all available observations.
 Unchanged facts are idempotent; missing sources retain disclosed stale snapshots.
+Usage and Recall follow copied Codex fork headers the same way. Calls and
+tokens belong to the fork. Old Usage rows can still name the parent until
+the rollout changes or you build a fresh Usage index with a new `--db` path.
 Normalizer source changes invalidate cached JSONL classifications on the next
 `index --all`, even when history contents are unchanged. Subsequent refreshes
 skip them again. Compare identical call IDs and command digests to measure a
