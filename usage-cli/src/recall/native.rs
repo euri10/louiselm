@@ -1,14 +1,14 @@
 //! Native transcript content. Never infer Provider or Agent from a model.
 use super::index::{Item, Snapshot};
 use crate::{
-    error::Result,
+    error::{Failure, Result},
     model::{digest, text, timestamp},
     sources::Source,
 };
 use louiselm_transcript::{Kind, MAX_RECORD, records};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{BufRead, Read},
@@ -184,6 +184,41 @@ struct Gemini {
 }
 
 impl Gemini {
+    fn document(&mut self, h: &mut History, bytes: &[u8]) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Document<'a> {
+            #[serde(borrow, rename = "$set")]
+            set: Option<Box<Document<'a>>>,
+            #[serde(default, rename = "sessionId")]
+            session: Value,
+            #[serde(default)]
+            directories: Value,
+            #[serde(borrow)]
+            messages: Option<Vec<&'a RawValue>>,
+        }
+
+        let doc: Document = serde_json::from_slice(bytes)?;
+        let doc = doc.set.as_deref().unwrap_or(&doc);
+        let Some(messages) = &doc.messages else {
+            self.consume(h, 1, &serde_json::from_slice(bytes)?);
+            return Ok(());
+        };
+        h.bind("gemini", &doc.session, &doc.directories[0]);
+        h.data.newest = 1;
+        // Borrowed JSON points into the original file, even for repeated or
+        // escaped text. Count each newline once on the way to each message.
+        let mut offset = 0;
+        for raw in messages {
+            let range = bytes
+                .subslice_range(raw.get().as_bytes())
+                .ok_or_else(|| Failure::storage("Cannot locate Gemini message"))?;
+            h.data.newest += bytes[offset..range.start].split(|&b| b == b'\n').count() as u64 - 1;
+            offset = range.start;
+            self.message(h, &serde_json::from_str(raw.get())?);
+        }
+        Ok(())
+    }
+
     fn consume(&mut self, h: &mut History, line: u64, row: &Value) {
         let v = row.get("$set").unwrap_or(row);
         h.data.newest = line;
@@ -199,20 +234,24 @@ impl Gemini {
             return;
         };
         for msg in messages {
-            let next = self.messages.len();
-            let position = text(&msg["id"]).map_or(next, |id| {
-                *self
-                    .positions
-                    .entry((h.session.clone(), id))
-                    .or_insert(next)
-            });
-            h.gemini_message(msg);
-            let events = std::mem::take(&mut h.data.events);
-            if position == next {
-                self.messages.push(events);
-            } else {
-                self.messages[position] = events;
-            }
+            self.message(h, msg);
+        }
+    }
+
+    fn message(&mut self, h: &mut History, msg: &Value) {
+        let next = self.messages.len();
+        let position = text(&msg["id"]).map_or(next, |id| {
+            *self
+                .positions
+                .entry((h.session.clone(), id))
+                .or_insert(next)
+        });
+        h.gemini_message(msg);
+        let events = std::mem::take(&mut h.data.events);
+        if position == next {
+            self.messages.push(events);
+        } else {
+            self.messages[position] = events;
         }
     }
 }
@@ -242,7 +281,7 @@ pub(super) fn read(
             if bytes.len() as u64 > MAX_RECORD {
                 h.data.gap("oversize_record");
             } else {
-                gemini.consume(h, 1, &serde_json::from_slice(&bytes)?);
+                gemini.document(h, &bytes)?;
             }
         } else {
             records(input, |line, row| match row {

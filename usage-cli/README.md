@@ -331,6 +331,9 @@ An append to a Gemini journal can replace an earlier message. Recall rereads
 that journal (`journal_changed`) and keeps the latest text, calls and results
 in the message's original position. Citations point to the update. Older
 indexes may still miss results from unchanged journals until a rebuild.
+In a Gemini JSON conversation, citations point to the first line of the
+message object. Older entries can still cite line 1 until the file changes
+or you rebuild its index.
 
 Use the same disposable fixture to preview maintenance.
 

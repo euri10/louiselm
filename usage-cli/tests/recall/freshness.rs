@@ -124,6 +124,39 @@ fn gemini_completion_replaces_the_running_message_in_place() {
 }
 
 #[test]
+fn gemini_document_cites_each_message_in_the_original_file() {
+    let f = Fixture::new();
+    let document = r#"{
+  "sessionId": "gem",
+  "metadata": {"messages":[{"content":"peartree"}]},
+  "messages": [
+    {"id":"m1","type":"user","content":"orchard"},
+    {
+      "id":"m2","type":"gemini",
+      "content":"peartree"
+    }
+  ]
+}"#;
+    let path = f.0.join("session-test.json");
+    let source = format!("gemini={}", path.display());
+    let index = ["index", "--source", &source];
+    fs::write(&path, document).unwrap();
+    f.recall(&index, 0);
+    let show = ["show", "gemini:gem:2"];
+    let hits = f.recall(&["search", "peartree"], 0);
+    assert_eq!(hits["rows"][0]["event_id"], "gemini:gem:2");
+    assert_eq!(hits["rows"][0]["citation"]["line"], 6);
+    assert_eq!(f.recall(&show, 0)["rows"][0]["citation"]["line"], 6);
+    assert_eq!(
+        f.recall(&["show", "gemini:gem:1"], 0)["rows"][0]["citation"]["line"],
+        5
+    );
+    fs::write(path, document.replace('\n', "")).unwrap();
+    f.recall(&index, 0);
+    assert_eq!(f.recall(&show, 0)["rows"][0]["citation"]["line"], 1);
+}
+
+#[test]
 fn one_body_serves_both_search_indexes() {
     let f = Fixture::new();
     let src = f.proxy();
