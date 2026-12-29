@@ -100,4 +100,133 @@ T["repeat, resize, cancel and window close wipe only the owned draft"] = functio
   eq(#api.nvim_get_autocmds({ event = "VimResized" }), handlers)
 end
 
+local function controlled(copy)
+  local dispose = require("louiselm.ui.bug_report").open(nil, copy)
+  MiniTest.finally(dispose)
+  return dispose
+end
+
+local function mapping(lhs)
+  for _, map in ipairs(api.nvim_buf_get_keymap(0, "n")) do
+    if map.lhs == lhs then
+      return assert(map.callback)
+    end
+  end
+  error("missing " .. lhs)
+end
+
+local function private_diagnostics(value)
+  local history = api.nvim_exec2("messages", { output = true }).output
+  for _, text in ipairs({ history, nvim.wo.winbar, nvim.v.errmsg, nvim.v.warningmsg, nvim.v.statusmsg }) do
+    assert(not text:find(value, 1, true), "diagnostic exposed an answer")
+  end
+  for _, kind in ipairs({ ":", "/", "=", "@", ">" }) do
+    for i = 1, nvim.fn.histnr(kind) do
+      assert(not nvim.fn.histget(kind, i):find(value, 1, true), "history exposed an answer")
+    end
+  end
+end
+
+T["y writes the exact review to the test clipboard in character mode"] = function()
+  draft()
+  local report = { "  **menu**", "", "\t字 é  " }
+  api.nvim_buf_set_lines(0, 0, -1, false, report)
+  key("<CR>")
+  assert(label("footer"):find("y Copy only"))
+  key("y")
+  eq(nvim.fn.getreg("+"), table.concat(report, "\n"))
+  eq(nvim.fn.getregtype("+"), "v")
+  assert(nvim.wo.winbar:find("copied"))
+  key("<Esc>")
+  api.nvim_buf_set_lines(0, -1, -1, false, { "" })
+  key("<CR>y")
+  eq(nvim.fn.getreg("+"), table.concat(report, "\n") .. "\n")
+end
+
+T["y refuses a pasted secret, keeps it editable and checks the correction"] = function()
+  local calls = {}
+  controlled(function(text)
+    calls[#calls + 1] = text
+    return 0
+  end)
+  local value = "invented-cobalt-72"
+  local report = { "Initial", "middle", "final", "token=" .. value }
+  api.nvim_buf_set_lines(0, 0, -1, false, report)
+  key("<CR>y")
+  eq(calls, {})
+  assert(nvim.wo.winbar:find("Line 4") and nvim.wo.winbar:find("private"))
+  private_diagnostics(value)
+  key("<Esc>")
+  eq(lines(), report)
+  eq(api.nvim_win_get_cursor(0)[1], 4)
+  report[4] = "corrected"
+  api.nvim_buf_set_lines(0, 3, 4, false, { report[4] })
+  eq(calls, {})
+  key("<CR>y")
+  eq(calls, { table.concat(report, "\n") })
+end
+
+T["failed clipboard requests leave the review available and never echo payloads"] = function()
+  local calls = 0
+  controlled(function(text)
+    calls = calls + 1
+    if calls == 1 then
+      return nil
+    elseif calls == 2 then
+      return 1
+    elseif calls == 3 then
+      error(text)
+    end
+    return 0
+  end)
+  api.nvim_buf_set_lines(0, 1, 2, false, { "invented-poppy-14" })
+  key("<CR>")
+  for _, reason in ipairs({ "unavailable", "failed", "failed" }) do
+    key("y")
+    assert(nvim.wo.winbar:find(reason) and not nvim.wo.winbar:find("paste"))
+    private_diagnostics("invented-poppy-14")
+    eq(nvim.bo.modifiable, false)
+  end
+  key("y")
+  assert(nvim.wo.winbar:find("copied"))
+  eq(calls, 4)
+end
+
+T["oversize, changed, old, cancelled, repeated and disposed reviews cannot copy"] = function()
+  local calls = 0
+  local dispose = controlled(function()
+    calls = calls + 1
+    return 0
+  end)
+  api.nvim_buf_set_lines(0, 0, -1, false, { string.rep("x", 65537) })
+  key("<CR>y")
+  assert(nvim.wo.winbar:find("64 KiB"))
+  local stale = mapping("y")
+  key("<Esc>")
+  api.nvim_buf_set_lines(0, 0, -1, false, { "changed" })
+  key("<CR>")
+  stale()
+  nvim.bo.modifiable = true
+  api.nvim_buf_set_lines(0, 0, -1, false, { "not reviewed" })
+  nvim.bo.modifiable = false
+  key("y")
+  assert(nvim.wo.winbar:find("changed"))
+  key("<Esc><CR>")
+  local retired = mapping("y")
+  dispose()
+  retired()
+  eq(calls, 0)
+  local prior = nvim.fn.getreg("+")
+  draft()
+  key("<CR>")
+  local previous = mapping("y")
+  nvim.cmd("LouiselmBugReport")
+  key("<CR>")
+  previous()
+  local cancelled = mapping("y")
+  key("q")
+  cancelled()
+  eq(nvim.fn.getreg("+"), prior)
+end
+
 return T

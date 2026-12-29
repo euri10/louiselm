@@ -723,7 +723,17 @@ local SECTIONS = {
     emit = function(lines, context)
       append_prose(
         lines,
-        "Run |:checkhealth| louiselm to validate configuration and local tool availability. For Session-specific reports, :LouiselmSessionId copies the Agent-scoped ACP Session identifier.",
+        "Run |:checkhealth| louiselm to validate configuration and local tool availability. Keep Session IDs, paths, chats, raw logs and private Forensics records out of public reports.",
+        context
+      )
+      append_prose(
+        lines,
+        "Use :LouiselmBugReport to write the steps, expected result and actual result. In review, y copies only the displayed Markdown. Esc returns to editing. After correcting a flagged line, review again.",
+        context
+      )
+      append_prose(
+        lines,
+        "LouiseLM checks up to 64 KiB locally before copying. It looks for private key headers, token, password, secret and API key assignments, bearer credentials and the evidence_sources field of raw Forensics records. It can miss private text. Check the report yourself. Manual copies, the public title and edits on GitHub bypass these checks.",
         context
       )
     end,

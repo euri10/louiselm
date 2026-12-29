@@ -5,6 +5,26 @@ local nvim = vim
 local api = nvim.api
 local M = {}
 
+local function clipboard(text)
+  if nvim.fn.has("clipboard") ~= 1 then
+    return nil
+  end
+  return nvim.fn.setreg("+", text, "v")
+end
+
+local warnings = {
+  private = "may contain private data",
+  invalid = "has a control character",
+  empty = "needs text",
+  size = "exceeds 64 KiB",
+}
+
+---@class louiselm.ui.BugReview
+---@field cursor integer[]
+---@field tick integer
+---@field note? string
+---@field copying? boolean
+
 local function layout()
   local width = math.max(1, math.min(80, nvim.o.columns - 4))
   local height = math.max(1, math.min(18, nvim.o.lines - 5))
@@ -21,8 +41,9 @@ end
 
 ---Open a local draft. Closing the window discards it without saving.
 ---@param action? string Only a recognized command is included.
+---@param copy? fun(text: string): integer? Clipboard write. Zero means success, nil means unavailable.
 ---@return fun() dispose Close the draft if it is still open.
-function M.open(action)
+function M.open(action, copy)
   local buf = api.nvim_create_buf(false, true)
   local options = nvim.bo[buf]
   options.bufhidden = "wipe"
@@ -43,12 +64,19 @@ function M.open(action)
   nvim.fn.matchadd("Title", "^## .*", 10, -1, { window = win })
   api.nvim_win_set_cursor(win, { 2, 0 })
 
-  local cursor ---@type integer[]? Saved for the return from review.
+  local review ---@type louiselm.ui.BugReview?
   local function draw(typing)
     local box = layout()
-    box.title = { { " Bug report ", "Title" }, { cursor and " 2/2  Review " or " 1/2  Edit ", "IncSearch" } }
-    if cursor then
-      box.footer = { { " Esc ", "Special" }, { "Edit  " }, { "q ", "Special" }, { "Cancel " } }
+    box.title = { { " Bug report ", "Title" }, { review and " 2/2  Review " or " 1/2  Edit ", "IncSearch" } }
+    if review then
+      box.footer = {
+        { " y ", "Special" },
+        { "Copy only  " },
+        { "Esc ", "Special" },
+        { "Edit  " },
+        { "q ", "Special" },
+        { "Cancel " },
+      }
     elseif typing then
       box.footer = { { " Enter ", "Special" }, { "New line  " }, { "Esc ", "Special" }, { "Finish typing " } }
     else
@@ -62,8 +90,52 @@ function M.open(action)
       }
     end
     api.nvim_win_set_config(win, box)
-    view.winbar = box.width >= 65 and " GitHub issues are public. Leave out secrets, paths and logs."
+    view.winbar = review and review.note
+      or box.width >= 65 and " GitHub issues are public. Leave out secrets, paths and logs."
       or " GitHub is public. No secrets or logs."
+  end
+
+  local function current(snapshot)
+    return review == snapshot and api.nvim_get_current_win() == win and api.nvim_get_current_buf() == buf
+  end
+
+  ---@param snapshot louiselm.ui.BugReview
+  local function share(snapshot)
+    if not current(snapshot) or snapshot.copying then
+      return
+    end
+    local function note(message)
+      snapshot.note = " " .. message
+      view.winbar = snapshot.note
+    end
+    if options.modifiable or api.nvim_buf_get_changedtick(buf) ~= snapshot.tick then
+      note("Draft changed. Esc to review again.")
+      return
+    end
+    -- Check the byte count before pulling a potentially huge paste into Lua.
+    local bytes = api.nvim_buf_get_offset(buf, api.nvim_buf_line_count(buf))
+    if bytes > Report.MAX_BYTES + 1 then
+      note("Over 64 KiB. Esc to shorten it.")
+      return
+    end
+    local text, problem = Report.check(api.nvim_buf_get_lines(buf, 0, -1, false))
+    if problem then
+      snapshot.cursor = { problem.line, 0 }
+      api.nvim_win_set_cursor(win, snapshot.cursor)
+      note(("Line %d %s. Esc to edit."):format(problem.line, warnings[problem.reason]))
+      return
+    end
+    snapshot.copying = true
+    local ok, result = pcall(copy or clipboard, text)
+    snapshot.copying = false
+    if not current(snapshot) then
+      return
+    end
+    if not ok or result ~= 0 then
+      note(ok and result == nil and "Clipboard unavailable. Esc to edit." or "Copy failed. Check your clipboard.")
+      return
+    end
+    note("Report copied. Check before sharing.")
   end
 
   local function close()
@@ -74,18 +146,23 @@ function M.open(action)
   local keys = { buffer = buf, silent = true, nowait = true }
   nvim.keymap.set("n", "q", close, keys)
   nvim.keymap.set("n", "<CR>", function()
-    if not cursor then
-      cursor = api.nvim_win_get_cursor(win)
+    if not review then
+      local snapshot = { cursor = api.nvim_win_get_cursor(win), tick = api.nvim_buf_get_changedtick(buf) }
+      review = snapshot
       options.modifiable = false
       api.nvim_win_set_cursor(win, { 1, 0 })
+      nvim.keymap.set("n", "y", function()
+        share(snapshot)
+      end, keys)
       draw()
     end
   end, keys)
   nvim.keymap.set("n", "<Esc>", function()
-    if cursor then
+    if review then
+      nvim.keymap.del("n", "y", { buffer = buf })
       options.modifiable = true
-      api.nvim_win_set_cursor(win, cursor)
-      cursor = nil
+      api.nvim_win_set_cursor(win, review.cursor)
+      review = nil
       draw()
     end
   end, keys)

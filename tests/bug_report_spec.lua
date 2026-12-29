@@ -19,4 +19,55 @@ T["draft allows only known actions and numeric versions"] = function()
   end
 end
 
+local check = require("louiselm.bug_report").check
+
+T["refuses a late private key, credential or raw record without returning its contents"] = function()
+  for _, line in ipairs({
+    "-----BEGIN PRIVATE KEY-----",
+    "-----BEGIN OPENSSH PRIVATE KEY-----",
+    "  export API_KEY='invented-value'",
+    '  "access_token" : "invented-value",',
+    "password = invented-value",
+    "token=<redacted> token=invented-value",
+    "Authorization: BeArEr invented.token-123",
+    "Authorization: Bearer abc",
+    "Bearer abc123",
+    'password="   invented passphrase"',
+    '{"subject":{"agent":"invented"},"evidence_sources":[]}',
+    '  "evidence_sources": [',
+  }) do
+    local text, problem = check({ "## Steps", "Example", "", "## Actual result", line, "After" })
+    MiniTest.expect.equality(text, nil)
+    MiniTest.expect.equality(problem, { line = 5, reason = "private" })
+  end
+end
+
+T["ordinary prose and placeholders retain all bytes and no implicit final newline"] = function()
+  local lines = {
+    "  I changed the API key. Is the Bearer token missing?  ",
+    "The Bearer authentication prompt never opens.",
+    "\tpassword=<password> token=[redacted] API_KEY=$API_KEY",
+    "A clé • key: Tab. token=*** Bearer <token>",
+    "  ",
+    "再試行",
+  }
+  MiniTest.expect.equality(check(lines), table.concat(lines, "\n"))
+  lines[#lines + 1] = ""
+  MiniTest.expect.equality(check(lines), table.concat(lines, "\n"))
+end
+
+T["empty, binary and oversized drafts fail closed even across a line boundary"] = function()
+  local function reject(lines, reason, row)
+    local text, problem = check(lines)
+    MiniTest.expect.equality(text, nil)
+    MiniTest.expect.equality(problem, { line = row, reason = reason })
+  end
+  reject({ "" }, "empty", 1)
+  reject({ "ok", "a\0b" }, "invalid", 2)
+  reject({ "ok", "a\rb" }, "invalid", 2)
+  local long = string.rep("a", 65535)
+  MiniTest.expect.equality(check({ long, "" }), long .. "\n")
+  reject({ long, "b" }, "size", 2)
+end
+
 return T
