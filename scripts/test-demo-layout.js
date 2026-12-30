@@ -123,6 +123,37 @@ test('typing with i works, and other text gets a visible answer in Neovim', asyn
   await expect(grid).toContainText(review);
 });
 
+for (const profile of ['core', 'enhanced']) for (const language of ['en', 'zh-CN']) {
+  test(`exercise 2 accepts a request entered by hand in ${profile}, ${language}`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto(`/demo/?exercise=2&profile=${profile}&language=${language}`);
+    const input = page.locator('#step-input');
+    const check = page.locator('#step-check');
+    await expect(page.locator('#type-action')).toBeVisible({ timeout: 45000 });
+    await expect(page.locator('#step-input-label')).toHaveText(language === 'en' ? 'Request' : '请求');
+    const request = await input.textContent();
+    const enter = async (text) => {
+      // The page reads single keys, so only a paste can enter Chinese text.
+      if (language === 'en') await page.keyboard.type(text);
+      else {
+        await page.evaluate(value => navigator.clipboard.writeText(value), text);
+        await page.keyboard.press('Control+Shift+V');
+      }
+    };
+    await page.locator('#grid').click();
+    await page.keyboard.press('i');
+    // Enter after the first paragraph sends only that part.
+    await enter(request.split('\n\n')[0]);
+    await page.keyboard.press('Enter');
+    await expect(check).toContainText(language === 'en' ? 'Enter sent only one part' : '只发送了一部分');
+    await expect(input).toHaveText(request);
+    // A copy from the page has single line breaks. Typed text has none.
+    await enter(request.replace(/\n+/g, language === 'en' ? ' ' : '\n'));
+    await page.keyboard.press('Enter');
+    await expect(input).toHaveText(':LouiselmReviewAssignments');
+  });
+}
+
 async function noStorage(page) {
   expect(await page.context().cookies()).toEqual([]);
   expect(await page.evaluate(async () => [

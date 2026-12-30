@@ -283,6 +283,34 @@ for _, failure in ipairs({ "reject Fix", "reject Tests", "cancel", "missing Fix"
   end
 end
 
+T["demo API"]["the full request starts the assignments however its lines are broken"] = function()
+  for _, text in ipairs({
+    (coordinate:gsub("%s+", " ")),
+    (coordinate:gsub("\n\n", "\n")),
+    (coordinate:gsub("%. ", ".\n")),
+  }) do
+    local runtime, _, send, read = team()
+    send(text)
+    MiniTest.expect.equality(runtime.session.stage, "pending")
+    assert(not read(runtime.session):find("no recorded reply", 1, true))
+    runtime.api:dispose()
+  end
+end
+
+T["demo API"]["one part of the request says that Enter sends and starts nothing"] = function()
+  local runtime, _, send, read = team()
+  for _, part in ipairs(nvim.split(coordinate, "\n\n", { plain = true })) do
+    send(part)
+    MiniTest.expect.equality({ runtime.session.notice, runtime.session.stage }, { "part", "coordinate" })
+  end
+  assert(read(runtime.session):find("only this part arrived", 1, true))
+  assert(not read(runtime.session):find("no recorded reply", 1, true))
+  send("Start each worker only once.")
+  MiniTest.expect.equality(runtime.session.notice, "mismatch")
+  send(coordinate)
+  MiniTest.expect.equality(runtime.session.stage, "pending")
+end
+
 T["demo API"]["only the exact recorded prompt can open the first review"] = function()
   local queued, schedule = scheduler()
   local runtime = start_demo(schedule)

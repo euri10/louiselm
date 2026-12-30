@@ -19,6 +19,7 @@ local COPY = {
     label = "[Local replay · OpenCode 2.7.0 · Muse Ember 1.1 Free · Recorded excerpt · No Agent connected]",
     no_recording = "[Demo · Not a recording] There is no recorded reply for this text.",
     send_exactly = "Send exactly this text:",
+    part = "[Demo · Not a recording] Enter sends the message, so only this part arrived.\n\nClick “Type it for me”, or type the whole request on one line.",
     first = "find and fix the calculator bug",
     retry = "Try the calculator fix again.",
     check = "Read lua/calculator.lua and tests/calculator_spec.lua. Does the saved code satisfy add(2, 3) == 5? Explain briefly. Do not edit files or run commands.",
@@ -48,6 +49,7 @@ Give me the assignment review command. After approval, collect both reports and 
     label = "[本地回放 · OpenCode 2.7.0 · Muse Ember 1.1 Free · 录制片段的中文翻译 · 未连接 Agent]",
     no_recording = "[演示 · 非录制内容] 这段文字没有录制的回复。",
     send_exactly = "请准确发送以下文字：",
+    part = "[演示 · 非录制内容] 按 Enter 会发送消息，所以只收到了这一部分。\n\n请点击“帮我输入”，或者复制完整请求后粘贴。",
     first = "查找并修复计算器错误。",
     retry = "请再次尝试修复计算器。",
     check = "阅读 lua/calculator.lua 和 tests/calculator_spec.lua。已保存的代码满足 add(2, 3) == 5 吗？请简要说明。不要编辑文件或运行命令。",
@@ -180,14 +182,29 @@ local function has_prompt_text(value)
   return false
 end
 
+-- Enter sends in Chat, so a typed request cannot keep its blank lines.
+-- Chinese text has no space where its lines join. Compare without any spacing.
+local function same_words(text, expected)
+  return type(text) == "string" and text:gsub("%s+", "") == expected:gsub("%s+", "")
+end
+
+local function is_part(prompt, expected)
+  local last = prompt[#prompt]
+  local parts = nvim.split(expected or "", "\n\n", { plain = true })
+  return #parts > 1
+    and type(last) == "table"
+    and nvim.iter(parts):any(function(part)
+      return same_words(last.text, part)
+    end)
+end
+
 -- Chat prepends the initial buffer context. Only the user text is a prompt.
--- Typing with `i` before the prompt's last space leaves a space after the text.
 local function matches(prompt, display_text, expected, path)
-  if not expected or (display_text ~= nil and nvim.trim(display_text) ~= expected) then
+  if not expected or (display_text ~= nil and not same_words(display_text, expected)) then
     return false
   end
   local last = prompt[#prompt]
-  if type(last) ~= "table" or last.type ~= "text" or nvim.trim(last.text) ~= expected then
+  if type(last) ~= "table" or last.type ~= "text" or not same_words(last.text, expected) then
     return false
   end
   return #prompt == 1
@@ -464,9 +481,10 @@ local function replay(self, revision, prompt, display_text)
     expected = copy.followup
   end
   if not matches(prompt, display_text, expected, self.calculator_path) then
-    self.notice = "mismatch"
-    local message = copy.no_recording
-    if expected then
+    local part = is_part(prompt, expected)
+    self.notice = part and "part" or "mismatch"
+    local message = part and copy.part or copy.no_recording
+    if expected and not part then
       message = message .. "\n\n" .. copy.send_exactly .. "\n\n" .. expected
     end
     emit(self, "chunk", { content = { type = "text", text = message } })

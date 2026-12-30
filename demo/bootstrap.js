@@ -92,6 +92,7 @@ Fix 只修复 lua/calculator.lua 中的加法错误。Tests 要在修复保存�
 			type: 'Type it for me',
 			focus: 'Focus',
 			prompt: 'Type this',
+			request: 'Request',
 			command: 'Run',
 			keys: 'Press',
 			result: 'What happens',
@@ -101,6 +102,7 @@ Fix 只修复 lua/calculator.lua 中的加法错误。Tests 要在修复保存�
 			keptDraft: 'Your draft is unchanged. Finish it in Neovim.',
 			followCommand: 'This message has no recorded reply. Use the command above.',
 			mismatch: 'Use the exact prompt above. There is no recording for your text.',
+			part: 'Enter sent only one part. Click “Type it for me”, or type it all on one line.',
 			again: 'The file is unchanged. Send the retry again to reopen the review.',
 			cancelled: 'Cancelled. Use the same prompt to try again.',
 			earlyTitle: 'You accepted the first edit',
@@ -204,7 +206,7 @@ Fix 只修复 lua/calculator.lua 中的加法错误。Tests 要在修复保存�
 					title: 'Ask the Coordinator',
 					prompt: coordinate,
 					focus: 'On a fresh copy, add(2, 3) gives −1 again. Click “Type it for me”.',
-					keys: 'Press `Enter` to send the full request.',
+					keys: 'Press `Enter` to send it all. You can also copy it and paste with `Ctrl+Shift+V` (Mac `Cmd+V`), or type it on one line.',
 					result: 'The Coordinator proposes two assignments and will review both reports.',
 					check: 'Recording only. No worker or test runs in this tab.',
 				},
@@ -296,6 +298,7 @@ Fix 只修复 lua/calculator.lua 中的加法错误。Tests 要在修复保存�
 			type: '帮我输入',
 			focus: '焦点',
 			prompt: '输入内容',
+			request: '请求',
 			command: '运行命令',
 			keys: '按键',
 			result: '预期结果',
@@ -305,6 +308,7 @@ Fix 只修复 lua/calculator.lua 中的加法错误。Tests 要在修复保存�
 			keptDraft: '已保留草稿，请在 Neovim 中继续编辑。',
 			followCommand: '这条消息没有录制回复。请使用上方的命令。',
 			mismatch: '没有与这条消息对应的录制片段。请按上方的提示原样输入。',
+			part: '按回车键只发送了一部分。请点击“帮我输入”，或者复制完整请求后粘贴。',
 			again: '文件未变。请再次发送重试提示，重新打开审查窗口。',
 			cancelled: '已取消。发送相同的提示即可重试。',
 			earlyTitle: '你接受了第一次修改',
@@ -407,7 +411,7 @@ Fix 只修复 lua/calculator.lua 中的加法错误。Tests 要在修复保存�
 					title: '请求 Coordinator 分工',
 					prompt: coordinateZh,
 					focus: '在全新副本中，add(2, 3) 的结果又是 −1。点击“帮我输入”。',
-					keys: '按 `Enter` 发送完整请求。',
+					keys: '按 `Enter` 发送完整请求。也可以复制后按 `Ctrl+Shift+V`（Mac 按 `Cmd+V`）粘贴。',
 					result: 'Coordinator 会提出两项分工，并负责审查两份报告。',
 					check: '这是录制回放。此标签页不会启动工作 Session 或运行测试。',
 				},
@@ -606,7 +610,8 @@ Fix 只修复 lua/calculator.lua 中的加法错误。Tests 要在修复保存�
 		elements.stepFocusLabel.textContent = text().focus;
 		elements.stepFocus.textContent = step.focus || text().commandFocus;
 		elements.stepInputLabel.hidden = elements.stepInput.hidden = !input;
-		elements.stepInputLabel.textContent = step.command ? text().command : text().prompt;
+		elements.stepInputLabel.textContent =
+			step.command ? text().command : step.prompt?.includes('\n\n') ? text().request : text().prompt;
 		elements.stepInput.replaceChildren(...(input || '').split(/(?<=\n\n)/).map(paragraph =>
 			Object.assign(document.createElement('span'), { textContent: paragraph })));
 		elements.stepKeysLabel.textContent = text().keys;
