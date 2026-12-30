@@ -76,6 +76,19 @@ T["line breaks at the end of a message never widen the gap before the next block
   })
 end
 
+T["typing with i keeps the prompt marker out of the text"] = function()
+  local owner = new_buffer()
+  owner:replace_prompt("")
+  nvim.api.nvim_set_current_win(owner.window)
+  local row = nvim.api.nvim_buf_line_count(owner.buffer)
+  nvim.api.nvim_win_set_cursor(owner.window, { row, 1 })
+  nvim.api.nvim_feedkeys("ifix it", "nx", false)
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(owner.buffer, row - 1, row, true), { ">fix it " })
+  MiniTest.expect.equality(owner:prompt_text(), "fix it ")
+  nvim.api.nvim_buf_set_lines(owner.buffer, row - 1, -1, false, { "> first", ">quote" })
+  MiniTest.expect.equality(owner:prompt_text(), "first\n>quote")
+end
+
 T["tool labels use the latest known status during replay"] = function()
   local facts =
     nvim.json.decode(table.concat(nvim.fn.readfile("android/app/src/test/resources/phone-session-facts.json"), "\n"))

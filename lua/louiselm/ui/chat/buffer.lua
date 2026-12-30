@@ -564,7 +564,12 @@ end
 function Buffer:prompt_text()
   local lines = nvim.api.nvim_buf_get_lines(self.buffer, current_prompt_line(self), -1, false)
   for index, line in ipairs(lines) do
-    lines[index] = line:sub(1, 2) == "> " and line:sub(3) or line
+    if line:sub(1, 2) == "> " then
+      lines[index] = line:sub(3)
+    elseif index == 1 and line:sub(1, 1) == ">" then
+      -- Typing with `i` on the marker's space moves that space after the text.
+      lines[index] = line:sub(2)
+    end
   end
   return table.concat(lines, "\n")
 end
