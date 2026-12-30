@@ -33,9 +33,10 @@ requires Android 13.
 
 ## Install a release
 
-Signed apps are published as `android-v…` on the
-[releases page](https://github.com/euri10/louiselm/releases). If there is none
-yet, [build the app](#build). You need Android 11 or newer.
+[Get the signed Android app (0.2.2)](https://github.com/euri10/louiselm/releases/tag/android-v0.2.2).
+For uploads and Session access, the app needs the
+[Capture service](../capture-service/README.md#set-up-the-service) on a Linux computer.
+You need Android 11 or newer. You can also [build the app](#build).
 
 1. On the phone, download `louiselm-android-VERSION.apk` and open it.
 2. Android asks you to allow installs from your browser. Allow it for this
@@ -43,7 +44,7 @@ yet, [build the app](#build). You need Android 11 or newer.
 3. To update, open the newer file. Recordings, drafts and pairing stay.
 
 To check the app on a computer first, open the same release and download these
-three files into one folder. Replace `VERSION` with the number, such as `0.1.0`.
+three files into one folder. Replace `VERSION` with the number, such as `0.2.2`.
 
 - `louiselm-android-VERSION.apk` is the app.
 - `louiselm-android-VERSION.json` describes the build.

@@ -30,8 +30,10 @@ _Real screens with invented data.
 It’s tested on Linux. On macOS, the Lua tests pass but chat with a real
 Agent is untested. Native Windows is unsupported. WSL2 is untested.
 
-**Android is optional and takes more setup.** You need the app, a reachable
-Capture service on Linux and permission to act from the phone.
+**Android is optional and takes more setup.**
+[Get the Android app (0.2.2)](https://github.com/euri10/louiselm/releases/tag/android-v0.2.2).
+For Session access, the app needs the Capture service on a Linux computer
+your phone can reach. You must also give the phone permission to act.
 
 To try a free Model without an account, see [OpenCode v2 with Muse Ember](docs/onboarding.md#try-meta-without-an-account).
 

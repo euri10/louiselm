@@ -440,9 +440,11 @@ can start directly. Each Agent keeps its own permissions.
 
 ### Answer from Android
 
-[Set up the Capture service on Linux](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#set-up-the-service)
-and [install the Android app](https://github.com/euri10/louiselm/blob/main/android/README.md#install-a-release).
-Your phone must be able to reach the service.
+[Get the Android app (0.2.2)](https://github.com/euri10/louiselm/releases/tag/android-v0.2.2).
+For Session access, the app needs the
+[Capture service](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#set-up-the-service)
+on a Linux computer your phone can reach.
+[Check and install the app](https://github.com/euri10/louiselm/blob/main/android/README.md#install-a-release).
 
 Phone actions are off by default. In your usual Neovim configuration, add
 `phone_control = { enabled = true },` next to `agents` in `setup`. This also

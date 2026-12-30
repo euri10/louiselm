@@ -389,6 +389,11 @@ update. People must uninstall, which deletes their local recordings and pairing.
 4. On a phone with the previous release, a recording and a pairing, run
    `adb install -r louiselm-android-VERSION.apk`. The recording and pairing must
    survive. Record both versions and the result in the release task.
+5. After each Android release, update the app version and link in `README.md`
+   under **Install**, `docs/onboarding.md` under **Answer from Android** and
+   `android/README.md` under **Install a release**. Link to the new
+   `android-v…` release page on GitHub. Check that it lists the APK, JSON and
+   checksum files. Keep the Capture service requirement next to each link.
 
 ### Receiver compatibility
 
