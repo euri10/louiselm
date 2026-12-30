@@ -206,7 +206,7 @@ Fix 只修复 lua/calculator.lua 中的加法错误。Tests 要在修复保存�
 					title: 'Ask the Coordinator',
 					prompt: coordinate,
 					focus: 'On a fresh copy, add(2, 3) gives −1 again. Click “Type it for me”.',
-					keys: 'Press `Enter` to send it all. You can also copy it and paste with `Ctrl+Shift+V` (Mac `Cmd+V`), or type it on one line.',
+					keys: 'Press `Enter` to send it all. To paste it, press `Ctrl+Shift+V` (Mac `Cmd+V`).',
 					result: 'The Coordinator proposes two assignments and will review both reports.',
 					check: 'Recording only. No worker or test runs in this tab.',
 				},
