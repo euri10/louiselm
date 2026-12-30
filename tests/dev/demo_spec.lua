@@ -294,17 +294,31 @@ T["demo API"]["only the exact recorded prompt can open the first review"] = func
       permissions[#permissions + 1] = event
     end
   end)
-  for _, text in ipairs({ first .. " please", retry, check }) do
+  for index, text in ipairs({ first .. " please", retry, check }) do
     assert(runtime.session:prompt(text))
     drain(queued)
-    MiniTest.expect.equality({ #replies, #permissions, runtime.session:inspect().status }, { 0, 0, "ready" })
+    MiniTest.expect.equality({ #replies, #permissions, runtime.session:inspect().status }, { index, 0, "ready" })
+    assert(replies[index]:find("no recorded reply", 1, true))
+    assert(replies[index]:find(first, 1, true))
+    assert(not replies[index]:find("Fixing your calculator bug", 1, true))
   end
+  replies = {}
   assert(runtime.chat:submit(first))
   wait_until(queued, function()
     return #permissions == 1
   end)
   MiniTest.expect.equality(#replies, 1)
   assert(replies[1]:find("Fixing your calculator bug — reading the module to locate the fault.", 1, true))
+end
+
+T["demo API"]["spaces around the recorded prompt still open the first review"] = function()
+  local queued, schedule = scheduler()
+  local runtime = start_demo(schedule)
+  assert(runtime.chat:submit(" " .. first .. " "))
+  wait_until(queued, function()
+    return runtime.session:inspect().status == "waiting_permission"
+  end)
+  MiniTest.expect.equality(runtime.session.notice, nil)
 end
 
 T["demo API"]["startup opens an idle chat before any prompt or diff"] = function()
@@ -843,11 +857,16 @@ local function replay()
     end
     nvim.fn.delete(root, "rf")
   end)
-  local events, messages, permissions = {}, {}, {}
+  local events, messages, hints, permissions = {}, {}, {}, {}
   local function listen(event)
     events[#events + 1] = event.type
     if event.type == "chunk" then
-      messages[#messages + 1] = event.data.content.text
+      local text = event.data.content.text
+      if text:find("no recorded reply", 1, true) then
+        hints[#hints + 1] = text
+      else
+        messages[#messages + 1] = text
+      end
     elseif event.type == "permission_requested" then
       permissions[#permissions + 1] = event
     end
@@ -871,6 +890,7 @@ local function replay()
     spec = root .. "/tests/calculator_spec.lua",
     queued = queued,
     messages = messages,
+    hints = hints,
     permissions = permissions,
     events = events,
     listen = listen,
@@ -937,6 +957,7 @@ T["demo API"]["refusal, direct retry, exact saved change, then a separate read-o
   r.send(first, second)
   r.send(check .. " extra", second)
   MiniTest.expect.equality(#r.messages, 3)
+  MiniTest.expect.equality(#r.hints, 3)
   r.send(check, second)
   MiniTest.expect.equality(#r.permissions, 2)
   MiniTest.expect.equality(#r.messages, 5)

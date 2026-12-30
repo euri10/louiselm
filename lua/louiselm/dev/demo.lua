@@ -17,6 +17,8 @@ local TEST_COMMAND = "nvim --headless -u NONE -i NONE --cmd 'set runtimepath^=.'
 local COPY = {
   en = {
     label = "[Local replay · OpenCode 2.7.0 · Muse Ember 1.1 Free · Recorded excerpt · No Agent connected]",
+    no_recording = "[Demo · Not a recording] There is no recorded reply for this text.",
+    send_exactly = "Send exactly this text:",
     first = "find and fix the calculator bug",
     retry = "Try the calculator fix again.",
     check = "Read lua/calculator.lua and tests/calculator_spec.lua. Does the saved code satisfy add(2, 3) == 5? Explain briefly. Do not edit files or run commands.",
@@ -44,6 +46,8 @@ Give me the assignment review command. After approval, collect both reports and 
   },
   ["zh-CN"] = {
     label = "[本地回放 · OpenCode 2.7.0 · Muse Ember 1.1 Free · 录制片段的中文翻译 · 未连接 Agent]",
+    no_recording = "[演示 · 非录制内容] 这段文字没有录制的回复。",
+    send_exactly = "请准确发送以下文字：",
     first = "查找并修复计算器错误。",
     retry = "请再次尝试修复计算器。",
     check = "阅读 lua/calculator.lua 和 tests/calculator_spec.lua。已保存的代码满足 add(2, 3) == 5 吗？请简要说明。不要编辑文件或运行命令。",
@@ -177,12 +181,13 @@ local function has_prompt_text(value)
 end
 
 -- Chat prepends the initial buffer context. Only the user text is a prompt.
+-- Typing with `i` before the prompt's last space leaves a space after the text.
 local function matches(prompt, display_text, expected, path)
-  if not expected or (display_text ~= nil and display_text ~= expected) then
+  if not expected or (display_text ~= nil and nvim.trim(display_text) ~= expected) then
     return false
   end
   local last = prompt[#prompt]
-  if type(last) ~= "table" or last.type ~= "text" or last.text ~= expected then
+  if type(last) ~= "table" or last.type ~= "text" or nvim.trim(last.text) ~= expected then
     return false
   end
   return #prompt == 1
@@ -460,6 +465,14 @@ local function replay(self, revision, prompt, display_text)
   end
   if not matches(prompt, display_text, expected, self.calculator_path) then
     self.notice = "mismatch"
+    local message = copy.no_recording
+    if expected then
+      message = message .. "\n\n" .. copy.send_exactly .. "\n\n" .. expected
+    end
+    emit(self, "chunk", { content = { type = "text", text = message } })
+    if self.revision ~= revision or self.state.status == "disposed" then
+      return
+    end
     complete_turn(self, { stopReason = "end_turn" })
     return
   end

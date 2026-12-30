@@ -105,6 +105,24 @@ test('assistance keeps a manual draft and a second click cannot duplicate the pr
   await expect(grid).toContainText(':LouiselmSessionNewx');
 });
 
+test('typing with i works, and other text gets a visible answer in Neovim', async ({ page }) => {
+  await page.goto('/demo/');
+  const grid = page.locator('#grid');
+  await expect(page.locator('#type-action')).toBeVisible({ timeout: 45000 });
+  await grid.click();
+  await page.keyboard.press('i');
+  await page.keyboard.type('fix the calculator bug');
+  await page.keyboard.press('Enter');
+  await expect(grid).toContainText('There is no recorded reply for this text');
+  await expect(grid).toContainText(firstPrompt);
+  await expect(grid).not.toContainText(review);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('i');
+  await page.keyboard.type(firstPrompt);
+  await page.keyboard.press('Enter');
+  await expect(grid).toContainText(review);
+});
+
 async function noStorage(page) {
   expect(await page.context().cookies()).toEqual([]);
   expect(await page.evaluate(async () => [
