@@ -1,5 +1,82 @@
 # Changelog
 
+## [0.6.0](https://github.com/euri10/louiselm/compare/plugin-v0.5.0...plugin-v0.6.0) (2026-12-30)
+
+
+### Features
+
+* accept one public bug report on GitHub ([ce54011](https://github.com/euri10/louiselm/commit/ce5401148878bbc5e0af25bab3c69f723079623b))
+* **chat:** offer bug reports beside errors ([fd021ae](https://github.com/euri10/louiselm/commit/fd021aed17005084e0535ea85e1064e7acb92304))
+* **chat:** trial za on submitted prompts ([7da971e](https://github.com/euri10/louiselm/commit/7da971e1fb44d0c39ac28da09f6f7bbe930ecd17))
+* **demo:** show exact prompts, keys and results ([7834ac5](https://github.com/euri10/louiselm/commit/7834ac5264a1b902a66e92b19a37184c98caf4b2))
+* edit and review a local bug report ([e4c6418](https://github.com/euri10/louiselm/commit/e4c6418f3c521d3afa7d8a9725186f00d7e3d25b))
+* guard copies of reviewed bug reports ([75dccf3](https://github.com/euri10/louiselm/commit/75dccf31a970374e5520b77f979794fc18a28846))
+* open the empty bug form after copying ([11cf990](https://github.com/euri10/louiselm/commit/11cf9908ae159c8c91523aab20c6b90e2ebb9b2c))
+* **usage:** count session-control actions ([36e8825](https://github.com/euri10/louiselm/commit/36e8825e8dfc7e2456110b26609ccc287ef575f7))
+
+
+### Bug Fixes
+
+* **acp:** stop owned Agent groups on close ([d6855cf](https://github.com/euri10/louiselm/commit/d6855cfcc1855460c4da5c8b97e82ce42e32601a))
+* **agent:** offer upgrades only for newer versions ([46de1b2](https://github.com/euri10/louiselm/commit/46de1b2b000717f646fea17f625d42fd1e289724))
+* block bare tokens in bug reports ([3b562a4](https://github.com/euri10/louiselm/commit/3b562a4f36bedb37f1e9d2e887ee70ec04db1fa7))
+* **chat:** check the Session ID clipboard write ([5a745ad](https://github.com/euri10/louiselm/commit/5a745ad46a4359fce72aad8f299b58efc17178bf))
+* **chat:** complete commands and filter file picks ([b164cbf](https://github.com/euri10/louiselm/commit/b164cbfa282711e6dd161a48c52655e92cc9128a))
+* **chat:** defer Markdown until replay ends ([f2c3e1c](https://github.com/euri10/louiselm/commit/f2c3e1cc09b861099a17cd9902eb7ecc7398b145))
+* **chat:** drop erased prompt attachments ([0904bd8](https://github.com/euri10/louiselm/commit/0904bd8ead72147c65c00dba6505fa45f1de2819))
+* **chat:** explain where to inspect a Bead ([be9237b](https://github.com/euri10/louiselm/commit/be9237b88eab5c6426e3f980def3d9e8766005aa))
+* **chat:** explain why Enter kept the draft ([b468be3](https://github.com/euri10/louiselm/commit/b468be3515ff2f54824b0895c069a88b4871299b))
+* **chat:** guide the first prompt and send once ([2298ad1](https://github.com/euri10/louiselm/commit/2298ad1627e92e51be105dd4dfa56dae3c9496b2))
+* **chat:** handle occupied names and failed views ([e86e583](https://github.com/euri10/louiselm/commit/e86e58316f69f1d42dc0f505356fa02739e655d0))
+* **chat:** hide discarded work after Stop ([09e1e6b](https://github.com/euri10/louiselm/commit/09e1e6b67893785c4fc13577752371b3ab12c5c9))
+* **chat:** jump to answers after progress ([1b2ead6](https://github.com/euri10/louiselm/commit/1b2ead65ff0f87553b40e62f16d53a103b70f295))
+* **chat:** keep jumps in the active window ([51171a0](https://github.com/euri10/louiselm/commit/51171a06b2728c8c1d6fef3791118ebb0d542896))
+* **chat:** keep the retry hint during Resume ([02ad27a](https://github.com/euri10/louiselm/commit/02ad27a00590a58f5ccc1c3b475c72fdfd402811))
+* **chat:** list files past an unreadable folder ([79775ea](https://github.com/euri10/louiselm/commit/79775ea700763a50a41d47782d5ae4f77cbfe5ca))
+* **chat:** offer recovery after a silent Stop ([bafd2bf](https://github.com/euri10/louiselm/commit/bafd2bf41b2c12dbd791b104b4c4967385d4e7ee))
+* **chat:** show answer parts and plan progress ([50255a9](https://github.com/euri10/louiselm/commit/50255a931972014f1efffc6e541d83ca78e0e97e))
+* **chat:** show how to resume after a limit ([1a972ff](https://github.com/euri10/louiselm/commit/1a972ffedc63e074fae30271dfd6423e0f4e9b06))
+* **chat:** show resumed history without a keypress ([a7cb3a3](https://github.com/euri10/louiselm/commit/a7cb3a3242b8cc362865eb43f1a33358ff96345a))
+* **chat:** show safe next steps for ACP errors ([c8b7ad3](https://github.com/euri10/louiselm/commit/c8b7ad347c1066457848d3be21e7cfb8f17b9e02))
+* **context:** quote code and clip UTF-8 safely ([af076b9](https://github.com/euri10/louiselm/commit/af076b9e6440d328b4daad489b3b7fb27f6280a1))
+* **diff:** place inserts and warn on unsaved work ([57c82bf](https://github.com/euri10/louiselm/commit/57c82bf8bbe81e9074ceee5c8b676c0ad5528b6c))
+* **handoff:** show Ctrl-S errors in both modes ([6c4e5bd](https://github.com/euri10/louiselm/commit/6c4e5bd186f35ffad7ea1ec71c391cf6ef2b0353))
+* **handoff:** skip erased target attachments ([5b6d34e](https://github.com/euri10/louiselm/commit/5b6d34e8a4c7c0d9e28f44a2817a55a7a280d3ea))
+* **index:** clear restored folder warnings ([e90ef29](https://github.com/euri10/louiselm/commit/e90ef29cd4bad4cf419a5aab8d3a1bd0bd18f00a))
+* **index:** publish the full schema together ([cddb889](https://github.com/euri10/louiselm/commit/cddb889bd4babf18d03b7ea389b182a2749e2b4f))
+* **inline:** replace only on a complete reply ([49c28ab](https://github.com/euri10/louiselm/commit/49c28abc7c4610aed96271b78e57bf9e4c8e3e66))
+* **overview:** count edited lines accurately ([36ad877](https://github.com/euri10/louiselm/commit/36ad8771f1e000656a09ca7ed566b2d01da6eb2d))
+* **overview:** count only changed lines ([9b0221e](https://github.com/euri10/louiselm/commit/9b0221e97f150baf397bba344fb94cb21f8db53a))
+* **overview:** ignore headers between patch hunks ([19c9217](https://github.com/euri10/louiselm/commit/19c9217c37a4ab742151fccf5f78a28e4354b42e))
+* **overview:** ignore patches with no changes ([b0130f8](https://github.com/euri10/louiselm/commit/b0130f8a073336345d5f2eb4f76291e5dbf7b8fc))
+* **overview:** track only successful edits ([1c99411](https://github.com/euri10/louiselm/commit/1c994114023254b0bcbbbef93659d39b997f19a6))
+* **queue:** allow Send after Agent cancellation ([8c2e0a8](https://github.com/euri10/louiselm/commit/8c2e0a8a08d9ee9f00b0084583c007ae3c001b4d))
+* **queue:** let Send retry after missing sqlite3 ([b761f13](https://github.com/euri10/louiselm/commit/b761f133c769c347c215ab2ff0c9ca87532d20f2))
+* **queue:** review interrupted sends after a crash ([f03c015](https://github.com/euri10/louiselm/commit/f03c01510b8c5e946f35b04e006ba5a681815f60))
+* **recall:** cite Gemini JSON message lines ([eddf1b2](https://github.com/euri10/louiselm/commit/eddf1b2b6d322821398151141e83ed2fa8148ac5))
+* **recall:** refresh OpenCode part positions ([d5093c7](https://github.com/euri10/louiselm/commit/d5093c7efdad4e3c2cf389910b19173c8a0ebc17))
+* **recall:** replace updated Gemini messages ([8dbeabc](https://github.com/euri10/louiselm/commit/8dbeabc3c7426224d213db52f9c78f9334c91690))
+* **recall:** retain missing default sources ([be0b344](https://github.com/euri10/louiselm/commit/be0b344022e9d1e0bde797819eade49d0ac00240))
+* **session:** deliver events on plain Lua 5.1 ([6f7d8bf](https://github.com/euri10/louiselm/commit/6f7d8bf75bbff456de60983fd4e16b3926048ca8))
+* **session:** hide Agent errors in Resume and Limits ([b2359fa](https://github.com/euri10/louiselm/commit/b2359fab7573de1e27a2a1e97180e644511270ca))
+* **session:** isolate permission listener failures ([ab797b5](https://github.com/euri10/louiselm/commit/ab797b5687c8a9a9a3ad3ca7b3353be0e0f9ad12))
+* **session:** isolate registry listener failures ([2057821](https://github.com/euri10/louiselm/commit/20578211b77b31c2511d2c2ebe4adc28b72725b9))
+* **ui:** fit an open review when the editor changes size ([f016cd4](https://github.com/euri10/louiselm/commit/f016cd46992982723c98dc413675f2e0f284b6e3))
+* **usage:** explain rejected imported turns ([a97c338](https://github.com/euri10/louiselm/commit/a97c338ccaecdf742eff7e2d6ec2bbdfd37eaa0b))
+* **usage:** keep Codex fork ownership ([4148315](https://github.com/euri10/louiselm/commit/4148315fdf2881db098edc9786eb5adf9e33aaa2))
+* **usage:** sort by selected option groups ([fc0e295](https://github.com/euri10/louiselm/commit/fc0e2952dc401878d575633c09ffeb7caf9e44a3))
+
+
+### Performance Improvements
+
+* **resume:** load older pages on demand ([39a8b10](https://github.com/euri10/louiselm/commit/39a8b10d4976a2c19e34f7251262e3498a0dc1cd))
+* **usage:** bound page reads by JSON size ([74e70e5](https://github.com/euri10/louiselm/commit/74e70e51538b4f9b1377ae6c84c1130ae8182f00))
+
+
+### Reverts
+
+* **chat:** remove the za trial on submitted prompts ([e28ffa5](https://github.com/euri10/louiselm/commit/e28ffa5fe1838dbfe95f38c1ed2c5b8eca2ad7aa))
+
 ## [0.5.0](https://github.com/euri10/louiselm/compare/plugin-v0.4.2...plugin-v0.5.0) (2026-12-29)
 
 
