@@ -12,8 +12,7 @@ from=${1:-$HOME/.cache/louiselm-showcase}
 to=$(cd "$(dirname "$0")/.." && pwd)/assets
 webp() { ffmpeg -loglevel error -nostdin -y "$@" -frames:v 1 -c:v libwebp -quality 88 -map_metadata -1; }
 
-webp -i "$from/neovim/waiting.png" -lossless 1 "$to/louiselm-sessions.webp"
-webp -i "$from/phone/permission.png" -lossless 1 "$to/louiselm-android.webp"
+node "$(dirname "$0")/github.mjs" "$from"
 if "$readme_only"; then exit 0; fi
 
 webp -i "$from/tour/edit.png" -vf crop=2044:860:0:0,scale=1600:-1 "$to/louiselm-review-edit.webp"

@@ -1,4 +1,4 @@
-// Make the 1280x640 preview picture for the GitHub repository settings.
+// Make the 1280x640 picture for the README, homepage and link previews.
 // Pass a different cache root as argv[2]. Run replay.mjs and phone/render first.
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -11,7 +11,8 @@ const logo = url(join(import.meta.dirname, '../assets/louiselm-logo.png'));
 // Crop by moving a scaled picture inside a fixed window.
 const crop = (type, file, width, x, y) => `<div class="${type}" style="background-image: url(${url(join(root, file))});
   background-size: ${width}px auto; background-position: ${-x}px ${-y}px"></div>`;
-const home = mkdtempSync(join(tmpdir(), 'github-'));
+// Leave space for Chrome's SingletonSocket under scripts/with-scratch.
+const home = mkdtempSync(join(tmpdir(), 'gh-'));
 let browser;
 try {
   browser = await chromium.launch({channel: 'chrome', env: {
@@ -39,8 +40,8 @@ try {
     ${crop('editor list', 'neovim/waiting.png', 800, 10, 267)}${crop('phone', 'phone/sessions.png', 270, 0, 0)}</section>
   <section class="answer"><h1>Answer from your editor or your phone.</h1>
     ${crop('editor', 'neovim/permission.png', 680, 10, 244)}${crop('phone', 'phone/permission.png', 270, 0, 370)}</section>`);
-  await page.waitForTimeout(200);
-  const path = join(root, 'github.png');
+  await page.evaluate(() => document.fonts.ready);
+  const path = join(import.meta.dirname, '../assets/louiselm-preview.png');
   await page.screenshot({path});
   console.log(path);
 } finally {

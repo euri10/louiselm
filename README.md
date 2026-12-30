@@ -1,8 +1,10 @@
 # LouiseLM
 
-LouiseLM is a Neovim plugin for running several coding Agents at once.
+Run several coding Agents in Neovim. Answer from your editor or your phone.
 
-Use **Codex**, **Claude**, **OpenCode**, **GitHub Copilot** or
+[![Neovim and Android show three Sessions. The Coordinator is working, Fix has replied and Tests needs permission to run the checkout tests.](assets/louiselm-preview.png)](assets/louiselm-preview.png)
+
+The LouiseLM plugin works with **Codex**, **Claude**, **OpenCode**, **GitHub Copilot** or
 [another Agent](#agents-and-adapters). Each chat is a Session.
 
 - **See who needs you.** The chat bar shows who’s working, who replied and who needs permission.
@@ -18,11 +20,6 @@ In this shop, a double click places two orders. The Coordinator starts **Fix** a
 
 **Fix** has replied. **Tests** needs permission to run `npm test -- checkout`.
 Answer in Neovim or on your phone. The first valid answer counts.
-
-<p align="center">
-  <img src="assets/louiselm-sessions.webp" width="76%" alt="Neovim’s Session picker shows the Coordinator working, an unread reply from Fix and Tests waiting for permission.">
-  <img src="assets/louiselm-android.webp" width="21.6%" alt="Android shows the checkout test command. Allow once is selected. Tap Answer to send it, or choose Reject.">
-</p>
 
 _Real screens with invented data.
 [See how to set up the phone](docs/onboarding.md#answer-from-android)._

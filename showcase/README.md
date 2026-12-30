@@ -1,14 +1,21 @@
 # Pictures and film
 
 Everything here uses real screens with invented data. The Agents are scripted.
+
+To rebuild `assets/louiselm-preview.png` from the saved screens, run
+`./showcase/publish --readme`. It uses Playwright, Chrome and Noto Sans.
+It reads `waiting.png` and `permission.png` from `~/.cache/louiselm-showcase/neovim/`
+and `sessions.png` and `permission.png` from `~/.cache/louiselm-showcase/phone/`.
+The README, homepage and website link preview use this 1280×640 PNG.
+The maintainer can also use it for the GitHub social preview.
+
 Run these from the repository root after a change to the screens they show.
 
 ```sh
 node showcase/neovim/replay.mjs                # the checkout story in Neovim
 ./showcase/phone/render                        # the same story on Android
-./showcase/publish --readme                    # just the two full screens in assets/
+./showcase/publish --readme                    # just the preview
 node showcase/neovim/tour.mjs                  # edit, Handoff and phone setup in Neovim
-node showcase/github.mjs                       # the preview for the GitHub settings
 ./showcase/film/render <your Beads Session id>  # the film
 ./showcase/publish                             # write the final files to assets/
 ```
