@@ -1,16 +1,17 @@
-# Pictures for the post on managing coding Agents
+# The Beads inspector in the post on managing coding Agents
 
-Edit the three SVGs here. From the repository root, render all three PNGs
-into `blog/post-managing-coding-agents/` with the site's Playwright and Chromium.
+Run this from the repository root with an existing LouiseLM Beads database.
 
 ```sh
-PLAYWRIGHT_BROWSERS_PATH=~/.cache/louiselm-deps-browsers node showcase/blog/render.mjs
+node showcase/blog/render.mjs
 ```
 
-Omit the variable if Chromium is in Playwright’s default cache. Use Noto Sans
-for the same text spacing. Add `--check` to compare the PNGs without writing.
-Use the same browser and fonts for a byte comparison.
+This opens a temporary Neovim with a scripted Agent. The issue ID stays in
+the draft. No prompt is sent. `:LouiselmInspectBead` reads `louiselm-hqlcl`
+through `br`. The screenshot shows the closed issue as it appears today.
+Only the title, ID and status fit in the window. The script checks the
+visible lines before saving `blog/post-managing-coding-agents/task-card.png`.
 
-The times and counts come from `louiselm-bsca8.10`. The green marks count
-closed tasks. Their positions do not show times. The task card shortens
-`louiselm-hqlcl`. The colors come from `docs/coordination-journey.html`.
+Use the [Neovim showcase tools and theme](../neovim/notes.md).
+Add `--check` to compare the capture with the committed PNG without writing.
+Use the same Chrome and Noto Sans Mono for a byte comparison.
