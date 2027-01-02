@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/euri10/louiselm/compare/plugin-v0.6.0...plugin-v0.6.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **chat:** keep the prompt marker out of the message ([3fe8a4d](https://github.com/euri10/louiselm/commit/3fe8a4d67868a2d5a0668a22868e86b7255ed169))
+
 ## [0.6.0](https://github.com/euri10/louiselm/compare/plugin-v0.5.0...plugin-v0.6.0) (2026-12-30)
 
 
